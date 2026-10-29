@@ -108,17 +108,20 @@ rotated to start on a zero crossing, which only changes its starting phase.
 The output directory holds a complete set: the patched panel and slave plus the stock master. The
 tool only accepts the stock Argon8 3.2 panel and slave images (SHA-256 check).
 
-### `tools/carbon_cobalt.py`: Cobalt8 oscillators on Carbon8 1.1
+### `tools/carbon_cobalt.py`: Cobalt8 oscillators and filters on Carbon8 1.1
 
-> **Status:** works on hardware (Argon8 unit crossflashed to Carbon, 2026-10-21). Builds before
-> 2026-10-21 killed the sound engine as soon as a Cobalt Core was selected (uninitialised RAM, see
-> NOTES.md, "Cobalt oscillators on Carbon"); rebuild any set made earlier.
+> **Status:** the oscillators work on hardware (Argon8 unit crossflashed to Carbon, 2026-10-21). Builds
+> before 2026-10-21 killed the sound engine as soon as a Cobalt Core was selected (uninitialised RAM, see
+> NOTES.md, "Cobalt oscillators on Carbon"); rebuild any set made earlier. The filters (2026-10-29) are
+> checked in emulation only, not yet on hardware.
 
-Builds a Carbon8 1.1 set in which the 40 Cobalt8 2.1 oscillator algorithms are extra Cores:
+Builds a Carbon8 1.1 set in which the 40 Cobalt8 2.1 oscillator algorithms are extra Cores and the four
+Cobalt8 filters Carbon lacks are extra filter types:
 
 ```bash
 python3 tools/carbon_cobalt.py build firmwares/carbon firmwares/cobalt out/
 python3 tools/carbon_cobalt.py cores      # Core number of each Cobalt algorithm
+python3 tools/carbon_cobalt.py filters    # Type number of each Cobalt filter
 ```
 
 - Cores 0–55 are Carbon's own. Cores 56–95 are Cobalt's algorithms in Cobalt's order (56 VA Sweep …
@@ -135,9 +138,17 @@ python3 tools/carbon_cobalt.py cores      # Core number of each Cobalt algorithm
   changes, not when only Param B changes.
 - Param B can't be recorded into the sequencer's parameter lanes and isn't touched by Randomise Patch.
 - Stock patches load unchanged (they hold 0 in +0x66/+0x67).
+- Filter Types 0–33 are Carbon's own. Types 34–37 are Cobalt's **Reso LP**, **Balanced LP**, **Balanced HP**
+  and **Balanced Phase**, named as on the Cobalt8. Cutoff, Reso, Warp (Cobalt's Morph; titled "Morph" on
+  these types), their mod destinations, key tracking, Cutoff Scaling and Vintage work on them as on
+  Carbon's types. The filter graph uses Cobalt's own curves for them.
+- Carbon's Cutoff Scaling has two settings, which behave like Cobalt's settings 1 and 2. Cobalt's
+  setting 0 isn't reachable on these types, just as on Carbon's own.
+- The Cobalt filters run at their own gain: in their passband, Balanced HP is about 7.5 dB and Reso LP
+  about 2 dB quieter than Carbon's L modes.
 
 All three components are patched. The tool needs the stock Carbon8 1.1 set and the stock Cobalt8 2.1 set
-(the Cobalt algorithms, previews and names are copied from it) and checks both by SHA-256. It uses only
+(the Cobalt algorithms, previews, filter engine, filter curves and names are copied from it) and checks both by SHA-256. It uses only
 the standard library. The DSP glue is C (`tools/glue/cobalt_glue.c`), stored compiled in
 `tools/glue/cobalt_glue.json`. After editing the C, regenerate it with `python3 tools/glue/make_glue.py`
 (needs a clang with the ARM backend, such as Apple's command-line tools).

@@ -689,6 +689,71 @@ mixing (24LP = 0 0 0 0 1, 24HP = 1 −4 6 −4 1, …).
 - Unknowns: CPU headroom on each slave (Cobalt's engines run 2× per sample), which state fields the type-change
   hooks (Argon flag at 0x20405920, Cobalt 0x43A5E9) reset, and where the second set of 4 voices runs.
 
+## Cobalt filters on Carbon (`tools/carbon_cobalt.py`)
+
+Status: checked in emulation (unicorn), not yet on hardware (2026-10-29). Carbon Types 34–37 = Cobalt types
+0–3 (Reso LP, Balanced LP, Balanced HP, Balanced Phase). Every other Cobalt filter already exists on Carbon:
+SVF (Carbon 0–1) and the 25 L modes (Carbon 8–32, identical mix table).
+
+**Slave.**
+- Cobalt engine 0x43A648–0x43C7AC (code + pools, 7.6 KB) → 0x4A4000, with its tables 0x44A90C (129 floats)
+  and 0x44EC64 (1025 floats) after it. It is `filter(buf[128], state, voice)` and works in place at 48 kHz.
+  It selects the loop by state +0x20 (1–3, else 0), and Cobalt's type-change hook 0x43A5E8 sets that byte
+  and clears +4..+0x14 of all four voice states (0x24 each at 0x2040B738).
+- Its only call is newlib `sqrtf` (0x445BB1). That call is reached only when `vsqrt` returned NaN. With
+  Cobalt's `_LIB_VERSION` = 1 (_XOPEN_, .data 0x2040046C) it returns NaN too, so the glue supplies `vsqrt`.
+  No test input reached it.
+- RAM globals, paired by identical code in the Cobalt and Carbon SVF/L engines (Cobalt → Carbon):
+  patch 0x2040B7C8 → 0x20413134; routing 0x204000C4 → 0x204020B8 **+6**; unipolar 0x2040A99C →
+  0x20410964 **+3** (Carbon's filter destinations are three entries later: routing +0x26/+0x28/+0x2A vs
+  +0x20/+0x22/+0x24, unipolar +0x14/+0x15 vs +0x11/+0x12; the engine reads nothing else there); mod
+  ctrl/A/B 0x2040A9F8/0x2040299C/0x2040699C → 0x204109C4/0x20408964/0x2040C964 (same layout,
+  `(slot·4+voice)·128+i`); mod-active bytes cutoff/warp/reso 0x20401F78/79/7A → 0x20406F28/29/2A;
+  float per voice 0x20401F7C → 0x20406F2C; key tracking float[4] ×3 0x20400084/94/A4 → 0x20402058/68/78
+  (same .data defaults 1, 1, 110); note per voice 0x2040AB30 → 0x20410B00 and its float table 0x20400D50
+  → 0x20403CD8; int per voice 0x20401750 → 0x204046D8; 128 floats per voice (the per-sample cutoff
+  input) 0x20401778 → 0x20406728; Vintage: off flag 0x204003B8+1 → 0x2040328C+1, row 0x20400D4C →
+  0x20403CD4, amount 0x2040B3F4 → 0x204115C8, table 0x456450 → 0x4692D0 (identical).
+- **Cutoff Scaling differs.** Cobalt clamps +0x63 to 0–2 and sets 0x2040B3F0 = (value ≠ 0). Value 0
+  takes a separate path (int 0x20400170 × float[voice] 0x2040AB50; Carbon 0x2040216C / 0x20410B20).
+  Values 1–2 index the factor table 0x20400174 = {0, 0, −67.18}. Carbon clamps to 0–1, and its table
+  0x20402170 = {0, −67.18}. Its flag 0x204115C4 is written by the setter but never read: Carbon's engines
+  have no scaling-0 path. So Carbon setting s behaves like Cobalt setting s+1. The glue keeps the flag at
+  1 (always the table path) and points the table at Carbon's, so these types follow Carbon's Cutoff
+  Scaling like the rest.
+- Hook: the block function's per-block dispatch (0x426016: `type ≤ 7 ? 0x424CFD : 0x423409`) gets
+  `cobalt_filter_block` in place of 0x423409 (literal 0x4261C8). For types 34–37 it halfband-decimates
+  each voice's 256 samples (the oscillator glue's filter, 16 input samples of delay) into the first
+  128 floats, which is where Carbon's own wrappers leave their output. It then runs the engine. Other
+  types go on to 0x423409. On a type change it does what 0x43A5E8 does. Coming from another family it
+  also clears the decimator history. First use is keyed on a volatile magic. Type clamp 0x42A500 → 37.
+- Checked: 48 random trials (4 types × mod paths × Cutoff Scaling × Vintage × 3 blocks) of the relocated
+  engine against Cobalt's with the same globals were bit-identical. Types 8–33 through the hook are
+  identical to stock. Types 34–37 through the hook match "numpy decimation + stock Cobalt engine" within
+  6e-7, also from random RAM. Sine sweeps with the cutoff buffer driven: Reso/Balanced LP corners sit
+  where L 24dB LP's do, with a steeper slope. Balanced HP mirrors L 24dB HP. Balanced Phase is a notch
+  that moves with cutoff. In the passband Balanced HP is ~7.5 dB and Reso LP ~2 dB below the L modes.
+
+**Master.** Type clamp 0x430D9C → 37. The only other use of +0x33 is a generic last-value record
+(0x204455A0 + 0x8E·n, +0x84).
+
+**Panel.**
+- Type record 16 max → 37. Setter clamp 0x4276C2 → 37. Patch+Cutoff (Type) knob max `movs r0,#0x21`
+  0x436404 → 37.
+- Names: value-to-text 0x41BB4C, record 16, `cmp r1,#0x21 ; bhi.w 0x41C730 ; tbh` at 0x41BD00 (each
+  case is an inlined strcpy into r4). A stub strcpy's (0x43AED9) Cobalt's names (panel 0x4461BC) for
+  34–37.
+- Warp's title is "Drive" on L modes and "Morph" otherwise (0x421AC4, `type−8 ≤ 24`). 34–37 get "Morph",
+  Cobalt's name for it.
+- Graph: switch 0x4242B4 (`cmp r3,#0x21 ; bhi 0x42430C ; tbh`; renderers 0x4184A1 SVF, 0x418859 SVF
+  Notch, 0x418A91 Dual, 0x418E59 L, 0x419141 Adj Phaser). Without the hook, the default draws whatever
+  curve was there before. Cobalt's panel has its own renderers for types 0–3 (0x419A69 for 0–1, 0x419CB9
+  for 2, 0x41A061 for 3; Cobalt switch 0x42388E). They lie back to back at 0x419A68–0x41A310, read only
+  cutoff/reso/morph (not the type), and use the same helpers and cutoff table as Carbon's (byte-identical).
+  They are copied with 19 literals relocated (patch 0x2000D318 → 0x2000D528, graph buffer 0x20007547 →
+  0x2000773F). A stub sends 34–37 to them and resumes at 0x4244BC. In 60 random patches they matched
+  Cobalt's output.
+
 ## Boot screen (all three panels, `tools/boot_screen.py`)
 
 One routine draws it: Argon 0x41C10C, Cobalt 0x41B928, Carbon 0x41ABB0. It is the same code in all three, apart from

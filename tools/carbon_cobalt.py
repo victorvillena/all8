@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Build a Carbon8 1.1 firmware set with the 40 Cobalt8 2.1 oscillator algorithms as extra Cores.
+"""Build a Carbon8 1.1 firmware set with the 40 Cobalt8 2.1 oscillator algorithms as extra Cores and
+the four Cobalt filters Carbon lacks as extra filter types.
 
 Cores 0-55 stay Carbon's own. Cores 56-95 are Cobalt's algorithms in Cobalt's order (VA Sweep ...
 Filt Noise). Each oscillator's Contour drives the algorithm's Param A, and a new "Param B" per
 oscillator (patch +0x66 / +0x67, parameter IDs 0xB4 / 0xB7) drives Param B. Carbon's Level, XMod,
 XCore, Drift, mod matrix and filters apply to Cobalt cores as they do to Carbon's.
+
+Filter types 0-33 stay Carbon's own. Types 34-37 are Cobalt's Reso LP, Balanced LP, Balanced HP and
+Balanced Phase (Cobalt types 0-3). Cutoff, Reso, Warp (Cobalt's Morph), their mod destinations, key
+tracking, Cutoff Scaling and Vintage drive them as on Carbon's types.
 
 How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
   slave   The Cobalt algorithms (0x416B44-0x439490 of the Cobalt slave) and their tables are copied
@@ -14,15 +19,23 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           oscillator state, runs the algorithm at 48 kHz and upsamples it into Carbon's 96 kHz buffer.
           Hooks: the render dispatcher, the Core loader, the parameter setter (IDs 0xB4/0xB7), the
           Core clamps, and the patch offset -> ID table.
+          Filters: Cobalt's filter engine for types 0-3 (0x43A648) is copied the same way with its
+          two tables. Carbon's dispatch for types > 7 goes to the glue, which decimates each voice's
+          96 kHz buffer to 48 kHz and runs the engine for types 34-37 (Carbon's own wrapper for the
+          rest). The Type clamp goes up to 37.
   master  Core clamps raised to 95; ID 0xB4 stores +0x66 (0xB7 already stores +0x67); both are
           readable through the parameter getter; patch loads apply +0x66 like any other byte.
+          Filter Type clamp raised to 37.
   panel   Core range 0-95 with Cobalt's names; "Param B" entries in the Osc1/Osc2 menus; IDs
           0xB4/0xB7 handled like an ordinary 0-127 parameter everywhere the panel switches on IDs;
           Patch+Level1 / Patch+Level2 turn Param B of Osc1 / Osc2.
+          Filter Type range 0-37 with Cobalt's names; the filter graph draws types 34-37 with
+          Cobalt's own curve renderers.
 
 Usage:
   carbon_cobalt.py build <Carbon8 1.1 syx dir> <Cobalt8 2.1 syx dir> <out dir>
   carbon_cobalt.py cores
+  carbon_cobalt.py filters
 """
 import argparse
 import hashlib
@@ -67,6 +80,10 @@ ID_PARAM_B = (0xB4, 0xB7)                  # osc 1, osc 2
 OFF_PARAM_B = (0x66, 0x67)
 PREVIEW_MAGIC = 0xC0BA1709                 # master: preview scratch RAM has been cleared
 
+N_CARBON_FILTERS = 34
+COBALT_FILTERS = ["Reso LP", "Balanced LP", "Balanced HP", "Balanced Phase"]   # Cobalt types 0-3
+MAX_FILTER = N_CARBON_FILTERS + len(COBALT_FILTERS) - 1                      # 37
+
 
 # ------------------------------------------------------------------------------------------- slave
 
@@ -102,6 +119,46 @@ class CobaltSlave:
     }
     LIBGCC = {0x4477E0: 0x42E098, 0x4477E4: 0x42E09C, 0x447AA0: 0x42E358, 0x4480A8: 0x42E960}
 
+    # Filter types 0-3: filter(buf[128], state, voice), with its literal pool. No calls besides
+    # sqrtf's error path; RAM globals are the cutoff/key tracking/mod globals every engine reads.
+    RESO = (0x43A648, 0x43C7AC)
+    RESO_TABLES = ((0x44A90C, 0x44AB10), (0x44EC64, 0x44FC68))     # 129 and 1025 floats
+    # literal value -> (kind, target, count); kind "carbon" = Carbon address, "glue" = glue symbol,
+    # "table" = copied table. Carbon's routing and unipolar tables put the filter destinations three
+    # entries later (cutoff/reso/warp at +0x26/+0x28/+0x2A, Cobalt +0x20/+0x22/+0x24; unipolar
+    # +0x14/+0x15, Cobalt +0x11/+0x12), and the engine reads nothing else from them.
+    RESO_LITERALS = {
+        0x2040B7C8: ("carbon", 0x20413134, 1),          # patch
+        0x204000C4: ("carbon", 0x204020B8 + 6, 1),      # mod routing (int16 per destination)
+        0x2040A99C: ("carbon", 0x20410964 + 3, 2),      # unipolar flags per destination
+        0x2040A9F8: ("carbon", 0x204109C4, 1),          # control-rate mod values
+        0x2040299C: ("carbon", 0x20408964, 4),          # audio-rate mod buffers A / B
+        0x2040699C: ("carbon", 0x2040C964, 4),
+        0x20401F78: ("carbon", 0x20406F28, 1),          # cutoff / warp / reso mod active
+        0x20401F79: ("carbon", 0x20406F29, 1),
+        0x20401F7A: ("carbon", 0x20406F2A, 1),
+        0x20401F7C: ("carbon", 0x20406F2C, 1),          # float per voice
+        0x20400084: ("carbon", 0x20402058, 1),          # key tracking: float per voice x3
+        0x20400094: ("carbon", 0x20402068, 1),
+        0x204000A4: ("carbon", 0x20402078, 1),
+        0x20400170: ("carbon", 0x2040216C, 1),          # Cutoff Scaling 0 path (unused, see glue)
+        0x2040AB50: ("carbon", 0x20410B20, 1),
+        0x20400174: ("carbon", 0x20402170, 1),          # Cutoff Scaling factors
+        0x2040AB30: ("carbon", 0x20410B00, 1),          # note per voice -> 0x20400D50 table
+        0x20400D50: ("carbon", 0x20403CD8, 1),
+        0x20401750: ("carbon", 0x204046D8, 1),          # int per voice (AftT>Cutoff source)
+        0x20401778: ("carbon", 0x20406728, 3),          # 128 floats per voice
+        0x204003B8: ("carbon", 0x2040328C, 1),          # +1: Vintage off
+        0x20400D4C: ("carbon", 0x20403CD4, 1),          # Vintage: table row, amount, table
+        0x2040B3F4: ("carbon", 0x204115C8, 1),
+        0x456450: ("carbon", 0x4692D0, 1),
+        0x2040B3F0: ("glue", "cf_scaling_on", 2),
+        0x445BB1: ("glue", "cf_sqrtf", 2),
+        0x44A90C: ("table", 0x44A90C, 4),
+        0x44EC64: ("table", 0x44EC64, 4),
+    }
+    VINTAGE = (0x456450, 0x4692D0, 0x500)  # Cobalt, Carbon, bytes compared
+
 
 class CarbonSlave:
     """Addresses in the Carbon8 1.1 slave."""
@@ -127,6 +184,10 @@ class CarbonSlave:
     SETTER_RESUME = 0x429726
     CORE_CLAMPS = (0x42A1AC, 0x42A1CC)     # cmp r1,#0x37 ; ldr ; it ge ; movge r4,#0x37 (IDs 0x3F, 0x3E)
     OFFSET_TO_ID = 0x45278C
+    RESO_AT = 0x4A4000                     # Cobalt filter engine, then its tables
+    FILTER_UPPER = 0x423409                # Carbon's wrapper for types 8-33 (L modes, Adj Phaser)
+    FILTER_DISPATCH = 0x42601C             # block function: type <= 7 ? 0x424CFD : ldr r3,=FILTER_UPPER
+    TYPE_CLAMP = 0x42A500                  # cmp r1,#0x21 ; ldr ; it ge ; movge r4,#0x21
 
 
 def check(cond, what):
@@ -199,6 +260,7 @@ def patch_slave(carbon, cobalt):
         "ca_unipolar": C.UNIPOLAR, "co_algs": algs_at,
         "co_ratio": K.RATIO + data_delta, "co_nsub": K.NSUB + data_delta,
         "co_spread": K.SPREAD + data_delta, "co_b_aligned": K.B_ALIGNED + data_delta,
+        "ca_filter_upper": C.FILTER_UPPER, "co_reso_filter": C.RESO_AT | 1,
     }
     text, gsyms = thumb.link_object(glue, text_at, C.RAM_AT, externs)
     check(C.RAM_AT + glue["sections"][".bss"][2] <= C.RAM_END, "glue RAM")
@@ -307,8 +369,44 @@ def patch_slave(carbon, cobalt):
     check(img[C.OFFSET_TO_ID + OFF_PARAM_B[0] - BASE] == 0 and img[C.OFFSET_TO_ID + OFF_PARAM_B[1] - BASE] == 0xB7,
           "slave offset -> ID table")
     img[C.OFFSET_TO_ID + OFF_PARAM_B[0] - BASE] = ID_PARAM_B[0]
+    check(stub_at <= C.RESO_AT, "slave stubs")
 
-    syms["end"] = stub_at
+    # 6. Cobalt filter types 0-3 as types 34-37: engine and tables, then the dispatch and the clamp
+    a, b, n = K.VINTAGE
+    check(get(cobalt, a, n) == get(img, b, n), "vintage table")
+    check(C.RESO_AT % 8 == K.RESO[0] % 8, "filter alignment")
+    table_at = (C.RESO_AT + K.RESO[1] - K.RESO[0] + 0xF) & ~0xF
+    tables = {}
+    for lo, hi in K.RESO_TABLES:
+        tables[lo] = table_at
+        put(img, table_at, get(cobalt, lo, hi - lo))
+        table_at = (table_at + hi - lo + 0xF) & ~0xF
+    code = bytearray(get(cobalt, K.RESO[0], K.RESO[1] - K.RESO[0]))
+    counts = {}
+    for off in range(0, len(code), 4):
+        v, = struct.unpack_from("<I", code, off)
+        if v not in K.RESO_LITERALS:
+            continue
+        kind, target, _ = K.RESO_LITERALS[v]
+        new = target if kind == "carbon" else gsyms[target] if kind == "glue" else tables[target]
+        struct.pack_into("<I", code, off, new)
+        counts[v] = counts.get(v, 0) + 1
+    check(counts == {v: n for v, (_, _, n) in K.RESO_LITERALS.items()}, "Cobalt filter literal counts")
+    put(img, C.RESO_AT, code)
+    syms.update(reso_filter=C.RESO_AT, reso_tables=tables, filter_block=gsyms["cobalt_filter_block"])
+
+    h, = struct.unpack_from("<H", img, C.FILTER_DISPATCH - BASE)
+    check(h >> 8 == 0x4B, "filter dispatch")                          # ldr r3,[pc,#imm]
+    lit = ((C.FILTER_DISPATCH + 4) & ~3) + (h & 0xFF) * 4
+    check(u32(img, lit) == C.FILTER_UPPER, "filter dispatch literal")
+    struct.pack_into("<I", img, lit - BASE, gsyms["cobalt_filter_block"])
+
+    expect(img, C.TYPE_CLAMP, "2129", "slave Type clamp")
+    expect(img, C.TYPE_CLAMP + 4, "a8bf2124", "slave Type clamp")
+    put(img, C.TYPE_CLAMP, bytes([MAX_FILTER, 0x29]))
+    put(img, C.TYPE_CLAMP + 6, bytes([MAX_FILTER, 0x24]))
+
+    syms["end"] = table_at
     pad = (-len(img)) % PAGE
     img.extend(b"\xff" * pad)
     return bytes(img), syms
@@ -355,6 +453,7 @@ class CarbonMaster:
     PREVIEW_RESUME = 0x42DB2A
     PREVIEW_SEND = 0x42DBD8                # builds and sends the 0x7A message from sp+0x88
     CORE_KIND = 0x4806A4
+    TYPE_CLAMP = 0x430D9C                  # cmp r6,#0x21 ; it ge ; movge r6,#0x21 (filter Type, ID 0x2A)
 
 
 def cobalt_preview_addresses(cobalt_master):
@@ -488,6 +587,11 @@ def patch_master(master, cobalt_master):
           "master offset -> ID table")
     img[M.OFFSET_TO_ID + OFF_PARAM_B[0] - BASE] = ID_PARAM_B[0]
 
+    # 5. filter Type clamp 33 -> 37
+    expect(img, M.TYPE_CLAMP, "212ea8bf2126", "master Type clamp")
+    put(img, M.TYPE_CLAMP, bytes([MAX_FILTER, 0x2E]))
+    put(img, M.TYPE_CLAMP + 4, bytes([MAX_FILTER, 0x26]))
+
     img.extend(b"\xff" * ((-len(img)) % PAGE))
     return bytes(img), syms
 
@@ -497,6 +601,22 @@ def patch_master(master, cobalt_master):
 class CobaltPanel:
     CORE_NAMES = 0x446E08                  # 40 x 17 bytes: algorithm names
     PARAM_NAMES = 0x44447C                 # 40 x (13 + 13) bytes: Param A name, Param B name
+    FILTER_NAMES = 0x4461BC                # "Reso LP\0Balanced LP\0..." (types 0-3)
+    # filter graph renderers for types 0-1, 2 and 3, back to back with their literal pools. Each
+    # computes the curve from the patch into the graph buffer, as Carbon's renderers do.
+    CURVES = (0x419A68, 0x41A310)
+    CURVE_FNS = (0x419A69, 0x419A69, 0x419CB9, 0x41A061)       # per Cobalt type
+    CURVE_LITERALS = {                     # value -> (Carbon value, count)
+        0x2000D318: (0x2000D528, 3),       # patch
+        0x445A58: (0x4467C4, 3),           # cutoff -> Hz table (identical)
+        0x445A5C: (0x4467C8, 1),
+        0x20007547: (0x2000773F, 3),       # graph buffer
+        0x4391A5: (0x439ECD, 3),           # libm / libgcc helpers (identical code)
+        0x43924D: (0x439F75, 3),
+        0x43983D: (0x43A565, 3),
+    }
+    SAME_CODE = ((0x445A58, 0x4467C4, 0x204), (0x4391A4, 0x439ECC, 0xA8), (0x43924C, 0x439F74, 0xA8),
+                 (0x43983C, 0x43A564, 0xA8))
 
 
 class CarbonPanel:
@@ -539,6 +659,17 @@ class CarbonPanel:
                                            # cmp r3,#0 ; beq.w Level (else the shift layer: Glide / Drift)
     LEVEL_IDS = (0x13, 0x14)
     KNOB_SET = 0x435EA4
+    # filter Type (record 16, ID 0x2A, patch +0x33)
+    TYPE_RECORD = 16
+    TYPE_NAMES = 0x41BD00                  # value-to-text: cmp r1,#0x21 ; bhi.w TYPE_NAMES_DEFAULT ; tbh
+    TYPE_NAMES_DEFAULT = 0x41C730          # (r1 = value, r4 = out, frame push {r4-r6,lr})
+    STRCPY = 0x43AED9
+    TYPE_SETTER_CLAMP = 0x4276C2           # cmp r1,#0x21 ; it ge ; movge r6,#0x21
+    TYPE_KNOB = 0x4363F6                   # Patch+Cutoff case: mov.w sl,#0x2a ; ... ; movs r0,#0x21 (max)
+    TYPE_KNOB_MAX = 0x436404
+    GRAPH = 0x4242B4                       # filter graph: cmp r3,#0x21 ; bhi GRAPH_DEFAULT ; tbh (r3 = type)
+    GRAPH_DEFAULT = 0x42430C               # cache the inputs and draw the buffer as it is
+    GRAPH_DONE = 0x4244BC                  # after a renderer call: ldrb.w r2,[sl,#0x18] ; ldrb.w r3,[sl,#0x33] ; b
 
 
 def id_switch(img, cmp_addr):
@@ -629,6 +760,9 @@ def patch_panel(panel, cobalt_panel):
     for i in P.CORE_RECORDS:
         check(recs[32 * i + 5] == N_CARBON_CORES - 1 and recs[32 * i + 9:32 * i + 14] == b"Core\0", "Core records")
         recs[32 * i + 5] = MAX_CORE
+    t = 32 * P.TYPE_RECORD
+    check(recs[t + 2] == 0x2A and recs[t + 5] == N_CARBON_FILTERS - 1 and recs[t + 9:t + 14] == b"Type\0", "Type record")
+    recs[t + 5] = MAX_FILTER
     new_index = {}
     for osc, (pid, off) in enumerate(zip(ID_PARAM_B, OFF_PARAM_B), 1):
         rec = bytes([1, 0, pid, 0, 0, 127, 3, 0xFF, osc]) + b"Param B".ljust(23, b"\0")
@@ -795,6 +929,68 @@ def patch_panel(panel, cobalt_panel):
         put(img, a, thumb.enc_b_w(a, stub_at))
         syms[f"level_knob_{pid:x}"] = stub_at
 
+    # 6. filter types 34-37: names, setter and knob range, graph
+    K = CobaltPanel
+    names = get(cobalt_panel, K.FILTER_NAMES, 64).split(b"\0")[:len(COBALT_FILTERS)]
+    check([n.decode() for n in names] == COBALT_FILTERS, "Cobalt filter names")
+    check(all(len(n) < 16 for n in names), "filter name length")
+    syms["filter_names"] = emit(b"".join(n.ljust(16, b"\0") for n in names))
+    expect(img, P.TYPE_NAMES, "2129", "Type names switch")
+    check(thumb.decode_branch(*struct.unpack_from("<HH", img, P.TYPE_NAMES + 2 - BASE), P.TYPE_NAMES + 2)
+          == P.TYPE_NAMES_DEFAULT, "Type names switch default")
+    s = Asm((at + 15) & ~15)
+    s.cmp("r1", N_CARBON_FILTERS - 1)
+    s.bcond("ls", P.TYPE_NAMES + 6)                       # Carbon's own names (tbh)
+    s.cmp("r1", MAX_FILTER)
+    s.bcond("hi", P.TYPE_NAMES_DEFAULT)
+    s.h(0x3900 | N_CARBON_FILTERS)                        # subs r1, #34
+    s.mov("r0", "r4")
+    s.mov32("r2", syms["filter_names"])
+    s.h(0xEB02, 0x1101)                                   # add.w r1, r2, r1, lsl #4
+    s.pop(["r4", "r5", "r6", "lr"])
+    s.mov32("r2", P.STRCPY)
+    s.bx("r2")
+    syms["type_names_stub"] = emit(s.assemble(), 16)
+    put(img, P.TYPE_NAMES, thumb.enc_b_w(P.TYPE_NAMES, syms["type_names_stub"]) + b"\x00\xbf")
+
+    expect(img, P.TYPE_SETTER_CLAMP, "2129a8bf2126", "panel Type clamp")
+    put(img, P.TYPE_SETTER_CLAMP, bytes([MAX_FILTER, 0x29]))
+    put(img, P.TYPE_SETTER_CLAMP + 4, bytes([MAX_FILTER, 0x26]))
+    expect(img, P.TYPE_KNOB, "4ff02a0a", "Type knob ID")
+    expect(img, P.TYPE_KNOB_MAX, "2120", "Type knob max")
+    put(img, P.TYPE_KNOB_MAX, bytes([MAX_FILTER, 0x20]))
+
+    # the graph: Cobalt's renderers for its types 0-3 (Carbon's default case would leave the old curve)
+    for a, b, n in K.SAME_CODE:
+        check(get(cobalt_panel, a, n) == get(img, b, n), f"Cobalt panel {a:#x} = Carbon {b:#x}")
+    code = bytearray(get(cobalt_panel, K.CURVES[0], K.CURVES[1] - K.CURVES[0]))
+    counts = {}
+    for off in range(0, len(code), 4):
+        v, = struct.unpack_from("<I", code, off)
+        if v in K.CURVE_LITERALS:
+            struct.pack_into("<I", code, off, K.CURVE_LITERALS[v][0])
+            counts[v] = counts.get(v, 0) + 1
+    check(counts == {v: n for v, (_, n) in K.CURVE_LITERALS.items()}, "Cobalt curve literal counts")
+    check(K.CURVES[0] % 8 == 0, "curve alignment")                  # adr'd doubles in the pools
+    curves = emit(bytes(code), 8)
+    syms["curves"] = curves
+    syms["curve_table"] = emit(struct.pack("<4I", *(f - K.CURVES[0] + curves for f in K.CURVE_FNS)))
+
+    expect(img, P.GRAPH, "212b29d8", "filter graph switch")            # cmp r3,#0x21 ; bhi GRAPH_DEFAULT
+    expect(img, P.GRAPH_DONE, "9af818209af83330", "filter graph case tail")
+    s = Asm((at + 15) & ~15)
+    s.cmp("r3", N_CARBON_FILTERS - 1)
+    s.bcond("ls", P.GRAPH + 4)                            # Carbon's own renderers (tbh)
+    s.cmp("r3", MAX_FILTER)
+    s.bcond("hi", P.GRAPH_DEFAULT)
+    s.h(0x3B00 | N_CARBON_FILTERS)                        # subs r3, #34
+    s.mov32("r2", syms["curve_table"])
+    s.ldr_lsl2("r3", "r2", "r3")
+    s.blx("r3")
+    s.b(P.GRAPH_DONE)
+    syms["graph_stub"] = emit(s.assemble(), 16)
+    put(img, P.GRAPH, thumb.enc_b_w(P.GRAPH, syms["graph_stub"]))
+
     syms["end"] = at
     img.extend(b"\xff" * ((-len(img)) % PAGE))
     return bytes(img), syms
@@ -822,10 +1018,15 @@ def main():
     b.add_argument("cobalt_dir")
     b.add_argument("out_dir")
     sub.add_parser("cores", help="list the Core numbers of the Cobalt algorithms")
+    sub.add_parser("filters", help="list the filter Type numbers of the Cobalt filters")
     a = ap.parse_args()
     if a.cmd == "cores":
         for i, n in enumerate(COBALT_NAMES):
             print(f"{N_CARBON_CORES + i:3d}  {n}")
+        return
+    if a.cmd == "filters":
+        for i, n in enumerate(COBALT_FILTERS):
+            print(f"{N_CARBON_FILTERS + i:3d}  {n}")
         return
     carbon = {r: load_component(a.carbon_dir, "carbon", r) for r in ("panel", "master", "slave")}
     cobalt = {r: load_component(a.cobalt_dir, "cobalt", r) for r in ("panel", "master", "slave")}

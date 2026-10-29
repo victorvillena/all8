@@ -231,3 +231,97 @@ void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
 
     *(float *)cstate = 0.5f;
 }
+
+/*
+ * Cobalt filters (see NOTES.md, "Cobalt filters on Carbon").
+ *
+ * Cobalt types 0..3 (Reso LP, Balanced LP, Balanced HP, Balanced Phase) are one engine, copied
+ * verbatim from the Cobalt8 2.1 slave (0x43A648) with its literals pointed at Carbon's globals.
+ * It is filter(buf[128], state, voice) on 128 samples at 48 kHz, in place. Carbon's voice buffers
+ * hold 256 samples at 96 kHz and its filters leave 128 samples at 48 kHz at the start of each
+ * buffer, so the build points Carbon's dispatch for types > 7 at cobalt_filter_block(), which
+ * handles types 34..37 and passes everything else on to Carbon's own wrapper.
+ */
+#define FILTER_BASE   34           /* Carbon types 34..37 = Cobalt types 0..3 */
+#define N_FILTERS     4
+#define FILTER_STATE  0x24         /* Cobalt 0x2040B738 + 0x24 * voice; +0x20 = type */
+#define VOICE_BUF     (2 * BLOCK)  /* Carbon voice buffer: 256 samples at 96 kHz */
+#define DEC_HIST      (4 * HB_TAPS)
+
+extern void ca_filter_upper(float *buf);                       /* 0x423409: Carbon's types 8..33 */
+extern void co_reso_filter(float *buf, uint8_t *state, int voice);  /* relocated Cobalt 0x43A648 */
+
+/* Cobalt 0x2040B3F0, "Cutoff Scaling != 0". Carbon's Cutoff Scaling has two values that behave
+   like Cobalt's 1 and 2 (its table 0x20402170 = Cobalt's 0x20400174 without entry 0), and
+   Carbon's filters never take Cobalt's scaling-0 path, so this stays 1. */
+uint8_t cf_scaling_on;
+
+static uint8_t  cf_state[N_VOICES][FILTER_STATE] __attribute__((aligned(4)));
+static float    cf_hist[N_VOICES][DEC_HIST];
+static float    cf_work[DEC_HIST + VOICE_BUF];
+static int8_t   cf_type;
+static volatile uint32_t cf_magic;
+
+#define FILTER_MAGIC 0xC0BAF117u
+
+/* Cobalt calls newlib's sqrtf (0x445BB0) only when vsqrt gave NaN (negative input). With
+   _LIB_VERSION = _XOPEN_ (Cobalt's) that returns NaN as well, so vsqrt alone is equivalent. */
+float cf_sqrtf(float x)
+{
+    float r;
+    __asm__("vsqrt.f32 %0, %1" : "=t"(r) : "t"(x));
+    return r;
+}
+
+/* 2x halfband decimator (the same filter as the interpolator above): 256 samples at 96 kHz in
+   buf -> 128 samples at 48 kHz at the start of buf. Delay 16 input samples. */
+static void decimate(float *buf, float *hist)
+{
+    for (int i = 0; i < DEC_HIST; i++)
+        cf_work[i] = hist[i];
+    for (int i = 0; i < VOICE_BUF; i++)
+        cf_work[DEC_HIST + i] = buf[i];
+    for (int i = 0; i < DEC_HIST; i++)
+        hist[i] = cf_work[VOICE_BUF + i];
+    for (int n = 0; n < BLOCK; n++) {
+        const float *c = cf_work + 2 * n + 2 * HB_TAPS;
+        float y = 0.0f;
+        for (int k = 0; k < HB_TAPS; k++)
+            y += hb[k] * (c[1 + 2 * k] + c[-1 - 2 * k]);
+        buf[n] = 0.5f * (c[0] + y);
+    }
+}
+
+void cobalt_filter_block(float *buf)
+{
+    int type = ca_patch[0x33] - FILTER_BASE;
+
+    if (type < 0 || type >= N_FILTERS) {
+        cf_type = -1;
+        ca_filter_upper(buf);
+        return;
+    }
+    if (cf_magic != FILTER_MAGIC) {
+        clear(cf_state, sizeof cf_state);
+        cf_type = -1;
+        cf_magic = FILTER_MAGIC;
+    }
+    cf_scaling_on = 1;
+    if (cf_type != type) {
+        /* Cobalt 0x43A5E8 (type change): store the type, clear the filter memory (+4..+0x14).
+           Coming from another filter family also restarts the decimator. */
+        for (int v = 0; v < N_VOICES; v++) {
+            cf_state[v][0x20] = (uint8_t)type;
+            for (int o = 0x04; o <= 0x14; o += 4)
+                *(float *)(cf_state[v] + o) = 0.0f;
+        }
+        if (cf_type < 0)
+            clear(cf_hist, sizeof cf_hist);
+        cf_type = (int8_t)type;
+    }
+    for (int v = 0; v < N_VOICES; v++) {
+        float *b = buf + v * VOICE_BUF;
+        decimate(b, cf_hist[v]);
+        co_reso_filter(b, cf_state[v], v);
+    }
+}
