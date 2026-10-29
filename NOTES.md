@@ -261,6 +261,51 @@ field: `min` is the bit position. The ID → offset mapping comes from each mast
   but the new Param B record sends ID 0xB7, so B2 keeps it; B1 gets ID 0xB4 (see "Cobalt oscillators on
   Carbon"). Implemented by `tools/carbon_cobalt.py`.
 
+## Mod matrix (Argon 3.2)
+
+Mapped to judge whether more than 8 slots can be added. Not attempted yet. Addresses are Argon 3.2.
+
+**Slot data.** A slot is 3 patch bytes at +0x68 + 3·n: Source (0–10: LFO1, LFO2, MEG, Note, Velo, Expr, AftT,
+JS X+, X−, Y+, Y−), Dest (0–52; 0x35 = none) and Depth (0x3F = zero). 0x7F in Source or Dest marks the slot
+empty. Parameter IDs: Depth 0x58+n, Source 0x64+n, Dest 0x6C+n (0x60–0x63 belong to other parameters,
+e.g. 0x60 Chord Latch). Status (mute) is ID 0xB1 and Clear is ID 0xB2, both with value = slot. Allowed
+source/dest pairs: flash table 0x475200 (slave), 53 × 11 words, nonzero = allowed.
+
+**Slave.** There is no separate routing table: the engine works directly on the 8 slots in its patch copy
+(0x2042289C + 0x68). 0x2042291C, right after the 128-byte copy, is used by other code (25 refs).
+- Setter switch (case stubs 0x447F4E–0x448062): 0x58+n → 0x441A8C(n, depth), 0x64+n → 0x449CEC(n, src), 0x6C+n → 0x449DAC(n, dst).
+- Route add 0x4417F8(src, dst, depth, add, slot): updates an existing (src, dst) slot, else writes the slot
+  it is given, or (slot ≥ 8) the first empty one. The active-route count 0x20405B4C is capped at 8.
+  Remove 0x449844(slot); "pair exists" 0x410F88; MEG polarity flags 0x44178C. All loop exactly 8 × 3 bytes.
+- Dest → slot map 0x204002BC (s16 × 54): the first slot routed to each destination; 8 = none.
+- Per-block compute 0x442444: for each slot, source × depth is added (saturating) into the accumulator
+  of map[dst], so several slots on one destination sum. Accumulators are indexed by slot number:
+  LFO1/LFO2 (audio rate, 4 voices × 128 samples) into 0x20405B50 + map·0x400 and 0x20407B50 + map·0x400
+  (8 KB each); control-rate sources into 0x20409BAC + map·8 (4 voices × s16). Consumers read
+  `*(s16 *)(0x20409BAC + map[dst]·8)`: 43 literal refs to 0x20409BAC, 85 to 0x204002BC.
+
+**Master.** It runs a copy of the same engine on its own edit buffer: find 0x4229E4, add 0x422CBC, remove
+0x436B44, compute 0x422F88, MEG polarity 0x422C50, depth-only update 0x422F48, slot mute 0x422A20 (8-entry
+state and saved-depth arrays). It also derives the slot IDs arithmetically (`slot + 0x58/0x64/0x6C`) in
+0x437108, 0x437250 and the quick-assign handler 0x43AB08. The FX swap code 0x437718 rewrites slots that
+target FX dests.
+
+**Panel.** 5 records per slot (Depth #0x49+n, Source #0x51+n, Dest #0x59+n, Status #0x8B+n, Clear
+#0x93+n), menu groups 0x0C–0x13. Handlers test the record index with `rec − base < 8` (0x429AFC,
+0x42D110). Clear sends 0xB2/n, then Dest 0x7F and Depth 0x7F. Strings: "All Mod Slots" (full), "This mod
+assignment already exists in slot %d", "Slot %d cleared!".
+
+**What more slots would take.**
+- Storage: the 128-byte record has only +0x66/+0x67 spare on Argon (14 bits). One slot needs ~17 bits, so
+  extra slots need the EEPROM extension table (0x13000+, 3 B × N × 500 patches) with load/save/copy/init and
+  SysEx dump hooks.
+- Slave and master: a new N-slot array outside the patch copy, the ~7 loop functions rewritten for N, the
+  sentinel 8 and the cap 8 changed, and the accumulators relocated to N+1 entries (~2 KB RAM per extra slot
+  per MCU for the audio-rate buffers).
+- IDs: 0xC7–0xFF (57) are unused by panel records. Whether the master's CC/NRPN paths special-case any of
+  them is not checked.
+- Panel: new records, groups and menus, plus the range checks above.
+
 ## Oscillator combine stage and XMod (Carbon 1.1 slave)
 
 Source: the Ghidra slave decompiles from the filters work, with literal pools resolved. All addresses are Carbon
