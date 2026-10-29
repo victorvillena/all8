@@ -147,11 +147,37 @@ python3 tools/carbon_cobalt.py filters    # Type number of each Cobalt filter
 - The Cobalt filters run at their own gain: in their passband, Balanced HP is about 7.5 dB and Reso LP
   about 2 dB quieter than Carbon's L modes.
 
+**Multi (replaces the sequencer).** By default the set also gets a 2-part multitimbral mode. Build with
+`--no-multi` to keep the sequencer instead:
+
+```bash
+python3 tools/carbon_cobalt.py build --no-multi firmwares/carbon firmwares/cobalt out/
+```
+
+> **Status:** checked in emulation only (2026-10-29), not yet on hardware.
+
+- A multi plays two patches at once: **Patch A** on voices 1–4 (the first DSP) and **Patch B** on voices 5–8
+  (the second DSP). Each part plays 4-voice poly.
+- **Mode** decides which part plays a note: **Stack** (both), **Key Split** (notes below **Split Note** play
+  A, the rest B), **Vel Split** (velocities below **Split Velo** play A, the rest B), **Alternate** (A and B
+  take turns).
+- The sequencer menu becomes the **Multi** menu: Part, Patch A, Patch B, Mode, Split Note, Split Velo.
+  Patch A/B show the patch number and the start of its name. Changing any of them starts the multi.
+- **Part** (A/B) chooses which part you edit: the screen shows that part's patch, and knob and menu edits
+  change only that part. Save a part's edits with Save Patch while it is selected.
+- Load Seq, Save Seq and Init Seq become **Load Multi**, **Save Multi** and **Init Multi** (multis 0–98, stored
+  in the sequence slots). Old sequences load as the default multi (patches 000 and 001, Stack).
+- Loading any patch ends the multi and returns to the normal 8-voice mode.
+- While a multi plays, the patches' Voice Mode is ignored, and FX, arpeggiator and other master-level
+  settings come from the part selected by Part. Switching Part silences held notes.
+- Linked Sequence is gone from the patch menu. Patches still keep the setting, but nothing reads it.
+
 All three components are patched. The tool needs the stock Carbon8 1.1 set and the stock Cobalt8 2.1 set
 (the Cobalt algorithms, previews, filter engine, filter curves and names are copied from it) and checks both by SHA-256. It uses only
-the standard library. The DSP glue is C (`tools/glue/cobalt_glue.c`), stored compiled in
-`tools/glue/cobalt_glue.json`. After editing the C, regenerate it with `python3 tools/glue/make_glue.py`
-(needs a clang with the ARM backend, such as Apple's command-line tools).
+the standard library. The glue is C (`tools/glue/cobalt_glue.c` for the slave, `multi_master.c` and
+`multi_panel.c` for the multi), stored compiled as `.json` next to each source. After editing the C,
+regenerate it with `python3 tools/glue/make_glue.py` (needs a clang with the ARM backend, such as Apple's
+command-line tools).
 
 ### `tools/boot_screen.py`: boot screen name
 

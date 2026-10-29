@@ -733,6 +733,15 @@ SVF (Carbon 0–1) and the 25 L modes (Carbon 8–32, identical mix table).
   6e-7, also from random RAM. Sine sweeps with the cutoff buffer driven: Reso/Balanced LP corners sit
   where L 24dB LP's do, with a steeper slope. Balanced HP mirrors L 24dB HP. Balanced Phase is a notch
   that moves with cutoff. In the passband Balanced HP is ~7.5 dB and Reso LP ~2 dB below the L modes.
+- **Balanced Phase vs Carbon's Adj Phaser (33).** They use the same pole mix
+  (`x − 4y1 + 4(w²+2)y2 − 8(w²+1)y3 + 4(w²+1)y4`, w = 0.2 + 1.4·Warp) and the same cutoff, so the notches
+  land in the same places. Balanced Phase runs that mix on Cobalt's balanced core: 1× rate, the nonlinear
+  feedback solved with `vsqrt`, and the feedback taken from y4 minus a one-pole low-pass of it (0.0322,
+  ~250 Hz, ×0.984). It then scales the output by 0.45·(1 − 0.38·Warp). In emulation, at Reso 0 they match
+  within 0.5–1.7 dB once that gain is removed (low and mid cutoff; near the top they differ by up to 8 dB,
+  which looks like the 48 vs 96 kHz rate). With Reso, Adj Phaser loses 10–14 dB evenly across its passband,
+  peaks about 20 dB above it and self-oscillates (Reso 127). Balanced Phase keeps more of the region below
+  ~250 Hz, peaks less and dies away to silence at Reso 127.
 
 **Master.** Type clamp 0x430D9C → 37. The only other use of +0x33 is a generic last-value record
 (0x204455A0 + 0x8E·n, +0x84).
@@ -753,6 +762,80 @@ SVF (Carbon 0–1) and the 25 L modes (Carbon 8–32, identical mix table).
   They are copied with 19 literals relocated (patch 0x2000D318 → 0x2000D528, graph buffer 0x20007547 →
   0x2000773F). A stub sends 34–37 to them and resumes at 0x4244BC. In 60 random patches they matched
   Cobalt's output.
+
+## Multi: 2-part multitimbral mode on Carbon (`tools/carbon_cobalt.py`)
+
+Carbon 1.1 addresses. The multi replaces the sequencer; `--no-multi` leaves it out.
+
+**Voices (master).** 8 voice slots at 0x2043CF10, 0x18 bytes each: +0 note, +1 velocity, +8 u64 start
+time, +0x10 0xFF = free, +0x11 source. Voice v plays on slave channel `[0,4,1,5,2,6,3,7][v]` (table
+0x480494), so even voices sound on slave 1 (channels 0–3) and odd voices on slave 2 (4–7). Slots 8–15 are
+the polychain partner's.
+- Voice mode 0x20403384 (0 Mono, 1 Poly, 2–4 Unison 2/4/8, 5–6 Stack 2/4) is set by 0x42C654(Voice Mode
+  value; value/16 picks the mode). Stack count 0x20403385, polyphony 0x2040337C (8; 16 with polychain).
+- Note on 0x4367BC(note, vel, source, voice, x): voice > 0x10 means allocate (oldest free voice, else the
+  oldest, stepping by the stack count). Note off 0x42B480 (same arguments) releases the oldest voice that
+  plays the note.
+- Link senders (router 0x42AAC8(cin, msg, flags); flags bit 0 slave 1, bit 1 slave 2, bit 2 panel): note on
+  0x42AC34(ch, note, vel, flags), note off 0x42AC5C(ch, note, flags), parameter 0x42AF48(ch, id, val, flags)
+  (status 0xB0 + ch), pressure 0x42B084, pitch bend 0x42B1E4, realtime 0x42D918, SysEx 0x42D940(msg, len,
+  flags).
+
+**Parameters and patches (master).** The panel sends `B0 id val` (8-bit IDs). 0x44027C(port, msg) applies it
+with setter 0x43014C(id, val, 0), then forwards it to both slaves (0x42AF48(0, …, 1) and (4, …, 2)).
+- Patch apply 0x440980(record) calls setter(id, val, 1) for every byte (no forwarding). The caller then sends
+  the whole record as `F0 00 21 07 1D 02 bank slot <128> F7` with 0x42F8D4(record or NULL = edit buffer,
+  bank, slot, flags), flags 7 = both slaves and the panel. 0x42F878 packs the edit buffer into a record.
+- 0x42A9A4(bank, slot, out, name, kind) builds a name message: `F0 00 21 07 1D <03 patch | 11 sequence>
+  bank slot len name F7`.
+- EEPROM: blocking read 0x412FA4(addr, buf, len). The interrupt-driven queue (0x413114, completion in the
+  TWIHS0 handler 0x440C04) holds 0x2041FCA0 set while it runs.
+- Current patch: bank 0x20408E30, slot 0x20408E49, name 0x20408E38 (16 B). Current sequence 0x20408E5D,
+  name 0x20408E4C.
+
+**Sequence storage (master).** 100 slots at 0x49C000 + n·0x1000: 0xC00 bytes of events, then a 0x213-byte
+header (4 lanes × 0x83 from RAM 0x204455A0 + 0x8E·lane, then 7 global bytes; packed by 0x42FC14). Names are
+in EEPROM 0x11942 + 16·n; the last sequence number is at EEPROM 0x11F82.
+- Save 0x43E874(n, build) copies flash block n/2 (8 KB) to RAM 0x2045D000. If `build` is set, it builds the
+  4 KB image at 0x2045F000 with 0x42F954. It then erases and rewrites the block. 0x43EAC8(n, name, build)
+  also writes the name. Slot 99's half of its block is the settings page 0x4FF000, so saving slot 99 would
+  overwrite the settings.
+- Load 0x4400C0(n) → 0x43F8CC(n) (flash → RAM). Callers: CC 0xAB (the panel's Load Seq), the panel's "#"
+  message (0x4406B4), boot (0x4433B8), a patch's Linked Sequence (end of 0x440980) and a deferred retry
+  (0x440848). Init 0x43BCF8 (SysEx `1C 01`). Factory reset writes slots 0–29 from flash 0x45D148 and inits
+  30–98.
+
+**Panel.** Menus are 60-byte slots of record indices at 0x44BA50 + 60·n (.data image). Menu 27 is
+Load/Save/Init Seq, 28 the sequencer menu, and the patch file menu (Load/Save/Init/Randomise Patch,
+Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is group 0x1B).
+- Encoder on the current record (0x20000674): 0x42CDD0(delta). For an ordinary parameter it ends with
+  setter 0x426D2C(id, val, 0), MIDI out 0x42542C(ch, id, val, 3) and 0x425EE4(id, val), which queues the value
+  for the master (values 0x20006B18[id], list 0x2000026C, sent by 0x425654 as `B0 id val`). Then
+  0x41EBE0(record) requests a redraw.
+- Value text: 0x41BB4C(record, value, out). The item draw 0x421428 calls it for any record outside its
+  special ranges.
+- Values from the master arrive in 0x428FF4(ch, msg, source), which ends in setter 0x426D2C(id, val,
+  source == 3).
+- Caches: patch names 0x20007910 (500 × 17 B), sequence names 0x20009A58 (× 17 B). Note names 0x44846C
+  (3 B each, shown as `%s%d` with octave note/12 − 1).
+
+**What the tool builds.**
+- Panel records 267–272 (Part, Patch A, Patch B, Mode, Split Note, Split Velo) replace menu 28. Link IDs:
+  0xD0 Part, 0xD1/0xD2 Patch A hi/lo, 0xD3/0xD4 Patch B hi/lo, 0xD5 Mode, 0xD6 Split Note, 0xD7 Split Velo.
+  No stock master, slave or panel code uses them, and they lie above the ID switches' range (≤ 0xC6), so no
+  MIDI CC maps to them. The panel keeps their values at 0x2001FF00.
+- A multi is the first 12 bytes of its sequence slot: "MLT1", Patch A, Patch B (u16 each), mode, split note,
+  split velocity. Anything else loads as the default multi (A 0, B 1, Stack, C4, 64).
+- Master glue RAM 0x20454000. Hooks and repointed literals: `CarbonMaster.HOOKS` / `LITERALS` in the tool.
+- Checked in emulation (unicorn, `uv run --with unicorn`): multi load, note routing in all four modes, edit
+  masking per part, part switch, patch change, leaving the multi, boot, the slot 99 guard; on the panel the
+  encoder, value text, item draw, values from the master (no echo) and stock records through the
+  trampolines. **Not yet tried on hardware.**
+- Limits: each part plays 4-voice poly, and the patches' Voice Mode (and polychain voices 8–15) are ignored
+  while a multi is active. Master-level settings (FX, arp, …) follow the edit buffer, so they come from the
+  part chosen by Part. Switching parts re-applies that part's record, which sends All Notes Off to both
+  slaves. The sequencer engine is still there without a menu; at boot it is initialised instead of loaded.
+  Part edits live in RAM until saved with Save Patch.
 
 ## Boot screen (all three panels, `tools/boot_screen.py`)
 
@@ -806,7 +889,7 @@ needs code in the DSP images, the panel parameter/name tables, and the panel↔D
   panel records (display format?) are not decoded.
 - Patch storage follow-ups: where the panel's patch copy is bulk-filled; the master's MIDI CC/NRPN → ID map;
   the 4 × 0x8E-byte master records at 0x204439BC that the get/set switches iterate over; and the
-  sequencer layout in master flash 0x49C000–0x4BA000.
+  sequencer's event format inside each slot (slot layout: see "Multi").
 - Slave CPU headroom per block on each model (the main risk of the Carbon base), including the cost of a Cobalt alg at 96 kHz vs 48 kHz plus upsampling.
 - Find the oscillator/FX algorithm dispatch tables in master/slave (needed for porting an engine). Filters are
   mapped (see "Filters").

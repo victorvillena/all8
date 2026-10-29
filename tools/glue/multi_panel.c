@@ -1,0 +1,167 @@
+/*
+ * Carbon8 panel glue for the multi mode (see multi_master.c and NOTES.md, "Multi").
+ *
+ * The sequencer menu is replaced by six records: Part, Patch A, Patch B, Mode, Split Note and Split
+ * Velo. Their values live in mp_vals (one byte per link ID 0xD0-0xD7). Turning the encoder on one of
+ * them updates mp_vals and queues the new value for the master. The master answers a multi load with
+ * the same IDs, which arrive through the panel's parameter setter.
+ *
+ * Hooks (installed by carbon_cobalt.py; mp_orig_* are trampolines to the stock functions):
+ *   mp_encoder   0x42CDD0 encoder turned on the current menu record
+ *   mp_format    0x41BB4C value text for a record
+ *   mp_setter    0x426D2C parameter setter (values from the master)
+ *   mp_init      runs once at reset, before main()
+ */
+#include <stdint.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+
+#define FIRST_RECORD  267           /* 265 stock records + the two Param B records */
+#define N_RECORDS     6
+#define ID_FIRST      0xD0
+#define N_IDS         8
+#define N_PATCHES     500
+#define NAME_SIZE     17
+
+enum { V_PART, V_A_HI, V_A_LO, V_B_HI, V_B_LO, V_MODE, V_SPLIT_NOTE, V_SPLIT_VELO };
+enum { R_PART, R_PATCH_A, R_PATCH_B, R_MODE, R_SPLIT_NOTE, R_SPLIT_VELO };
+
+extern void mp_orig_encoder(int delta);
+extern void mp_orig_format(int record, int value, char *out);
+extern void mp_orig_setter(int id, int value, int flag);
+extern void mp_send(int id, int value);                     /* 0x425EE4: queue for the master */
+extern void mp_redraw(int record);                          /* 0x41EBE0 */
+extern volatile u16 mp_cur_record;                          /* 0x20000674 */
+extern const char mp_patch_names[];                         /* 0x20007910: 500 x 17 */
+extern const char mp_note_names[];                          /* 0x44846C: 12 x 3 */
+
+u8 mp_vals[N_IDS];
+
+void mp_init(void)
+{
+    mp_vals[V_PART] = 0;
+    mp_vals[V_A_HI] = 0;
+    mp_vals[V_A_LO] = 0;
+    mp_vals[V_B_HI] = 0;
+    mp_vals[V_B_LO] = 1;
+    mp_vals[V_MODE] = 0;
+    mp_vals[V_SPLIT_NOTE] = 60;
+    mp_vals[V_SPLIT_VELO] = 64;
+}
+
+static int clamp(int v, int lo, int hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+static char *put_str(char *out, const char *s, int max)
+{
+    while (max-- && *s)
+        *out++ = *s++;
+    *out = 0;
+    return out;
+}
+
+static char *put_num(char *out, int n, int digits)
+{
+    char buf[4];
+    int len = 0;
+    do {
+        buf[len++] = '0' + n % 10;
+        n /= 10;
+    } while (n || len < digits);
+    while (len)
+        *out++ = buf[--len];
+    *out = 0;
+    return out;
+}
+
+static void set(int v, int value)
+{
+    mp_vals[v] = value;
+    mp_send(ID_FIRST + v, value);
+}
+
+void mp_encoder(int delta)
+{
+    int r = mp_cur_record - FIRST_RECORD;
+    if (r < 0 || r >= N_RECORDS) {
+        mp_orig_encoder(delta);
+        return;
+    }
+    switch (r) {
+    case R_PART:
+        set(V_PART, clamp(mp_vals[V_PART] + delta, 0, 1));
+        break;
+    case R_PATCH_A:
+    case R_PATCH_B: {
+        int hi = r == R_PATCH_A ? V_A_HI : V_B_HI;
+        int n = clamp((mp_vals[hi] << 7 | mp_vals[hi + 1]) + delta, 0, N_PATCHES - 1);
+        set(hi, n >> 7);
+        set(hi + 1, n & 0x7F);
+        break;
+    }
+    case R_MODE:
+        set(V_MODE, clamp(mp_vals[V_MODE] + delta, 0, 3));
+        break;
+    case R_SPLIT_NOTE:
+        set(V_SPLIT_NOTE, clamp(mp_vals[V_SPLIT_NOTE] + delta, 0, 127));
+        break;
+    case R_SPLIT_VELO:
+        set(V_SPLIT_VELO, clamp(mp_vals[V_SPLIT_VELO] + delta, 1, 127));
+        break;
+    }
+    mp_redraw(mp_cur_record);
+}
+
+void mp_format(int record, int value, char *out)
+{
+    static const char *const modes[] = { "Stack", "Key Split", "Vel Split", "Alternate" };
+    int r = record - FIRST_RECORD;
+    if (r < 0 || r >= N_RECORDS) {
+        mp_orig_format(record, value, out);
+        return;
+    }
+    switch (r) {
+    case R_PART:
+        out[0] = mp_vals[V_PART] ? 'B' : 'A';
+        out[1] = 0;
+        break;
+    case R_PATCH_A:
+    case R_PATCH_B: {
+        int hi = r == R_PATCH_A ? V_A_HI : V_B_HI;
+        int n = clamp(mp_vals[hi] << 7 | mp_vals[hi + 1], 0, N_PATCHES - 1);
+        out = put_num(out, n, 3);
+        *out++ = ' ';
+        put_str(out, mp_patch_names + n * NAME_SIZE, 8);
+        break;
+    }
+    case R_MODE:
+        put_str(out, modes[clamp(mp_vals[V_MODE], 0, 3)], 16);
+        break;
+    case R_SPLIT_NOTE: {
+        int n = mp_vals[V_SPLIT_NOTE];
+        out = put_str(out, mp_note_names + n % 12 * 3, 2);
+        if (n < 12)
+            *out++ = '-';
+        put_num(out, n < 12 ? 1 : n / 12 - 1, 1);
+        break;
+    }
+    case R_SPLIT_VELO:
+        put_num(out, mp_vals[V_SPLIT_VELO], 1);
+        break;
+    }
+}
+
+void mp_setter(int id, int value, int flag)
+{
+    int v = id - ID_FIRST;
+    if (v < 0 || v >= N_IDS) {
+        mp_orig_setter(id, value, flag);
+        return;
+    }
+    mp_vals[v] = value;
+    if ((u16)(mp_cur_record - FIRST_RECORD) < N_RECORDS)
+        mp_redraw(mp_cur_record);
+}

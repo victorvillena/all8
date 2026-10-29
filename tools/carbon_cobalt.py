@@ -32,8 +32,20 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           Filter Type range 0-37 with Cobalt's names; the filter graph draws types 34-37 with
           Cobalt's own curve renderers.
 
+Multi (replaces the sequencer; leave it out with --no-multi). Details in NOTES.md, "Multi":
+  A multi puts patch A on slave 1 (voices 0, 2, 4, 6) and patch B on slave 2 (voices 1, 3, 5, 7), with
+  a mode (Stack, Note split, Velo split, Alternating) and split points. Multis live in the sequence
+  slots (Load/Save/Init Seq become Load/Save/Init Multi); the Seq menu becomes the Multi menu (Part,
+  Patch A, Patch B, Mode, Split Note, Split Velo). "Part" picks which part the edit buffer and the
+  panel's edits address. Loading a patch ends the multi.
+  master  tools/glue/multi_master.c: hooks on note on/off, the voice mode setter, the parameter
+          send to the slaves, the parameter receive from the panel and the patch apply; the
+          sequence load, save, init, boot load and linked-sequence calls repointed.
+  panel   tools/glue/multi_panel.c: six new records in the Seq menu; hooks on the encoder, the
+          value text and the parameter setter; Seq strings renamed to Multi.
+
 Usage:
-  carbon_cobalt.py build <Carbon8 1.1 syx dir> <Cobalt8 2.1 syx dir> <out dir>
+  carbon_cobalt.py build [--no-multi] <Carbon8 1.1 syx dir> <Cobalt8 2.1 syx dir> <out dir>
   carbon_cobalt.py cores
   carbon_cobalt.py filters
 """
@@ -83,6 +95,14 @@ PREVIEW_MAGIC = 0xC0BA1709                 # master: preview scratch RAM has bee
 N_CARBON_FILTERS = 34
 COBALT_FILTERS = ["Reso LP", "Balanced LP", "Balanced HP", "Balanced Phase"]   # Cobalt types 0-3
 MAX_FILTER = N_CARBON_FILTERS + len(COBALT_FILTERS) - 1                      # 37
+
+# multi: parameter IDs on the panel <-> master link (Part, Patch A hi/lo, Patch B hi/lo, Mode, Split
+# Note, Split Velo), and the six menu records (Patch A/B each show their hi/lo pair)
+MULTI_IDS = (0xD0, 0xD7)
+MULTI_RECORDS = (("Part", 0xD0, 0, 1), ("Patch A", 0xD2, 0, 127), ("Patch B", 0xD4, 0, 127),
+                 ("Mode", 0xD5, 0, 3), ("Split Note", 0xD6, 0, 127), ("Split Velo", 0xD7, 1, 127))
+MULTI_FIRST_RECORD = 267                   # after the 265 stock records and the two Param B records
+MULTI_SLOTS = 99                           # multis 0-98 (N_SLOTS in multi_master.c)
 
 
 # ------------------------------------------------------------------------------------------- slave
@@ -227,8 +247,27 @@ def cobalt_alg_addresses(cobalt):
     return [algs[i] for i in range(40)]
 
 
-def load_glue():
-    with open(os.path.join(HERE, "glue", "cobalt_glue.json")) as f:
+def hook(img, func, first, target, tramp_at):
+    """Send calls of the stock function at func to target (same arguments). The stock function's
+    first instruction(s), `first` (4 bytes, position independent), move to a trampoline at tramp_at
+    that then continues the stock code. Returns the trampoline's (Thumb) address."""
+    expect(img, func, first, f"hooked function {func:#x}")
+    s = Asm(tramp_at)
+    s.raw(bytes.fromhex(first))
+    s.b(func + 4)
+    put(img, tramp_at, s.assemble())
+    put(img, func, thumb.enc_b_w(func, target & ~1))
+    return tramp_at | 1
+
+
+def repoint(img, literal, old, new, what):
+    """Change the code pointer in the literal word at `literal` from old to new."""
+    check(u32(img, literal) == old, what)
+    struct.pack_into("<I", img, literal - BASE, new)
+
+
+def load_glue(name="cobalt_glue"):
+    with open(os.path.join(HERE, "glue", name + ".json")) as f:
         g = json.load(f)
     sections = {".text": (1, bytes.fromhex(g["text"]), len(g["text"]) // 2), ".bss": (8, b"", g["bss_size"])}
     obj = {"sections": sections, "symbols": [tuple(s) for s in g["symbols"]],
@@ -455,6 +494,38 @@ class CarbonMaster:
     CORE_KIND = 0x4806A4
     TYPE_CLAMP = 0x430D9C                  # cmp r6,#0x21 ; it ge ; movge r6,#0x21 (filter Type, ID 0x2A)
 
+    # multi (tools/glue/multi_master.c)
+    MULTI_RAM = 0x20454000                 # glue .bss (free RAM, above the preview scratch)
+    MAIN_LITERAL = 0x410374                # reset handler: ldr r3,=main ; blx r3
+    MAIN = 0x443A09
+    HOOKS = {                              # glue function: (stock function, its first 4 bytes, trampoline)
+        "multi_note_on": (0x4367BC, "2de9f04f", "ma_orig_note_on"),      # push.w {r4-r11,lr}
+        "multi_note_off": (0x42B480, "2de9f04f", "ma_orig_note_off"),    # push.w {r4-r11,lr}
+        "multi_voice_mode": (0x42C654, "08b50f28", "ma_orig_voice_mode"),   # push {r3,lr} ; cmp r0,#0xf
+        "multi_cc_send": (0x42AF48, "00b583b0", "ma_orig_cc_send"),      # push {lr} ; sub sp,#0xc
+        "multi_cc_in": (0x44027C, "38b50c46", "ma_orig_cc_in"),          # push {r3-r5,lr} ; mov r4,r1
+        "multi_apply": (0x440980, "2de9f047", "ma_orig_apply"),          # push.w {r4-r10,lr}
+    }
+    LOAD_SEQ = 0x4400C1
+    LITERALS = (                           # (literal word, stock function, glue function)
+        (0x440794, LOAD_SEQ, "multi_load_cmd"),     # the panel's "#" message (load sequence n)
+        (0x440928, LOAD_SEQ, "multi_noop"),         # deferred sequence load (never queued now)
+        (0x440AF8, LOAD_SEQ, "multi_noop"),         # patch apply: load the patch's Linked Sequence
+        (0x4433BC, LOAD_SEQ, "multi_boot"),         # boot: load the last sequence
+        (0x43EAC0, 0x42F955, "multi_build"),        # save: build the 4 KB sequence image
+        (0x43EB98, 0x43E875, "multi_save"),         # save with name -> save
+        (0x441FDC, 0x43BCF9, "multi_init_cmd"),     # SysEx 0x1C 01: Init Seq
+    )
+    EXTERNS = {
+        "ma_seq_save": 0x43E875, "ma_seq_init": 0x43BCF9, "ma_send_patch": 0x42F8D5, "ma_pack_edit": 0x42F879,
+        "ma_eeprom_read": 0x412FA5, "ma_name_msg": 0x42A9A5, "ma_sysex_send": 0x42D941,
+        "ma_eeprom_busy": 0x2041FCA0, "ma_voices": 0x2043CF10, "ma_voice_mode": 0x20403384,
+        "ma_cur_bank": 0x20408E30, "ma_cur_slot": 0x20408E49, "ma_cur_seq": 0x20408E5D, "ma_cur_name": 0x20408E38,
+        "ma_seq_flash": 0x49C000,
+    }
+    MOD_IDS = (*range(0x58, 0x60), *range(0x64, 0x74), 0xB1, 0xB2)   # mod slot depth/source/dest, status, clear
+    DEFAULT_NAME = 0x44D5F0                # "User Seq ": name prefix of a sequence saved without a name
+
 
 def cobalt_preview_addresses(cobalt_master):
     fns = []
@@ -467,7 +538,7 @@ def cobalt_preview_addresses(cobalt_master):
     return fns
 
 
-def patch_master(master, cobalt_master):
+def patch_master(master, cobalt_master, multi=True):
     M, K = CarbonMaster, CobaltMaster
     img = bytearray(master)
     check(len(img) == M.END - BASE, "Carbon master size")
@@ -592,8 +663,59 @@ def patch_master(master, cobalt_master):
     put(img, M.TYPE_CLAMP, bytes([MAX_FILTER, 0x2E]))
     put(img, M.TYPE_CLAMP + 4, bytes([MAX_FILTER, 0x26]))
 
+    # 6. multi
+    if multi:
+        syms.update(patch_master_multi(img, (at + 0xFF) & ~0xFF))
+
     img.extend(b"\xff" * ((-len(img)) % PAGE))
     return bytes(img), syms
+
+
+def patch_master_multi(img, at):
+    """The multi glue (tools/glue/multi_master.c) and its hooks, from `at` in free flash."""
+    M = CarbonMaster
+    syms = {}
+
+    # trampolines, the patch-ID bitmap and the boot stub come first, then the glue
+    tramps = {name: (func, first, at + 8 * i) for i, (name, (func, first, _)) in enumerate(M.HOOKS.items())}
+    at += 8 * len(M.HOOKS)
+    ids = {v for v in get(img, M.OFFSET_TO_ID, 0x68) if v} | set(M.MOD_IDS)
+    check(not ids & set(range(MULTI_IDS[0], MULTI_IDS[1] + 1)), "multi IDs collide with patch IDs")
+    bitmap = bytearray(32)
+    for v in ids:
+        bitmap[v >> 3] |= 1 << (v & 7)
+    patch_ids = at
+    put(img, at, bytes(bitmap))
+    at += 32
+    boot = at
+    at += 16
+
+    glue = load_glue("multi_master")
+    externs = dict(M.EXTERNS, ma_patch_ids=patch_ids)
+    externs.update({M.HOOKS[name][2]: addr | 1 for name, (_, _, addr) in tramps.items()})
+    text, gsyms = thumb.link_object(glue, at, M.MULTI_RAM, externs)
+    check(M.MULTI_RAM + glue["sections"][".bss"][2] <= 0x20455000, "multi RAM")
+    put(img, at, text)
+    at += len(text)
+    check(at <= M.FREE_END, "master free flash (multi)")
+
+    for name, (func, first, tramp_at) in tramps.items():
+        hook(img, func, first, gsyms[name], tramp_at)
+    for literal, old, new in M.LITERALS:
+        repoint(img, literal, old, gsyms[new] | 1, f"master literal {literal:#x}")
+
+    expect(img, M.DEFAULT_NAME, b"User Seq \0".hex(), "master default sequence name")
+    put(img, M.DEFAULT_NAME, b"Multi \0\0\0\0")
+
+    # reset: multi_init, then main
+    s = Asm(boot)
+    s.bl(gsyms["multi_init"])
+    s.b(M.MAIN & ~1)
+    put(img, boot, s.assemble())
+    repoint(img, M.MAIN_LITERAL, M.MAIN, boot | 1, "master reset handler main literal")
+
+    syms.update(multi_glue=gsyms, multi_patch_ids=patch_ids, multi_boot=boot, multi_end=at)
+    return syms
 
 
 # ------------------------------------------------------------------------------------------- panel
@@ -671,6 +793,30 @@ class CarbonPanel:
     GRAPH_DEFAULT = 0x42430C               # cache the inputs and draw the buffer as it is
     GRAPH_DONE = 0x4244BC                  # after a renderer call: ldrb.w r2,[sl,#0x18] ; ldrb.w r3,[sl,#0x33] ; b
 
+    # multi (tools/glue/multi_panel.c)
+    MULTI_RAM = 0x2001FF00                 # glue .bss: above the record copy, below the old _sbrk limit
+    SEQ_GROUP = 0x1B                       # record group of the sequencer records: title "Seq"
+    GROUP_TITLES = 0x447FDC                # 25 bytes per group
+    SEQ_MENU = 0x44C0E0                    # menu 28 (.data image): Play, Record, Mode, Length, ...
+    PATCH_FILE_MENU = 0x44BA14             # Load/Save/Init/Randomise Patch, Linked Sequence
+    LINKED_SEQ_RECORD = 159
+    LOAD_SEQ_RECORD = 166                  # ID 0xAB, 0-99
+    RENAMES = {166: ("Load Seq", "Load Multi"), 247: ("Save Seq", "Save Multi"), 248: ("Init Seq", "Init Multi")}
+    MESSAGES = {                           # literal: (stock string, new text)
+        0x431100: (0x4441F0, "Multi %03d\n'%s'\nloaded"),
+        0x4311E8: (0x4441BC, "Multi %03d\n'%s'\nsaved"),
+        0x430DA0: (0x4441D8, "Multi %d\nsave error!"),
+        0x4310BC: (0x444230, "Multi\nInitialised"),
+    }
+    DEFAULT_NAMES = {0x4484A8: ("User Seq ", "Multi "), 0x4484B4: ("Init Seq ", "Init Multi ")}   # 12-byte slots
+    HOOKS = {                              # glue function: (stock function, its first 4 bytes, trampoline)
+        "mp_encoder": (0x42CDD0, "2de9f04f", "mp_orig_encoder"),     # push.w {r4-r11,lr}
+        "mp_format": (0x41BB4C, "70b50b46", "mp_orig_format"),       # push {r4-r6,lr} ; mov r3,r1
+        "mp_setter": (0x426D2C, "2de9f043", "mp_orig_setter"),       # push.w {r4-r9,lr}
+    }
+    EXTERNS = {"mp_send": 0x425EE5, "mp_redraw": 0x41EBE1, "mp_cur_record": 0x20000674,
+               "mp_patch_names": 0x20007910, "mp_note_names": 0x44846C}
+
 
 def id_switch(img, cmp_addr):
     """Decode `cmp rN,#0xC3 ; bhi.w default ; (tbh [pc,rN,lsl #1] | adr rT,#4 ; ldr.w pc,[rT,rN,lsl #2])`.
@@ -739,7 +885,7 @@ def clone_case(img, src, s, offset):
     check(changed == 1, f"template case at {src:#x}")
 
 
-def patch_panel(panel, cobalt_panel):
+def patch_panel(panel, cobalt_panel, multi=True):
     P = CarbonPanel
     img = bytearray(panel)
     check(len(img) == P.END - BASE, "Carbon panel size")
@@ -768,10 +914,34 @@ def patch_panel(panel, cobalt_panel):
         rec = bytes([1, 0, pid, 0, 0, 127, 3, 0xFF, osc]) + b"Param B".ljust(23, b"\0")
         new_index[osc] = len(recs) // 32
         recs += rec
+    if multi:
+        check(len(recs) // 32 == MULTI_FIRST_RECORD, "multi record index")
+        for name, pid, lo, hi in MULTI_RECORDS:
+            recs += bytes([1, 0, pid, 0, lo, hi, 3, 0xFF, P.SEQ_GROUP]) + name.encode().ljust(23, b"\0")
+        for i, (old, new) in P.RENAMES.items():
+            check(recs[32 * i + 9:32 * i + 32].split(b"\0")[0] == old.encode(), f"record {i}")
+            recs[32 * i + 9:32 * i + 32] = new.encode().ljust(23, b"\0")
+        i = P.LOAD_SEQ_RECORD                                 # slot 99 shares a flash block with the settings
+        check(recs[32 * i + 2] == 0xAB and recs[32 * i + 5] == 99, "Load Seq record")
+        recs[32 * i + 5] = MULTI_SLOTS - 1
     n_records = len(recs) // 32
     rec_image = emit(bytes(recs))
-    check(P.NEW_RECORDS + len(recs) <= 0x2001FF00, "record RAM")
+    check(P.NEW_RECORDS + len(recs) <= P.MULTI_RAM, "record RAM")
     syms["record_image"] = rec_image
+
+    # multi glue: trampolines, then the glue (its init runs at boot, below)
+    if multi:
+        tramps = {name: emit(bytes(8), 8) for name in P.HOOKS}
+        glue = load_glue("multi_panel")
+        externs = dict(P.EXTERNS)
+        externs.update({P.HOOKS[name][2]: addr | 1 for name, addr in tramps.items()})
+        text_at = (at + 15) & ~15
+        text, gsyms = thumb.link_object(glue, text_at, P.MULTI_RAM, externs)
+        check(P.MULTI_RAM + glue["sections"][".bss"][2] <= 0x2001FFF0, "multi RAM")
+        emit(text, 16)
+        for name, (func, first, _) in P.HOOKS.items():
+            hook(img, func, first, gsyms[name], tramps[name])
+        syms["multi_glue"] = gsyms
 
     words = [a for a in range(BASE, BASE + len(panel) - 3, 4) if u32(panel, a) == P.RECORDS]
     check(len(words) == P.RECORD_LITERALS, "record table literals")
@@ -802,6 +972,8 @@ def patch_panel(panel, cobalt_panel):
     s.h(0xF840, 0x3B04)                                   # str.w r3,[r0],#4
     s.h(0x4291)                                           # cmp r1, r2
     s.bcond("ne", "copy")
+    if multi:
+        s.bl(syms["multi_glue"]["mp_init"])
     s.b(P.MAIN & ~1)
     init = emit(s.assemble(), 16)
     struct.pack_into("<I", img, P.MAIN_LITERAL - BASE, init | 1)
@@ -991,6 +1163,25 @@ def patch_panel(panel, cobalt_panel):
     syms["graph_stub"] = emit(s.assemble(), 16)
     put(img, P.GRAPH, thumb.enc_b_w(P.GRAPH, syms["graph_stub"]))
 
+    # 7. multi: the Seq menu becomes the Multi menu, and the Seq texts say Multi
+    if multi:
+        items = list(struct.unpack_from("<4H", img, P.SEQ_MENU - BASE))
+        check(items == [186, 184, 187, 167], "Seq menu")
+        menu = [MULTI_FIRST_RECORD + i for i in range(len(MULTI_RECORDS))]
+        put(img, P.SEQ_MENU, struct.pack(f"<{len(menu)}H", *menu) + b"\xff\xff")
+        items = list(struct.unpack_from("<6H", img, P.PATCH_FILE_MENU - BASE))
+        check(items == [242, 243, 244, 245, P.LINKED_SEQ_RECORD, 0xFFFF], "patch file menu")
+        put(img, P.PATCH_FILE_MENU + 8, b"\xff\xff")
+        title = P.GROUP_TITLES + 25 * P.SEQ_GROUP
+        expect(img, title, b"Seq\0".hex(), "Seq group title")
+        put(img, title, b"Multi\0")
+        for literal, (old, text) in P.MESSAGES.items():
+            check(u32(img, literal) == old, f"message literal {literal:#x}")
+            struct.pack_into("<I", img, literal - BASE, emit(text.encode() + b"\0"))
+        for a, (old, new) in P.DEFAULT_NAMES.items():
+            expect(img, a, old.encode().hex(), f"default name at {a:#x}")
+            put(img, a, new.encode().ljust(12, b"\0"))
+
     syms["end"] = at
     img.extend(b"\xff" * ((-len(img)) % PAGE))
     return bytes(img), syms
@@ -1014,6 +1205,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="write a patched Carbon8 set")
+    b.add_argument("--no-multi", action="store_true", help="keep the sequencer (leave out the multi mode)")
     b.add_argument("carbon_dir")
     b.add_argument("cobalt_dir")
     b.add_argument("out_dir")
@@ -1031,8 +1223,8 @@ def main():
     carbon = {r: load_component(a.carbon_dir, "carbon", r) for r in ("panel", "master", "slave")}
     cobalt = {r: load_component(a.cobalt_dir, "cobalt", r) for r in ("panel", "master", "slave")}
     slave, _ = patch_slave(carbon["slave"], cobalt["slave"])
-    master, _ = patch_master(carbon["master"], cobalt["master"])
-    panel, _ = patch_panel(carbon["panel"], cobalt["panel"])
+    master, _ = patch_master(carbon["master"], cobalt["master"], multi=not a.no_multi)
+    panel, _ = patch_panel(carbon["panel"], cobalt["panel"], multi=not a.no_multi)
     out = {"slave": slave, "master": master, "panel": panel}
     os.makedirs(a.out_dir, exist_ok=True)
     for role, image in out.items():
