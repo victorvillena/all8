@@ -808,6 +808,11 @@ in EEPROM 0x11942 + 16·n; the last sequence number is at EEPROM 0x11F82.
 **Panel.** Menus are 60-byte slots of record indices at 0x44BA50 + 60·n (.data image). Menu 27 is
 Load/Save/Init Seq, 28 the sequencer menu, and the patch file menu (Load/Save/Init/Randomise Patch,
 Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is group 0x1B).
+- Menu table 0x447D1C (.rodata), 6 bytes per menu, indexed from the patch file menu at 0x44BA14 (entry 0),
+  so menu n above is entry n + 1: display type (u8), the record shown on arriving at the menu (u16 at +2), flag (u8 at +4).
+  Section navigation 0x420278(delta) steps the menu index (0x2000790B, clamped 0–35) and calls go-to-record
+  0x41F1FC with that record. The sequencer menu's entry (0x447DCA) names Play (186), so the tool sets it to
+  Part (267); without that, arriving at the Multi menu shows Play until the encoder scrolls.
 - Encoder on the current record (0x20000674): 0x42CDD0(delta). For an ordinary parameter it ends with
   setter 0x426D2C(id, val, 0), MIDI out 0x42542C(ch, id, val, 3) and 0x425EE4(id, val), which queues the value
   for the master (values 0x20006B18[id], list 0x2000026C, sent by 0x425654 as `B0 id val`). Then

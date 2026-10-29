@@ -798,6 +798,8 @@ class CarbonPanel:
     SEQ_GROUP = 0x1B                       # record group of the sequencer records: title "Seq"
     GROUP_TITLES = 0x447FDC                # 25 bytes per group
     SEQ_MENU = 0x44C0E0                    # menu 28 (.data image): Play, Record, Mode, Length, ...
+    SEQ_MENU_ENTRY = 0x447DCA              # menu 28's entry in the 6-byte menu table at 0x447D1C:
+                                           # display type, record shown on arriving at the menu, flag
     PATCH_FILE_MENU = 0x44BA14             # Load/Save/Init/Randomise Patch, Linked Sequence
     LINKED_SEQ_RECORD = 159
     LOAD_SEQ_RECORD = 166                  # ID 0xAB, 0-99
@@ -1169,6 +1171,8 @@ def patch_panel(panel, cobalt_panel, multi=True):
         check(items == [186, 184, 187, 167], "Seq menu")
         menu = [MULTI_FIRST_RECORD + i for i in range(len(MULTI_RECORDS))]
         put(img, P.SEQ_MENU, struct.pack(f"<{len(menu)}H", *menu) + b"\xff\xff")
+        expect(img, P.SEQ_MENU_ENTRY, "0300ba000000", "Seq menu entry")
+        put(img, P.SEQ_MENU_ENTRY + 2, struct.pack("<H", menu[0]))
         items = list(struct.unpack_from("<6H", img, P.PATCH_FILE_MENU - BASE))
         check(items == [242, 243, 244, 245, P.LINKED_SEQ_RECORD, 0xFFFF], "patch file menu")
         put(img, P.PATCH_FILE_MENU + 8, b"\xff\xff")
