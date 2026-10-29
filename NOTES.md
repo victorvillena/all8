@@ -833,6 +833,14 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
 - A multi is the first 12 bytes of its sequence slot: "MLT1", Patch A, Patch B (u16 each), mode, split note,
   split velocity, FX part (0 in multis saved before FX existed). Anything else loads as the default multi
   (A 0, B 1, Stack, C4, 64, FX A).
+- Part switch and patch changes without a cut: stock apply 0x440980 starts with 0x42C0BC (releases every
+  voice), the mod reset 0x43BFFC and the FX reset 0x426B24, and its Arp Status setter (ID 0x3A) calls
+  0x42C77C(1,1,1,0), which releases keyboard/MIDI voices; turning a latched arp off runs 0x4377CC, which
+  calls 0x42C0BC. The other patch setters (direct path, flag 1) only update master state and send nothing.
+  soft_apply runs setter(id, val, 1) for the bytes that differ, in offset order and with apply's
+  0x20417C60/0x4531E8 mask. It skips the FX bytes, calls the arp engine 0x437E6C directly for Arp Status,
+  and re-adds the mod slots (0x43BFFC, then 0x42DDC4 per slot) only when they differ. In emulation it leaves
+  the edit buffer exactly as stock apply does outside the FX bytes. Loading a multi still uses stock apply.
 - The FX run on the master only. The slaves render voices; the master's audio block 0x42876C mixes the 8
   voice streams (128 floats each from 0x2045B800; the first four average to one side and the last four to
   the other, blended by Voice Width +0x5E), then runs the three FX slots (types 0x20400705–707, one state
@@ -851,8 +859,7 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   trampolines. **Not yet tried on hardware.**
 - Limits: each part plays 4-voice poly, and the patches' Voice Mode (and polychain voices 8–15) are ignored
   while a multi is active. Master-level settings other than the FX (arp, Voice Width, …) follow the edit
-  buffer, so they come from the part chosen by Part. Switching parts re-applies that part's record, which sends All Notes Off to both
-  slaves. The sequencer engine is still there without a menu; at boot it is initialised instead of loaded.
+  buffer, so they come from the part chosen by Part. The sequencer engine is still there without a menu; at boot it is initialised instead of loaded.
   Part edits live in RAM until saved with Save Patch.
 
 ## Boot screen (all three panels, `tools/boot_screen.py`)

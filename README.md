@@ -173,7 +173,9 @@ python3 tools/carbon_cobalt.py build --no-multi firmwares/carbon firmwares/cobal
   in the sequence slots). Old sequences load as the default multi (patches 000 and 001, Stack).
 - Loading any patch ends the multi and returns to the normal 8-voice mode.
 - While a multi plays, the patches' Voice Mode is ignored, and the arpeggiator and other master-level
-  settings (Voice Width among them) come from the part selected by Part. Switching Part silences held notes.
+  settings (Voice Width among them) come from the part selected by Part.
+- Switching Part doesn't cut the sound: held notes keep playing and the FX keep running. Changing Patch A
+  or B only restarts that part (and the FX, if it is the FX part). Loading a multi starts from silence.
 - Linked Sequence is gone from the patch menu. Patches still keep the setting, but nothing reads it.
 
 All three components are patched. The tool needs the stock Carbon8 1.1 set and the stock Cobalt8 2.1 set

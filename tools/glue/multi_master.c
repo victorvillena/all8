@@ -25,6 +25,11 @@
  * its part_buf; capture() copies the edit buffer's FX there before they are replaced, and
  * multi_pack puts the edited part's own FX back when the patch is saved.
  *
+ * Switching Part, or changing a part's patch, must not cut the sound. Stock patch apply releases
+ * every voice and resets the FX, so those changes use soft_apply instead: it runs the setters only
+ * for the patch bytes that differ, leaves the FX bytes alone, and turns the arpeggiator on or off
+ * without the voice release the Arp Status setter does. Loading a multi still uses patch apply.
+ *
  * Hooks (all installed by carbon_cobalt.py; ma_orig_* are trampolines to the stock functions):
  *   multi_note_on      0x4367BC note on (note, velocity, source, voice or 0xFF, x)
  *   multi_note_off     0x42B480 note off (same arguments)
@@ -58,6 +63,7 @@ typedef uint32_t u32;
 #define ID_SPLIT_VELO 0xD7
 #define ID_FX         0xD8
 #define ID_LOAD_SEQ   0xAB
+#define ID_ARP_STATUS 0x3A
 
 enum { MODE_STACK, MODE_NOTE_SPLIT, MODE_VELO_SPLIT, MODE_ALTERNATE, N_MODES };
 
@@ -85,6 +91,9 @@ extern void ma_send_patch(const u8 *patch, int bank, int slot, int flags);   /* 
 extern void ma_pack_edit(u8 *out);                             /* 0x42F878 */
 extern void ma_setter(int id, int val, int direct);            /* 0x43014C */
 extern void ma_fx_reset(void);                                 /* 0x426B24: all three FX off */
+extern void ma_mod_reset(void);                                /* 0x43BFFC: clear the 8 mod slots */
+extern int  ma_mod_add(int src, int dest, int depth, int x, int y);   /* 0x42DDC4 */
+extern void ma_arp_param(int id, int val);                     /* 0x437E6C: arp engine side of the arp setters */
 extern void ma_eeprom_read(u32 addr, void *buf, u32 len);      /* 0x412FA4 */
 extern int  ma_name_msg(int bank, int slot, u8 *out, const u8 *name, int is_patch);   /* 0x42A9A4 */
 extern void ma_sysex_send(const u8 *msg, int len, int flags);  /* 0x42D940 */
@@ -96,6 +105,9 @@ extern volatile u8 ma_voice_mode;           /* 0 Mono, 1 Poly, 2-4 Unison, 5-6 S
 extern volatile u8 ma_cur_bank, ma_cur_slot, ma_cur_seq;
 extern volatile u8 ma_cur_name[16];
 extern volatile u8 ma_edit[128];            /* 0x2043B9E4: edit buffer, patch layout */
+extern const u8 ma_offset_ids[0x68];        /* 0x452EE8: parameter ID of each patch byte (0 = none) */
+extern const u8 ma_apply_mask[256];         /* 0x4531E8: IDs patch apply sets while ma_apply_masked */
+extern volatile u8 ma_apply_masked;         /* 0x20417C60 */
 extern const u8 ma_seq_flash[];             /* 0x49C000 */
 extern const u8 ma_patch_ids[32];           /* bitmap of IDs that edit the patch (built by the tool) */
 
@@ -108,6 +120,7 @@ struct multi {
 
 /* the patch's FX bytes in the order patch apply sets them, and their parameter IDs */
 #define N_FX 23
+#define MOD_SLOTS 0x68                      /* 8 mod slots of 3 bytes: source, destination, depth */
 static const u8 fx_off[N_FX] = { 0x29, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44,
                                  0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F };
 static const u8 fx_id[N_FX] = { 0x37, 0x29, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
@@ -289,16 +302,41 @@ void multi_pack(u8 *out)
             out[fx_off[i]] = own[i];
 }
 
-/* put part p in the edit buffer, with the FX part's FX, and show it on the panel */
+static int is_fx(int off)
+{
+    return off == 0x29 || (off >= 0x3A && off <= 0x4F);
+}
+
+/* patch apply without its voice release, FX reset and arp release: only changed bytes, FX untouched */
+static void soft_apply(const u8 *rec)
+{
+    for (int off = 0; off < 0x68; off++) {
+        int id = ma_offset_ids[off], v = rec[off] & 0x7F;
+        if (!id || is_fx(off) || (ma_edit[off] & 0x7F) == v || (ma_apply_masked && !ma_apply_mask[id]))
+            continue;
+        if (id == ID_ARP_STATUS)
+            ma_arp_param(id, v);
+        else
+            ma_setter(id, v, 1);
+    }
+    int mods = 0;
+    for (int i = MOD_SLOTS; i < MOD_SLOTS + 24; i++)
+        mods |= (ma_edit[i] ^ rec[i]) & 0x7F;
+    if (mods) {
+        ma_mod_reset();
+        for (int k = 0; k < 8; k++) {
+            const u8 *m = rec + MOD_SLOTS + 3 * k;
+            if ((m[0] & 0x7F) != 0x7F)
+                ma_mod_add(m[0] & 0x7F, m[1] & 0x7F, m[2] & 0x7F, 0, 0x7F);
+        }
+    }
+}
+
+/* show part p (in the edit buffer) on the panel, with the FX that are heard */
 static void show_part(int p)
 {
     u8 msg[48], shown[128];
     int n = part_patch[p], bank = n / 100, slot = n % 100;
-    loading = 1;
-    ma_orig_apply(part_buf[p]);
-    loading = 0;
-    if (cur.fx != p)
-        fx_load(part_buf[cur.fx]);
     ma_cur_bank = bank;
     ma_cur_slot = slot;
     for (int i = 0; i < 16; i++)
@@ -310,7 +348,8 @@ static void show_part(int p)
     ma_sysex_send(msg, ma_name_msg(bank, slot, msg, part_name[p], 1), FLAG_PANEL);
 }
 
-static void load_part(int p, int n)
+/* full: patch apply (loading a multi); otherwise soft_apply, so the other part keeps sounding */
+static void load_part(int p, int n, int full)
 {
     if (p != cur.fx)
         capture();
@@ -322,6 +361,17 @@ static void load_part(int p, int n)
     part_patch[p] = n;
     ma_send_patch(part_buf[p], n / 100, n % 100, p ? FLAG_SLAVE2 : FLAG_SLAVE1);
     if (p == focus) {
+        if (full) {
+            loading = 1;
+            ma_orig_apply(part_buf[p]);
+            loading = 0;
+            if (cur.fx != p)
+                fx_load(part_buf[cur.fx]);
+        } else {
+            soft_apply(part_buf[p]);
+            if (cur.fx == p)
+                fx_load(part_buf[p]);
+        }
         show_part(p);
     } else if (p == cur.fx) {
         fx_load(part_buf[p]);
@@ -347,8 +397,8 @@ static void activate(void)
         alt_next = 0;
         ma_orig_voice_mode(POLY_MODE);
     }
-    load_part(focus ^ 1, focus ? cur.a : cur.b);
-    load_part(focus, focus ? cur.b : cur.a);
+    load_part(focus ^ 1, focus ? cur.a : cur.b, 1);
+    load_part(focus, focus ? cur.b : cur.a, 1);
 }
 
 int multi_apply(const u8 *patch)
@@ -369,7 +419,7 @@ static void set_patch(int p, int n)
     if (!active)
         activate();
     else if (part_patch[p] != n)
-        load_part(p, n);
+        load_part(p, n, 0);
 }
 
 static void multi_param(int id, int v)
@@ -384,6 +434,7 @@ static void multi_param(int id, int v)
             capture();
             multi_pack(part_buf[focus]);
             focus = v;
+            soft_apply(part_buf[focus]);
             show_part(focus);
         }
         return;

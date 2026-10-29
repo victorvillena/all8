@@ -526,6 +526,8 @@ class CarbonMaster:
         "ma_eeprom_busy": 0x2041FCA0, "ma_voices": 0x2043CF10, "ma_voice_mode": 0x20403384,
         "ma_cur_bank": 0x20408E30, "ma_cur_slot": 0x20408E49, "ma_cur_seq": 0x20408E5D, "ma_cur_name": 0x20408E38,
         "ma_seq_flash": 0x49C000, "ma_edit": 0x2043B9E4, "ma_setter": 0x43014D, "ma_fx_reset": 0x426B25,
+        "ma_mod_reset": 0x43BFFD, "ma_mod_add": 0x42DDC5, "ma_arp_param": 0x437E6D, "ma_offset_ids": 0x452EE8,
+        "ma_apply_mask": 0x4531E8, "ma_apply_masked": 0x20417C60,
     }
     MOD_IDS = (*range(0x58, 0x60), *range(0x64, 0x74), 0xB1, 0xB2)   # mod slot depth/source/dest, status, clear
     DEFAULT_NAME = 0x44D5F0                # "User Seq ": name prefix of a sequence saved without a name
