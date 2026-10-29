@@ -36,12 +36,14 @@ Multi (replaces the sequencer; leave it out with --no-multi). Details in NOTES.m
   A multi puts patch A on slave 1 (voices 0, 2, 4, 6) and patch B on slave 2 (voices 1, 3, 5, 7), with
   a mode (Stack, Note split, Velo split, Alternating) and split points. Multis live in the sequence
   slots (Load/Save/Init Seq become Load/Save/Init Multi); the Seq menu becomes the Multi menu (Part,
-  Patch A, Patch B, Mode, Split Note, Split Velo). "Part" picks which part the edit buffer and the
-  panel's edits address. Loading a patch ends the multi.
+  Patch A, Patch B, Mode, Split Note, Split Velo, FX). "Part" picks which part the edit buffer and
+  the panel's edits address; "FX" picks the part whose FX (one chain on the master, after the mix)
+  are heard. Loading a patch ends the multi.
   master  tools/glue/multi_master.c: hooks on note on/off, the voice mode setter, the parameter
           send to the slaves, the parameter receive from the panel and the patch apply; the
-          sequence load, save, init, boot load and linked-sequence calls repointed.
-  panel   tools/glue/multi_panel.c: six new records in the Seq menu; hooks on the encoder, the
+          sequence load, save, init, boot load and linked-sequence calls and the save-patch pack
+          repointed.
+  panel   tools/glue/multi_panel.c: seven new records in the Seq menu; hooks on the encoder, the
           value text and the parameter setter; Seq strings renamed to Multi.
 
 Usage:
@@ -97,10 +99,11 @@ COBALT_FILTERS = ["Reso LP", "Balanced LP", "Balanced HP", "Balanced Phase"]   #
 MAX_FILTER = N_CARBON_FILTERS + len(COBALT_FILTERS) - 1                      # 37
 
 # multi: parameter IDs on the panel <-> master link (Part, Patch A hi/lo, Patch B hi/lo, Mode, Split
-# Note, Split Velo), and the six menu records (Patch A/B each show their hi/lo pair)
-MULTI_IDS = (0xD0, 0xD7)
+# Note, Split Velo, FX), and the seven menu records (Patch A/B each show their hi/lo pair)
+MULTI_IDS = (0xD0, 0xD8)
 MULTI_RECORDS = (("Part", 0xD0, 0, 1), ("Patch A", 0xD2, 0, 127), ("Patch B", 0xD4, 0, 127),
-                 ("Mode", 0xD5, 0, 3), ("Split Note", 0xD6, 0, 127), ("Split Velo", 0xD7, 1, 127))
+                 ("Mode", 0xD5, 0, 3), ("Split Note", 0xD6, 0, 127), ("Split Velo", 0xD7, 1, 127),
+                 ("FX", 0xD8, 0, 1))
 MULTI_FIRST_RECORD = 267                   # after the 265 stock records and the two Param B records
 MULTI_SLOTS = 99                           # multis 0-98 (N_SLOTS in multi_master.c)
 
@@ -515,13 +518,14 @@ class CarbonMaster:
         (0x43EAC0, 0x42F955, "multi_build"),        # save: build the 4 KB sequence image
         (0x43EB98, 0x43E875, "multi_save"),         # save with name -> save
         (0x441FDC, 0x43BCF9, "multi_init_cmd"),     # SysEx 0x1C 01: Init Seq
+        (0x43E6BC, 0x42F879, "multi_pack"),         # save patch: pack the edit buffer
     )
     EXTERNS = {
         "ma_seq_save": 0x43E875, "ma_seq_init": 0x43BCF9, "ma_send_patch": 0x42F8D5, "ma_pack_edit": 0x42F879,
         "ma_eeprom_read": 0x412FA5, "ma_name_msg": 0x42A9A5, "ma_sysex_send": 0x42D941,
         "ma_eeprom_busy": 0x2041FCA0, "ma_voices": 0x2043CF10, "ma_voice_mode": 0x20403384,
         "ma_cur_bank": 0x20408E30, "ma_cur_slot": 0x20408E49, "ma_cur_seq": 0x20408E5D, "ma_cur_name": 0x20408E38,
-        "ma_seq_flash": 0x49C000,
+        "ma_seq_flash": 0x49C000, "ma_edit": 0x2043B9E4, "ma_setter": 0x43014D, "ma_fx_reset": 0x426B25,
     }
     MOD_IDS = (*range(0x58, 0x60), *range(0x64, 0x74), 0xB1, 0xB2)   # mod slot depth/source/dest, status, clear
     DEFAULT_NAME = 0x44D5F0                # "User Seq ": name prefix of a sequence saved without a name

@@ -14,16 +14,23 @@
  * builder hook below. Slots without the magic load as the default multi.
  *
  * While a multi is active, the edit buffer holds the part chosen by "Part" (A or B). Edits to patch
- * parameters reach only that part's slave (multi_cc_send); master-level settings such as FX and the
+ * parameters reach only that part's slave (multi_cc_send); master-level settings such as the
  * arpeggiator follow the edit buffer, so they come from the part being edited. Loading any patch
  * ends the multi.
+ *
+ * The FX run on the master, on the mix of both slaves, and are computed from the edit buffer's FX
+ * bytes (FX Clock Sync +0x29, FX Mode and the three FX +0x3A-+0x4F). "FX" picks the part whose FX
+ * are heard: the edit buffer's FX bytes always hold that part's FX, whichever part is being edited,
+ * so the panel's FX menu shows and edits the FX that are heard. Each part's own FX bytes stay in
+ * its part_buf; capture() copies the edit buffer's FX there before they are replaced, and
+ * multi_pack puts the edited part's own FX back when the patch is saved.
  *
  * Hooks (all installed by carbon_cobalt.py; ma_orig_* are trampolines to the stock functions):
  *   multi_note_on      0x4367BC note on (note, velocity, source, voice or 0xFF, x)
  *   multi_note_off     0x42B480 note off (same arguments)
  *   multi_voice_mode   0x42C654 voice mode setter: forced to Poly while a multi is active
  *   multi_cc_send      0x42AF48 parameter send to slave / panel links
- *   multi_cc_in        0x44027C parameter received from the panel (IDs 0xD0-0xD7, 0xAB Load Seq)
+ *   multi_cc_in        0x44027C parameter received from the panel (IDs 0xD0-0xD8, 0xAB Load Seq)
  *   multi_apply        0x440980 patch apply: ends the multi unless the multi itself is loading
  *   multi_load_cmd     replaces the Load Seq calls (CC 0xAB and the panel's "#" message)
  *   multi_noop         replaces the boot and linked-sequence loads
@@ -31,6 +38,7 @@
  *   multi_build        replaces the sequence image builder used by "save sequence"
  *   multi_save         wraps the save call so slot 99 (overlapping the settings page) is refused
  *   multi_init_cmd     replaces the "Init Seq" call
+ *   multi_pack         replaces the edit buffer pack in "save patch"
  *   multi_init         runs once at reset, before main()
  */
 #include <stdint.h>
@@ -48,6 +56,7 @@ typedef uint32_t u32;
 #define ID_MODE       0xD5
 #define ID_SPLIT_NOTE 0xD6
 #define ID_SPLIT_VELO 0xD7
+#define ID_FX         0xD8
 #define ID_LOAD_SEQ   0xAB
 
 enum { MODE_STACK, MODE_NOTE_SPLIT, MODE_VELO_SPLIT, MODE_ALTERNATE, N_MODES };
@@ -74,6 +83,8 @@ extern void ma_seq_save(int n, int build);                     /* 0x43E874 */
 extern void ma_seq_init(void);                                 /* 0x43BCF8 */
 extern void ma_send_patch(const u8 *patch, int bank, int slot, int flags);   /* 0x42F8D4 */
 extern void ma_pack_edit(u8 *out);                             /* 0x42F878 */
+extern void ma_setter(int id, int val, int direct);            /* 0x43014C */
+extern void ma_fx_reset(void);                                 /* 0x426B24: all three FX off */
 extern void ma_eeprom_read(u32 addr, void *buf, u32 len);      /* 0x412FA4 */
 extern int  ma_name_msg(int bank, int slot, u8 *out, const u8 *name, int is_patch);   /* 0x42A9A4 */
 extern void ma_sysex_send(const u8 *msg, int len, int flags);  /* 0x42D940 */
@@ -84,14 +95,23 @@ extern volatile u8 ma_voices[];             /* 16 x 0x18: +0 note, +8 u64 start 
 extern volatile u8 ma_voice_mode;           /* 0 Mono, 1 Poly, 2-4 Unison, 5-6 Stack */
 extern volatile u8 ma_cur_bank, ma_cur_slot, ma_cur_seq;
 extern volatile u8 ma_cur_name[16];
+extern volatile u8 ma_edit[128];            /* 0x2043B9E4: edit buffer, patch layout */
 extern const u8 ma_seq_flash[];             /* 0x49C000 */
 extern const u8 ma_patch_ids[32];           /* bitmap of IDs that edit the patch (built by the tool) */
 
 struct multi {
     u32 magic;
     u16 a, b;                               /* patch numbers 0-499 */
-    u8 mode, split_note, split_velo, pad;
+    u8 mode, split_note, split_velo;
+    u8 fx;                                  /* part whose FX are heard (0 in multis saved before FX) */
 };
+
+/* the patch's FX bytes in the order patch apply sets them, and their parameter IDs */
+#define N_FX 23
+static const u8 fx_off[N_FX] = { 0x29, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44,
+                                 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F };
+static const u8 fx_id[N_FX] = { 0x37, 0x29, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
+                                0x8A, 0x8B, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91, 0x92, 0x93, 0x94 };
 
 static struct multi cur;
 static u8 active, focus, alt_next, loading, a_hi, a_lo, b_hi, b_lo;
@@ -115,13 +135,13 @@ static void set_defaults(void)
     cur.mode = MODE_STACK;
     cur.split_note = 60;
     cur.split_velo = 64;
-    cur.pad = 0;
+    cur.fx = 0;
 }
 
 static int valid(const struct multi *m)
 {
     return m->magic == MAGIC && m->a < N_PATCHES && m->b < N_PATCHES && m->mode < N_MODES &&
-           m->split_note < 128 && m->split_velo < 128;
+           m->split_note < 128 && m->split_velo < 128 && m->fx < 2;
 }
 
 void multi_init(void)
@@ -231,24 +251,69 @@ static void wait_eeprom(void)
         ;
 }
 
-/* put part p in the edit buffer and show it on the panel */
+/* ---- FX ---- */
+
+/* keep the FX part's edits: copy the edit buffer's FX bytes to its part_buf */
+static void capture(void)
+{
+    if (active)
+        for (int i = 0; i < N_FX; i++)
+            part_buf[cur.fx][fx_off[i]] = ma_edit[fx_off[i]] & 0x7F;
+}
+
+/* run the FX from src's FX bytes, the way patch apply sets them up */
+static void fx_load(const u8 *src)
+{
+    ma_fx_reset();
+    for (int i = 0; i < N_FX; i++)
+        ma_setter(fx_id[i], src[fx_off[i]] & 0x7F, 1);
+}
+
+static void fx_to_panel(void)
+{
+    for (int i = 0; i < N_FX; i++)
+        ma_orig_cc_send(0, fx_id[i], ma_edit[fx_off[i]] & 0x7F, FLAG_PANEL);
+}
+
+/* "save patch" packs the edit buffer: give it the edited part's own FX */
+void multi_pack(u8 *out)
+{
+    u8 own[N_FX];
+    int swap = active && focus != cur.fx;
+    if (swap)
+        for (int i = 0; i < N_FX; i++)
+            own[i] = part_buf[focus][fx_off[i]];
+    ma_pack_edit(out);
+    if (swap)
+        for (int i = 0; i < N_FX; i++)
+            out[fx_off[i]] = own[i];
+}
+
+/* put part p in the edit buffer, with the FX part's FX, and show it on the panel */
 static void show_part(int p)
 {
-    u8 msg[48];
+    u8 msg[48], shown[128];
     int n = part_patch[p], bank = n / 100, slot = n % 100;
     loading = 1;
     ma_orig_apply(part_buf[p]);
     loading = 0;
+    if (cur.fx != p)
+        fx_load(part_buf[cur.fx]);
     ma_cur_bank = bank;
     ma_cur_slot = slot;
     for (int i = 0; i < 16; i++)
         ma_cur_name[i] = part_name[p][i];
-    ma_send_patch(part_buf[p], bank, slot, FLAG_PANEL);
+    copy(shown, part_buf[p], sizeof shown);
+    for (int i = 0; i < N_FX; i++)
+        shown[fx_off[i]] = ma_edit[fx_off[i]] & 0x7F;
+    ma_send_patch(shown, bank, slot, FLAG_PANEL);
     ma_sysex_send(msg, ma_name_msg(bank, slot, msg, part_name[p], 1), FLAG_PANEL);
 }
 
 static void load_part(int p, int n)
 {
+    if (p != cur.fx)
+        capture();
     wait_eeprom();
     ma_eeprom_read((u32)n << 7, part_buf[p], 128);
     ma_eeprom_read((u32)(n + 4000) << 4, part_name[p], 16);
@@ -256,15 +321,20 @@ static void load_part(int p, int n)
         part_buf[p][i] &= 0x7F;
     part_patch[p] = n;
     ma_send_patch(part_buf[p], n / 100, n % 100, p ? FLAG_SLAVE2 : FLAG_SLAVE1);
-    if (p == focus)
+    if (p == focus) {
         show_part(p);
+    } else if (p == cur.fx) {
+        fx_load(part_buf[p]);
+        fx_to_panel();
+    }
 }
 
 static void send_fields(void)
 {
-    static const u8 ids[] = { ID_PART, ID_A_HI, ID_A_LO, ID_B_HI, ID_B_LO, ID_MODE, ID_SPLIT_NOTE, ID_SPLIT_VELO };
-    u8 vals[8] = { focus, cur.a >> 7, cur.a & 0x7F, cur.b >> 7, cur.b & 0x7F, cur.mode, cur.split_note,
-                   cur.split_velo };
+    static const u8 ids[] = { ID_PART, ID_A_HI, ID_A_LO, ID_B_HI, ID_B_LO, ID_MODE, ID_SPLIT_NOTE, ID_SPLIT_VELO,
+                              ID_FX };
+    u8 vals[9] = { focus, cur.a >> 7, cur.a & 0x7F, cur.b >> 7, cur.b & 0x7F, cur.mode, cur.split_note,
+                   cur.split_velo, cur.fx };
     for (u32 i = 0; i < sizeof ids; i++)
         ma_orig_cc_send(0, ids[i], vals[i], FLAG_PANEL);
     a_hi = vals[1]; a_lo = vals[2]; b_hi = vals[3]; b_lo = vals[4];
@@ -311,9 +381,22 @@ static void multi_param(int id, int v)
             focus = v;
             activate();
         } else if (v != focus) {
-            ma_pack_edit(part_buf[focus]);
+            capture();
+            multi_pack(part_buf[focus]);
             focus = v;
             show_part(focus);
+        }
+        return;
+    case ID_FX:
+        v &= 1;
+        if (!active) {
+            cur.fx = v;
+            activate();
+        } else if (v != cur.fx) {
+            capture();
+            cur.fx = v;
+            fx_load(part_buf[v]);
+            fx_to_panel();
         }
         return;
     case ID_A_HI: a_hi = v; set_patch(0, a_hi << 7 | a_lo); return;
@@ -358,7 +441,7 @@ void multi_init_cmd(void)
 void multi_cc_in(int port, const u8 *msg)
 {
     int id = msg[1];
-    if (id >= ID_PART && id <= ID_SPLIT_VELO) {
+    if (id >= ID_PART && id <= ID_FX) {
         multi_param(id, msg[2]);
         return;
     }

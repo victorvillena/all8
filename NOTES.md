@@ -825,20 +825,33 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   (3 B each, shown as `%s%d` with octave note/12 − 1).
 
 **What the tool builds.**
-- Panel records 267–272 (Part, Patch A, Patch B, Mode, Split Note, Split Velo) replace menu 28. Link IDs:
-  0xD0 Part, 0xD1/0xD2 Patch A hi/lo, 0xD3/0xD4 Patch B hi/lo, 0xD5 Mode, 0xD6 Split Note, 0xD7 Split Velo.
+- Panel records 267–273 (Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX) replace menu 28. Link IDs:
+  0xD0 Part, 0xD1/0xD2 Patch A hi/lo, 0xD3/0xD4 Patch B hi/lo, 0xD5 Mode, 0xD6 Split Note, 0xD7 Split Velo,
+  0xD8 FX.
   No stock master, slave or panel code uses them, and they lie above the ID switches' range (≤ 0xC6), so no
   MIDI CC maps to them. The panel keeps their values at 0x2001FF00.
 - A multi is the first 12 bytes of its sequence slot: "MLT1", Patch A, Patch B (u16 each), mode, split note,
-  split velocity. Anything else loads as the default multi (A 0, B 1, Stack, C4, 64).
+  split velocity, FX part (0 in multis saved before FX existed). Anything else loads as the default multi
+  (A 0, B 1, Stack, C4, 64, FX A).
+- The FX run on the master only. The slaves render voices; the master's audio block 0x42876C mixes the 8
+  voice streams (128 floats each from 0x2045B800; the first four average to one side and the last four to
+  the other, blended by Voice Width +0x5E), then runs the three FX slots (types 0x20400705–707, one state
+  object per type) and drives the codec over SSC. The FX state is computed from the edit buffer's FX bytes
+  by the setter (type 0x43CF48(slot, type), parameters 0x426B54(slot, n), FX Mode 0x41D4F4).
+- FX part: the edit buffer's FX bytes (+0x29, +0x3A–+0x4F) always hold the FX part's FX. They are re-run the
+  way patch apply does: FX reset 0x426B24, then setter 0x43014C(id, val, 1) in offset order. The glue
+  copies the edit buffer's FX to the FX part's buffer before replacing them. The save-patch pack
+  (literal 0x43E6BC → multi_pack) puts the edited part's own FX back. The patch dumps that send the edit
+  buffer (0x42F8D4 with a null record) still carry the FX part's FX.
 - Master glue RAM 0x20454000. Hooks and repointed literals: `CarbonMaster.HOOKS` / `LITERALS` in the tool.
 - Checked in emulation (unicorn, `uv run --with unicorn`): multi load, note routing in all four modes, edit
-  masking per part, part switch, patch change, leaving the multi, boot, the slot 99 guard; on the panel the
+  masking per part, part switch, patch change, leaving the multi, boot, the slot 99 guard, the FX part
+  (running FX type, FX edits, part switches, save with each part's own FX, panel values); on the panel the
   encoder, value text, item draw, values from the master (no echo) and stock records through the
   trampolines. **Not yet tried on hardware.**
 - Limits: each part plays 4-voice poly, and the patches' Voice Mode (and polychain voices 8–15) are ignored
-  while a multi is active. Master-level settings (FX, arp, …) follow the edit buffer, so they come from the
-  part chosen by Part. Switching parts re-applies that part's record, which sends All Notes Off to both
+  while a multi is active. Master-level settings other than the FX (arp, Voice Width, …) follow the edit
+  buffer, so they come from the part chosen by Part. Switching parts re-applies that part's record, which sends All Notes Off to both
   slaves. The sequencer engine is still there without a menu; at boot it is initialised instead of loaded.
   Part edits live in RAM until saved with Save Patch.
 

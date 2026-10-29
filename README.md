@@ -161,15 +161,19 @@ python3 tools/carbon_cobalt.py build --no-multi firmwares/carbon firmwares/cobal
 - **Mode** decides which part plays a note: **Stack** (both), **Key Split** (notes below **Split Note** play
   A, the rest B), **Vel Split** (velocities below **Split Velo** play A, the rest B), **Alternate** (A and B
   take turns).
-- The sequencer menu becomes the **Multi** menu: Part, Patch A, Patch B, Mode, Split Note, Split Velo.
+- The sequencer menu becomes the **Multi** menu: Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX.
   Patch A/B show the patch number and the start of its name. Changing any of them starts the multi.
 - **Part** (A/B) chooses which part you edit: the screen shows that part's patch, and knob and menu edits
   change only that part. Save a part's edits with Save Patch while it is selected.
+- **FX** (A/B) chooses whose effects you hear. The FX run once, on the mix of both parts, so one patch's
+  FX settings apply to the whole multi. The FX menu always shows and edits the FX you hear, whichever
+  part is selected. FX edits belong to the FX part's patch: select that part to save them with Save Patch.
+  Saving the other part keeps its own FX. The FX choice is stored in the multi; older multis load with A.
 - Load Seq, Save Seq and Init Seq become **Load Multi**, **Save Multi** and **Init Multi** (multis 0–98, stored
   in the sequence slots). Old sequences load as the default multi (patches 000 and 001, Stack).
 - Loading any patch ends the multi and returns to the normal 8-voice mode.
-- While a multi plays, the patches' Voice Mode is ignored, and FX, arpeggiator and other master-level
-  settings come from the part selected by Part. Switching Part silences held notes.
+- While a multi plays, the patches' Voice Mode is ignored, and the arpeggiator and other master-level
+  settings (Voice Width among them) come from the part selected by Part. Switching Part silences held notes.
 - Linked Sequence is gone from the patch menu. Patches still keep the setting, but nothing reads it.
 
 All three components are patched. The tool needs the stock Carbon8 1.1 set and the stock Cobalt8 2.1 set

@@ -1,8 +1,8 @@
 /*
  * Carbon8 panel glue for the multi mode (see multi_master.c and NOTES.md, "Multi").
  *
- * The sequencer menu is replaced by six records: Part, Patch A, Patch B, Mode, Split Note and Split
- * Velo. Their values live in mp_vals (one byte per link ID 0xD0-0xD7). Turning the encoder on one of
+ * The sequencer menu is replaced by seven records: Part, Patch A, Patch B, Mode, Split Note, Split
+ * Velo and FX. Their values live in mp_vals (one byte per link ID 0xD0-0xD8). Turning the encoder on one of
  * them updates mp_vals and queues the new value for the master. The master answers a multi load with
  * the same IDs, which arrive through the panel's parameter setter.
  *
@@ -18,14 +18,14 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 
 #define FIRST_RECORD  267           /* 265 stock records + the two Param B records */
-#define N_RECORDS     6
+#define N_RECORDS     7
 #define ID_FIRST      0xD0
-#define N_IDS         8
+#define N_IDS         9
 #define N_PATCHES     500
 #define NAME_SIZE     17
 
-enum { V_PART, V_A_HI, V_A_LO, V_B_HI, V_B_LO, V_MODE, V_SPLIT_NOTE, V_SPLIT_VELO };
-enum { R_PART, R_PATCH_A, R_PATCH_B, R_MODE, R_SPLIT_NOTE, R_SPLIT_VELO };
+enum { V_PART, V_A_HI, V_A_LO, V_B_HI, V_B_LO, V_MODE, V_SPLIT_NOTE, V_SPLIT_VELO, V_FX };
+enum { R_PART, R_PATCH_A, R_PATCH_B, R_MODE, R_SPLIT_NOTE, R_SPLIT_VELO, R_FX };
 
 extern void mp_orig_encoder(int delta);
 extern void mp_orig_format(int record, int value, char *out);
@@ -48,6 +48,7 @@ void mp_init(void)
     mp_vals[V_MODE] = 0;
     mp_vals[V_SPLIT_NOTE] = 60;
     mp_vals[V_SPLIT_VELO] = 64;
+    mp_vals[V_FX] = 0;
 }
 
 static int clamp(int v, int lo, int hi)
@@ -92,8 +93,11 @@ void mp_encoder(int delta)
     }
     switch (r) {
     case R_PART:
-        set(V_PART, clamp(mp_vals[V_PART] + delta, 0, 1));
+    case R_FX: {
+        int v = r == R_PART ? V_PART : V_FX;
+        set(v, clamp(mp_vals[v] + delta, 0, 1));
         break;
+    }
     case R_PATCH_A:
     case R_PATCH_B: {
         int hi = r == R_PATCH_A ? V_A_HI : V_B_HI;
@@ -125,7 +129,8 @@ void mp_format(int record, int value, char *out)
     }
     switch (r) {
     case R_PART:
-        out[0] = mp_vals[V_PART] ? 'B' : 'A';
+    case R_FX:
+        out[0] = mp_vals[r == R_PART ? V_PART : V_FX] ? 'B' : 'A';
         out[1] = 0;
         break;
     case R_PATCH_A:
