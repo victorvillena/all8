@@ -15,6 +15,10 @@
  * NRPNs 37:x from the editor come in through the stock MIDI-in path, which runs the setter and forwards
  * them to the master (the NRPN decoder is extended by carbon_cobalt.py too).
  *
+ * Load Multi is the stock Load Seq. The panel sets its "sequence load pending" flag when it asks for a
+ * load and ignores Load Seq presses until the master's sequence dump has arrived. The master answers a
+ * multi load with the multi values instead, ending with Multi, so Multi from the master clears the flag.
+ *
  * Hooks (installed by carbon_cobalt.py; mp_orig_* are trampolines to the stock functions):
  *   mp_encoder   0x42CDD0 encoder turned on the current menu record
  *   mp_format    0x41BB4C value text for a record
@@ -53,6 +57,7 @@ extern void mp_midi_out(int ch, int id, int value, int flags);   /* 0x42542C */
 extern void mp_dump_stock(const u8 *msg, int len);          /* 0x4211C8 */
 extern volatile u8 mp_midi_ch;                              /* 0x20006C18: MIDI channel, 0x42542C's ch */
 extern volatile u16 mp_cur_record;                          /* 0x20000674 */
+extern volatile u8 mp_seq_pending;                          /* 0x20005EBF: sequence load pending */
 extern const char mp_patch_names[];                         /* 0x20007910: 500 x 17 */
 extern const char mp_note_names[];                          /* 0x44846C: 12 x 3 */
 
@@ -209,8 +214,11 @@ void mp_setter(int id, int value, int flag)
     mp_vals[v] = value;
     if (flag)
         to_editor(v);
-    if (v == V_ON)
+    if (v == V_ON) {
         mp_orig_led(PLAY_LED, value ? LED_ON : LED_OFF);
+        if (flag)
+            mp_seq_pending = 0;
+    }
     if ((u16)(mp_cur_record - FIRST_RECORD) < N_RECORDS)
         mp_redraw(mp_cur_record);
 }

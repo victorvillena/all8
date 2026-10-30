@@ -886,6 +886,18 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   (0x2000016C+1 into ID 0x44, records 169–172) and shows record 170; the tool puts `b 0x43373E` at
   0x4336EE. [0x20000208] is 1 in .data and selects one of two button maps in 0x432AC4 (0x4434A0 /
   0x443504), so it looks like a panel hardware variant.
+- Load Multi (the stock Load Seq, record 166): the enter handler 0x42C00C calls 0x425D58, which sends NRPN
+  35:0 (CC 99/98/38/6 through 0x425BA8; the master's NRPN parser 0x44079C passes it to 0x4406B4, whose
+  "#" case calls the literal at 0x440794, multi_load_cmd) and sets the panel's sequence load pending flag
+  0x20005EBF. While it is set, the handler ignores Load Seq. The flag is also set by setter ID 0xAB
+  (0x42709A) and by a patch from the master whose Linked Sequence (+0x5F) is 0–99 (patch receive 0x428D34, at
+  0x428D84). Only the end of the master's sequence dump clears it (0x428962). The stock load sends the name,
+  CCs 0x44/0x43/0xA7–0xAA and that dump (0xC00 events + 0x213 header). The multi master sends the name and the
+  multi values instead, so the first build blocked Load Multi after one load, or from boot when the current
+  patch had a Linked Sequence. Now mp_setter clears the flag when Multi (0xD9) comes from the master, the
+  last value of every load answer, and the tool branches past the Linked Sequence test (`b 0x428D98`). The
+  name message (0x4307C6) still sees the flag set, so the panel records the loaded multi's number. Its
+  "loaded" popup also needs [0x2000A10B] = 1, and no code was found that sets it.
 - LEDs: 0x4163E4(led, mode) sets one (mode 0 off, 1–3 on, 4–6 blink; state at 0x2000D5F0 + 16·led: +0
   mode, +1 lit, +8 blink time). The Play LED is 0x15; the stock refresh 0x41660C sets it from the
   sequencer state (0x2000A117). mp_led hooks 0x4163E4 and replaces the mode for LED 0x15 with Multi

@@ -848,7 +848,12 @@ class CarbonPanel:
     }
     EXTERNS = {"mp_send": 0x425EE5, "mp_redraw": 0x41EBE1, "mp_cur_record": 0x20000674,
                "mp_patch_names": 0x20007910, "mp_note_names": 0x44846C, "mp_midi_out": 0x42542D,
-               "mp_dump_stock": 0x4211C9, "mp_midi_ch": 0x20006C18}
+               "mp_dump_stock": 0x4211C9, "mp_midi_ch": 0x20006C18, "mp_seq_pending": 0x20005EBF}
+    # patch receive 0x428D34: a patch whose Linked Sequence (+0x5F) is 0-99 sets the sequence load pending
+    # flag (ldrb.w r3,[r7,#0x5f] ; cmp r3,#0x63 ; bhi), as the stock master then loads and sends that
+    # sequence. The multi master doesn't, so the tool branches past it; otherwise Load Multi stays blocked.
+    LINKED_SEQ_PENDING = 0x428D84
+    LINKED_SEQ_DONE = 0x428D98
     # the answer to the editor's state request (`64 01 03`, 0x4304AE) ends with ldr r3,=0x4211C9 ; blx r3
     # (literal 0x430700, used only there); the tool points the literal at mp_dump, which then sends the
     # multi values
@@ -1000,7 +1005,8 @@ def patch_panel(panel, cobalt_panel, multi=True):
         s.b(P.PRESS_DONE)
         put(img, P.PLAY_PRESS, s.assemble())
         for addr, done, old, what in ((P.SHIFT_PLAY_PRESS, P.PRESS_DONE, "6e4b1b78", "Shift+Play press"),
-                                      (P.SHIFT_PLAY_RELEASE, P.RELEASE_DONE, "814b5a78", "Shift+Play release")):
+                                      (P.SHIFT_PLAY_RELEASE, P.RELEASE_DONE, "814b5a78", "Shift+Play release"),
+                                      (P.LINKED_SEQ_PENDING, P.LINKED_SEQ_DONE, "97f85f30", "Linked Sequence")):
             expect(img, addr, old, what)
             s = Asm(addr)
             s.b(done)
