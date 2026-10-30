@@ -241,6 +241,9 @@ python3 tools/modalapp_patch_macos.py build --set stellite/
 # ...or under any name
 python3 tools/modalapp_patch_macos.py build --device-name "STELLITE 8"
 
+# For Stellite: its name, and the Cobalt oscillators and filters in the Carbon editor
+python3 tools/modalapp_patch_macos.py build --set stellite/ --cobalt-cores --cobalt-filters
+
 # Elsewhere, under another name, or replacing an earlier copy
 python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stellite.app" --name "MODALapp Stellite" --force
 ```
@@ -251,6 +254,13 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stelli
   directly (printable ASCII, up to 32 characters). Without either, the app says CARBON8.
 - Only the displayed name changes. The app still finds the synth by its USB port name (CARBON8), and its
   manual links and firmware update menus still point at Carbon8.
+- `--cobalt-cores` makes the Carbon editor follow Stellite's Cores 56–95 (Cobalt's 40 oscillators): the Core
+  name, the Contour knob's label (Cobalt's Param A name, such as `Shape 1`) and the waveform, which the app draws
+  with its own Cobalt renderer. Checked on hardware (2026-10-30). Param B isn't shown yet, so the waveform is
+  drawn with Param B at 0. Only use it for firmwares that have these Cores: the editor offers Cores up to 95.
+- `--cobalt-filters` does the same for Stellite's filter Types 34–37 (Reso LP, Balanced LP, Balanced HP, Balanced
+  Phase): the Type name and the filter graph, drawn by the app's Cobalt filter graph with Cutoff, Resonance and
+  Warp. Checked on hardware (2026-10-30). The editor then offers Types up to 37.
 
 - The stock app is found in `/Applications` by its bundle identifier, or given with `--app`. The tool checks it
   by version and by the SHA-256 of its arm64 code.
@@ -258,8 +268,8 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stelli
   (`com.modalelectronics-wt.modalapp.custom`). It keeps its own settings and sandbox container, so patches and
   files saved in the stock app aren't visible from it, and App Store updates don't overwrite it.
 - After the App Store updates MODALapp, the tool refuses the new version until it's ported.
-- The app's editor is unchanged. It doesn't know Stellite's Cobalt Cores (56–95), Cobalt filter Types (34–37),
-  Param B or the Multi menu.
+- Apart from `--cobalt-cores` and `--cobalt-filters`, the app's editor is unchanged. It doesn't know Param B or
+  the Multi menu.
 
 ## Flashing a built set
 

@@ -956,6 +956,46 @@ It puts the new name, followed by a copy of "CA8", in the zero padding at the en
 (0x102A6A9B0–0x102A6C000), and rewrites the six instructions from 0x100C2A348:
 `str x9 (+0x08)`, `adrp/add x10, name`, `str x10 (+0x18)`, `add x10, #len+1`, `str x10 (+0x10)`.
 
+**Carbon editor: Core names, Contour labels, waveform** (`--cobalt-cores`, checked on hardware 2026-10-30):
+- A header holds `static const char *[]` lists: 56 Core names, then 56 Contour knob names, then the XCore modes,
+  LFO shapes and so on (first copy at 0x102A7B200). Each of the 258 compile units that include it builds its
+  own `juce::StringArray` from them at startup: `mov w8, #0x1c0 ; mov x2, x8 ; adrp/add x1, table ;
+  bl memcpy`, then `bl 0x101177420` (StringArray(this, &{ptr, count}), count 0x38).
+- Oscillator section: constructor 0x1009C4E8C (vtable 0x102AF9B68). The Core sliders (+0x1E8 / +0x1F0) get the
+  range 0..size−1 of the section's Core list (0x102BDC3F0) and its names as items. The Contour labels
+  ("Sync Amount 1") come from the Contour list (0x102BDC408) by Core value (0x1009C8394). CC 0x3E / 0x3F
+  (Osc1 / Osc2 Core) from the synth go through 0x1009C95F4, which sets the slider (clamped to the range), the
+  waveform (0x1009C8598) and the label.
+- The parameter tree itself allows 0–127 for Osc1Core / Osc2Core (0x100AA5BE0). The Carbon device's
+  value-to-text (0x100BFCBAC) reads its own copy of the Core list.
+- Waveform graph (widget +0x1C8 of the section's +0x188 / +0x190 sliders; class built at 0x100DCF3D8): Core at
+  +0x5380, mode at +0x537C, parameters at +0x5368 (the Carbon editor only sets the first, Contour), samples at
+  +0x12C. Every graph builds all three renderers (+0x5130, +0x5148, +0x5270). Mode 2 (Carbon,
+  0x100DD02AC → 0x100DCC2D8) indexes a 56-entry table (0x101B7D630) by Core. Mode 1 (0x100DD021C →
+  0x100DC0580, renderer +0x5148) switches over Cobalt's algorithm numbers: 0–39 in the panel's order, plus
+  more (0x28–0x36), probably for Cobalt5S.
+- The tool hooks every list's `bl 0x101177420` with a stub that copies the 56 pointers and appends the 40 Cobalt
+  names or Param A names. It puts a stub in front of 0x100DD02AC that renders Cores ≥ 56 by setting
+  +0x5380 to Core − 56, calling 0x100DD021C and restoring it.
+
+**Carbon editor: filter Types** (`--cobalt-filters`, checked on hardware 2026-10-30):
+- Each of the same 258 compile units builds three filter Type lists at startup with variadic StringArray
+  constructors (x1 = StringRef of the first name, x2–x7 and the stack for the rest): Argon's (`bl 0x10000B334`),
+  Cobalt's (`bl 0x10000B3AC`: Reso LP, Balanced LP, Balanced HP, Balanced Phase, then the SVF/ladder types) and
+  Carbon's (`bl 0x10000B604`, 34 names: SVF LP/BP/HP … Lad Adj Phaser, in the firmware's Type order).
+- Carbon filter section: constructor 0x10098000C (vtable 0x102AF56B8). Its controls live in a "GraphTree"
+  ValueTree (FilterType, Cutoff, Resonance, Warp, FilterCutoffScaling; message IDs 0x2A, 0x22, 0x23, 0x21,
+  0xC5). 0x100981150 fills the Type slider (+0x1C0 of the +0x38 control) from the section's list (0x102BD9A20)
+  and sets its range to 0..size−1.
+- Filter graph: 0x100DBA5E0 (vtable 0x102B21428), mode at +0x15C (the Carbon section creates it with 1). The
+  update (0x100DBCBA0) reads the first four GraphTree values and calls the mode-0 renderer 0x100DBC93C (Cobalt:
+  0–1 Reso/Balanced LP, 2 Balanced HP, 3 Balanced Phase, 4–5 SVF, 6–30 ladders) or the mode-1 renderer
+  0x100DBCA80 (Carbon: 0–1 SVF, 2–7 dual, 8–32 ladders, 33 Lad Adj Phaser, which shares Balanced Phase's
+  drawing 0x100DBAFBC). Both take (graph, type, cutoff, reso, fourth).
+- The tool replaces each `bl 0x10000B604` with a stub that builds the list from the same 34 names (read from the
+  call's arguments) plus Cobalt's four. It also puts a stub in front of 0x100DBCA80 that tail-calls 0x100DBC93C
+  with Type − 34 for Types ≥ 34.
+
 ## Feature differences (first pass: panel UI strings unique to each model)
 
 - **Argon8 only:** wavetable/"Osc Spread"/"Voice Drift" engine names, the Argon filter set (Ladder,
