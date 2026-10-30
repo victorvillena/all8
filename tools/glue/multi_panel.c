@@ -10,8 +10,10 @@
  *
  * A connected editor (MODALapp) sees the same values as NRPN 37:0-37:9 (link IDs 0xD0-0xD9, value in
  * CC 38): the panel sends them when they change here or arrive from the master, and after its answer to
- * the editor's state request. NRPNs 37:x from the editor come in through the stock MIDI-in path, which
- * runs the setter and forwards them to the master (the NRPN decoder is extended by carbon_cobalt.py).
+ * the editor's state request, with the MIDI out the state answer itself uses (0x42542C, flag 1; it
+ * encodes the NRPN with the panel's ID -> NRPN switch, which carbon_cobalt.py extends to these IDs).
+ * NRPNs 37:x from the editor come in through the stock MIDI-in path, which runs the setter and forwards
+ * them to the master (the NRPN decoder is extended by carbon_cobalt.py too).
  *
  * Hooks (installed by carbon_cobalt.py; mp_orig_* are trampolines to the stock functions):
  *   mp_encoder   0x42CDD0 encoder turned on the current menu record
@@ -36,8 +38,7 @@ typedef uint16_t u16;
 #define PLAY_LED      0x15
 #define LED_OFF       0
 #define LED_ON        1
-#define NRPN_MSB      37            /* NRPN 37:n = link ID 0xD0 + n, unused by Carbon 1.1 */
-#define EDITOR_PORT   8             /* 0x424F68's port for the editor's USB session */
+#define MIDI_OUT_EDITOR 1           /* 0x42542C flag: what the answer to the editor's state request uses */
 
 enum { V_PART, V_A_HI, V_A_LO, V_B_HI, V_B_LO, V_MODE, V_SPLIT_NOTE, V_SPLIT_VELO, V_FX, V_ON };
 enum { R_ON, R_PART, R_PATCH_A, R_PATCH_B, R_MODE, R_SPLIT_NOTE, R_SPLIT_VELO, R_FX };
@@ -48,9 +49,9 @@ extern void mp_orig_setter(int id, int value, int flag);
 extern void mp_orig_led(int led, int mode);
 extern void mp_send(int id, int value);                     /* 0x425EE4: queue for the master */
 extern void mp_redraw(int record);                          /* 0x41EBE0 */
-extern void mp_usb_cc(int port, int cc, int value);         /* 0x424F68: queue a CC for USB */
+extern void mp_midi_out(int ch, int id, int value, int flags);   /* 0x42542C */
 extern void mp_dump_stock(const u8 *msg, int len);          /* 0x4211C8 */
-extern volatile u8 mp_editor;                               /* 0x200074EA: an editor holds the session */
+extern volatile u8 mp_midi_ch;                              /* 0x20006C18: MIDI channel, 0x42542C's ch */
 extern volatile u16 mp_cur_record;                          /* 0x20000674 */
 extern const char mp_patch_names[];                         /* 0x20007910: 500 x 17 */
 extern const char mp_note_names[];                          /* 0x44846C: 12 x 3 */
@@ -107,12 +108,7 @@ static int toggle(int r)
 /* value v to the connected editor, as NRPN 37:v */
 static void to_editor(int v)
 {
-    if (!mp_editor)
-        return;
-    mp_usb_cc(EDITOR_PORT, 99, NRPN_MSB);
-    mp_usb_cc(EDITOR_PORT, 98, v);
-    mp_usb_cc(EDITOR_PORT, 38, mp_vals[v]);
-    mp_usb_cc(EDITOR_PORT, 6, 0);
+    mp_midi_out(mp_midi_ch, ID_FIRST + v, mp_vals[v], MIDI_OUT_EDITOR);
 }
 
 static void set(int v, int value)

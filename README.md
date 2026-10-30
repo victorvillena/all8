@@ -188,9 +188,10 @@ python3 tools/carbon_cobalt.py build --no-multi firmwares/carbon firmwares/cobal
 - Linked Sequence is gone from the patch menu. Patches still keep the setting, but nothing reads it.
 - A connected editor gets the multi settings as NRPN 37:0–37:9 (0 Part, 1/2 Patch A high/low 7 bits, 3/4 Patch B,
   5 Mode, 6 Split Note, 7 Split Velo, 8 FX, 9 Multi; value in CC 38), when they change on the panel or with a
-  multi load, and when it connects. NRPNs 37:x it sends set them. Numbers Carbon 1.1 doesn't use; only sent to
-  an editor holding the session, not to other MIDI ports. Checked in emulation only (2026-10-30). The patched
-  app's `--multi` panel uses them.
+  multi load, and when it connects. NRPNs 37:x it sends set them. Numbers Carbon 1.1 doesn't use. They go out
+  the way the panel answers the app's state request, so other software on that port sees them too. The app
+  sending them to the synth is checked on hardware (2026-10-30); the synth sending them, in emulation only. The
+  patched app's `--multi` panel uses them.
 
 All three components are patched. The tool needs the stock Carbon8 1.1 set and the stock Cobalt8 2.1 set
 (the Cobalt algorithms, previews, filter engine, filter curves and names are copied from it) and checks both by SHA-256. It uses only

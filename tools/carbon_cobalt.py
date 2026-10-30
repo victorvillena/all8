@@ -815,10 +815,12 @@ class CarbonPanel:
     # MIDI in: 0x4248F8(nrpn[12] as above, out {_, id, value}) returns 1 with the ID, or 0. It starts
     # ldrb r3,[r0,#2] ; subs r3,#0x20 (switch on the MSB).
     NRPN_IN = 0x4248F8
-    # one byte per ID: 1 = also send it over USB while an editor holds the session (0x200074EA set),
-    # from the knobs and encoder (0x42542C), the queue to the master (0x425654) and values coming back
-    # from the master (0x428FF4). Without it the editor hears nothing of that parameter.
-    EDITOR_IDS = 0x44568C
+    # one byte per ID: 1 = also forward it, while [0x200074EA] is set, from the knobs and encoder
+    # (0x42542C), the queue to the master (0x425654) and values coming back from the master (0x428FF4),
+    # through 0x424F68 with status B8. [0x200074EA] is normally 0; the MIDI-in handler also forwards
+    # messages for channels above 8 there, so this is probably the polychain partner, not an editor.
+    # Editors (MODALapp) get parameters from 0x42542C's flag-1 output whatever this table says.
+    FORWARD_IDS = 0x44568C
 
     # multi (tools/glue/multi_panel.c)
     MULTI_RAM = 0x2001FF00                 # glue .bss: above the record copy, below the old _sbrk limit
@@ -845,8 +847,8 @@ class CarbonPanel:
         "mp_led": (0x4163E4, "f8b50d46", "mp_orig_led"),             # push {r3-r7,lr} ; mov r5,r1
     }
     EXTERNS = {"mp_send": 0x425EE5, "mp_redraw": 0x41EBE1, "mp_cur_record": 0x20000674,
-               "mp_patch_names": 0x20007910, "mp_note_names": 0x44846C, "mp_usb_cc": 0x424F69,
-               "mp_dump_stock": 0x4211C9, "mp_editor": 0x200074EA}
+               "mp_patch_names": 0x20007910, "mp_note_names": 0x44846C, "mp_midi_out": 0x42542D,
+               "mp_dump_stock": 0x4211C9, "mp_midi_ch": 0x20006C18}
     # the answer to the editor's state request (`64 01 03`, 0x4304AE) ends with ldr r3,=0x4211C9 ; blx r3
     # (literal 0x430700, used only there); the tool points the literal at mp_dump, which then sends the
     # multi values
@@ -1224,16 +1226,29 @@ def patch_panel(panel, cobalt_panel, multi=True):
     syms["graph_stub"] = emit(s.assemble(), 16)
     put(img, P.GRAPH, thumb.enc_b_w(P.GRAPH, syms["graph_stub"]))
 
-    # 7. MIDI: Param B goes out and comes in as NRPN 36:13 / 36:14 (value in CC 38), so editors see it
+    # 7. MIDI: Param B goes out and comes in as NRPN 36:13 / 36:14 (value in CC 38), so editors see it;
+    # it is also forwarded like the stock parameters (FORWARD_IDS)
     for pid in ID_PARAM_B:
-        check(img[P.EDITOR_IDS + pid - BASE] == 0, f"editor ID table: ID {pid:#x}")
-        img[P.EDITOR_IDS + pid - BASE] = 1
+        check(img[P.FORWARD_IDS + pid - BASE] == 0, f"forward ID table: ID {pid:#x}")
+        img[P.FORWARD_IDS + pid - BASE] = 1
     expect(img, P.NRPN_OUT, "30b44378", "NRPN out")
     s = Asm((at + 15) & ~15)
     s.ldrb("r3", "r0", 1)
     for pid, (_, lsb) in zip(ID_PARAM_B, NRPN_PARAM_B):
         s.cmp("r3", pid)
         s.bcond("eq", f"out{lsb}")
+    if multi:                                                 # multi ID 0xD0 + n -> 37:n
+        s.cmp("r3", MULTI_IDS[0])
+        s.bcond("lo", "out-stock")
+        s.cmp("r3", MULTI_IDS[1])
+        s.bcond("hi", "out-stock")
+        s.push(["r4", "r5"])
+        s.movs("r4", NRPN_MULTI)
+        s.mov("r2", "r3")
+        s.h(0x3A00 | MULTI_IDS[0])                            # subs r2, #0xD0
+        s.movs("r3", 0)
+        s.b(P.NRPN_OUT_FILL)
+        s.label("out-stock")
     s.push(["r4", "r5"])
     s.b(P.NRPN_OUT + 4)
     for (msb, lsb) in NRPN_PARAM_B:

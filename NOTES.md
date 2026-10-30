@@ -505,11 +505,16 @@ everything else to setter(id = cc, val). Whole patches go through the slave's ow
   CC 6 calls 0x428E0C → 0x4248F8(nrpn, out), the reverse map (switch on MSB 0x20–0x24), then setter 0x426D2C
   and `B0 id val` to the master. Neither knew 0xB4/0xB7. The tool hooks both entries: out 0xB4/0xB7 → 36:13
   / 36:14, in 36:13 / 36:14 → 0xB4 / 0xB7. Stock Carbon 1.1 uses MSB 36 LSB 0–3 and 5–12.
-- While an editor holds the session (0x200074EA set), the panel also sends a parameter over USB only if its
-  byte in 0x44568C (one per ID, 0–0xC6) is 1. That table is read by MIDI out (0x42542C), the queue to the
-  master (0x425654), values coming back from the master (0x4290CC; the forward comes before that handler's
-  own ID cases) and a loop over the patch's IDs at 0x428D34 (probably the CC/NRPN dump at session start). 0xB4/0xB7 were 0, so the app never heard Param
-  B change on the panel; the tool sets them to 1.
+- While [0x200074EA] is set, the panel also forwards a parameter if its byte in 0x44568C (one per ID,
+  0–0xC6) is 1. That table is read by MIDI out (0x42542C), the queue to the master (0x425654), values coming
+  back from the master (0x4290CC; the forward comes before that handler's own ID cases) and a loop over the
+  patch's IDs at 0x428D34. The forward goes to 0x424F68 (a 0x400-byte ring buffer, status r0 − 0x50; these
+  callers pass 8, so B8), where the MIDI-in handler also forwards messages for channels above 8, so it is
+  probably the polychain partner. [0x200074EA] is normally 0: it isn't an editor-session flag (an earlier
+  reading here). The app gets parameters from 0x42542C's flag-1 output (0x415784, gated by [0x2000A3A4])
+  whether or not the table has them: with [0x200074EA] clear, 0x42542C falls through to it for flags 3, which
+  is how Param B from the panel reached the app. The tool sets 0xB4/0xB7 in the table anyway, so Param B is
+  forwarded like the stock parameters.
 
 ## Argon8 wavetables (slave 3.2)
 
@@ -888,14 +893,18 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   encoder, Play, a value from the master).
 - Master glue RAM 0x20454000. Hooks and repointed literals: `CarbonMaster.HOOKS` / `LITERALS` in the tool.
 - Editors (MODALapp): the multi settings travel as NRPN 37:n = link ID 0xD0 + n (MSB 37 is outside the stock
-  decoder's 32–36). Out: the panel glue queues CC 99/98/38/6 with 0x424F68(port 8, cc, value), the editor port
-  that 0x42542C uses, only while [0x200074EA] (an editor holds the session) is set: from the encoder and Play,
-  from values the master sends (setter flag 1) and after the answer to `64 01 03` (literal 0x430700 of its
-  last call, 0x4211C8(msg, len), points at mp_dump). Values from MIDI in (setter flag 0) aren't echoed. The
-  per-ID editor table 0x44568C can't be used: it is 0xC8 bytes, followed by a 4-byte table and the 17-byte
-  name table 0x445758. In: the NRPN decoder stub maps 37:0–9 to 0xD0–0xD9; the stock MIDI-in handler
-  (0x428E0C) then runs setter(id, value, 0) and forwards `B0 id value` to the master (0x41F134(0xB, msg)).
-  Its parameter popup (0x42012C(0, id, 1)) searches only the 265 stock records, so it shows nothing for them.
+  decoder's 32–36). Out: the panel glue calls 0x42542C([0x20006C18] channel, id, value, 1), what the answer to
+  `64 01 03` uses for its values (flag 1: 0x415784(0xB, msg) per CC, gated by [0x2000A3A4]), with the NRPN
+  encoder stub extended to 0xD0–0xD9 -> 37:0–9: from the encoder and Play, from values the master sends (setter
+  flag 1) and after that answer (literal 0x430700 of its last call, 0x4211C8(msg, len), points at mp_dump).
+  Values from MIDI in (setter flag 0) aren't echoed. Not the per-ID table 0x44568C: it only matters while
+  [0x200074EA] is set, which is normally 0 (it is compared with counts elsewhere, not an editor flag), and its
+  output 0x424F68 queues CCs with status (r0 − 0x50), B8 for the r0 = 8 it gets there; a first build that
+  sent through it reached the app with nothing. The table is also 0xC8 bytes, followed by a 4-byte table and
+  the 17-byte name table 0x445758. In: the NRPN decoder stub maps 37:0–9 to 0xD0–0xD9; the stock MIDI-in
+  handler (0x428E0C) then runs setter(id, value, 0) and forwards `B0 id value` to the master
+  (0x41F134(0xB, msg)). Its parameter popup (0x42012C(0, id, 1)) searches only the 265 stock records, so it
+  shows nothing for them.
 - Checked in emulation (unicorn, `uv run --with unicorn`): multi load, note routing in all four modes, edit
   masking per part, part switch, patch change, leaving the multi, boot, the slot 99 guard, the FX part
   (running FX type, FX edits, part switches, save with each part's own FX, panel values); on the panel the
