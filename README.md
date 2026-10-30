@@ -235,9 +235,22 @@ python3 tools/modalapp_patch_macos.py check
 # Write ~/Applications/MODALapp Custom.app
 python3 tools/modalapp_patch_macos.py build
 
+# Show the synth under the name on a set's boot screen (here STELLITE8) instead of CARBON8
+python3 tools/modalapp_patch_macos.py build --set stellite/
+
+# ...or under any name
+python3 tools/modalapp_patch_macos.py build --device-name "STELLITE 8"
+
 # Elsewhere, under another name, or replacing an earlier copy
 python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stellite.app" --name "MODALapp Stellite" --force
 ```
+
+- `--set` reads the name and suffix that [`boot_screen.py`](#toolsboot_screenpy-boot-screen-name) put on the set's
+  panel, so the app shows the same name as the synth (`STELLITE` + `8`). The set must be Carbon-based. A suffix
+  left as stock counts as `8`, as the app also says CARBON8 on 8M and 8X units. `--device-name` takes the text
+  directly (printable ASCII, up to 32 characters). Without either, the app says CARBON8.
+- Only the displayed name changes. The app still finds the synth by its USB port name (CARBON8), and its
+  manual links and firmware update menus still point at Carbon8.
 
 - The stock app is found in `/Applications` by its bundle identifier, or given with `--app`. The tool checks it
   by version and by the SHA-256 of its arm64 code.

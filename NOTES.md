@@ -940,12 +940,21 @@ at 0x448C84).
    model) returns Application for a 17-byte message with byte 5 = 0x10, Bootloader for `01 7D`.
 
 **Model records.** The static initializer 0x100C29D40 fills a map (global 0x102BFCFC8) with one record per model:
-name, short name, lower-case name, model byte (+0x20), flags, variant letters (+0x38, `_` = plain) and a bitset
-(+0x48). ARGON8 and COBALT8 have "_MX", COBALT5 "S", CARBON8 "_". The consumers walk the letters to make one entry
+name (+0x08), short name (+0x10), display name (+0x18), lower-case name (+0x20), model byte (+0x28), flags,
+variant letters (+0x40, `_` = plain) and a bitset (+0x48). ARGON8 and COBALT8 have "_MX", COBALT5 "S", CARBON8 "_". The consumers walk the letters to make one entry
 per model and variant (0x100E12050 also builds the online manual URL from it). A Carbon reply with variant 2
 (8M) completes every step above, but the app never lists the unit. With CARBON8's letters repointed to "_MX"
 (`adrp`/`add` at 0x100C2A394, the string at 0x101AF96C6) it is listed. The code that maps the variant byte to a
 letter wasn't traced: the fix was confirmed on hardware.
+
+**Display name.** The record's strings are set at 0x100C2A340–0x100C2A35C: +0x08 and +0x18 both point at
+"CARBON8" (0x101AF25D1), +0x10 at "CA8", +0x20 at "carbon8". With +0x10 and +0x18 pointed at marker strings,
+the app showed the +0x18 one wherever it names the connected synth (checked on hardware, 2026-10-30), so
++0x18 is the display name. 0x100AC023C returns +0x10 or +0x18 for a model byte, depending on a flag; the
+manuals menu (0x100E12050) builds its URLs from +0x20. The tool leaves +0x08, +0x10 and +0x20 as they were.
+It puts the new name, followed by a copy of "CA8", in the zero padding at the end of __TEXT
+(0x102A6A9B0–0x102A6C000), and rewrites the six instructions from 0x100C2A348:
+`str x9 (+0x08)`, `adrp/add x10, name`, `str x10 (+0x18)`, `add x10, #len+1`, `str x10 (+0x10)`.
 
 ## Feature differences (first pass: panel UI strings unique to each model)
 

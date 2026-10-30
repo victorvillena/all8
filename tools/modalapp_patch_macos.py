@@ -18,6 +18,11 @@ variant 2; the stock app doesn't list it, the patched copy does, with the same M
 Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported):
   carbon-variants  the CARBON8 record's variant string becomes the existing "_MX" string, so the app
                    accepts Carbon firmware on 8M and 8X hardware.
+  device-name      (with --device-name or --set) the CARBON8 record's display name, which the app shows
+                   for the connected synth and in its menus, points at a new string in the zero padding
+                   at the end of __TEXT. The port name the app looks for, the short name and the
+                   lower-case name used in manual URLs stay CARBON8 / CA8 / carbon8. Checked on hardware
+                   (2026-10-30).
 
 The copy gets its own bundle identifier and name, so it doesn't share preferences, its sandbox
 container or App Store updates with the stock app. It is signed ad hoc, without the App Store's
@@ -25,6 +30,7 @@ team entitlements.
 
 Usage:
   modalapp_patch_macos.py build [--app SRC.app] [--out DEST.app] [--name NAME]
+                                [--device-name TEXT | --set SET_DIR]
   modalapp_patch_macos.py check [--app SRC.app]
 """
 import argparse
@@ -55,7 +61,9 @@ ENTITLEMENTS = {
     "com.apple.security.network.client": True,
 }
 
-STRINGS = {"_": 0x101AF3DD0, "_MX": 0x101AF96C6}   # __cstring
+STRINGS = {"_": 0x101AF3DD0, "_MX": 0x101AF96C6, "CA8": 0x101AF9732}   # __cstring
+TEXT_PAD = (0x102A6A9C0, 0x102A6C000)      # zeros between the end of __eh_frame (0x102A6A9B0) and __DATA_CONST
+NAME_MAX = 32
 
 
 def adrp(rd, pc, target):
@@ -65,6 +73,15 @@ def adrp(rd, pc, target):
 
 def add_imm(rd, rn, imm12):
     return 0x91000000 | imm12 << 10 | rn << 5 | rd
+
+
+def str_sp(rt, imm):
+    """str xt, [sp, #imm]"""
+    return 0xF9000000 | (imm // 8) << 10 | 31 << 5 | rt
+
+
+def mov(rd, rm):
+    return 0xAA0003E0 | rm << 16 | rd
 
 
 def load_string(pc, rd, target):
@@ -77,8 +94,8 @@ class Patch:
         self.name, self.addr, self.old, self.new, self.what = name, addr, old, new, what
 
 
-# The model table builder 0x100C29xxx fills one record per model: name, short name, name, lower-case
-# name, model byte, three flags, variant letters (record +0x38), and so on. CARBON8's record:
+# The model table builder 0x100C29xxx fills one record per model: name, short name, display name,
+# lower-case name, model byte, flags, variant letters (record +0x40), and so on. CARBON8's record:
 #   0x100C2A36C  mov w9, #0x1d               model byte
 #   0x100C2A394  adrp x9, "_"@PAGE           variant letters
 #   0x100C2A398  add x9, x9, "_"@PAGEOFF
@@ -88,6 +105,45 @@ PATCHES = [
           load_string(0x100C2A394, 9, STRINGS["_"]), load_string(0x100C2A394, 9, STRINGS["_MX"]),
           'CARBON8 variant letters "_" -> "_MX" (accept 8M/8X units)'),
 ]
+
+# The same record's strings, with x9 = "CARBON8" already loaded:
+#   0x100C2A348  mov x10, x9 ; str x10, [sp, #0xe8]     name (+0x08), what the port is matched against
+#   0x100C2A350  adrp/add x10, "CA8" ; str x10, [sp, #0xf0]   short name (+0x10)
+#   0x100C2A35C  str x9, [sp, #0xf8]                   display name (+0x18)
+# One more adrp/add doesn't fit, so the new display name is followed by a copy of "CA8" and the short
+# name is reached from it with an add.
+NAME_SITE = 0x100C2A348
+NAME_STOCK = (struct.pack("<II", mov(10, 9), str_sp(10, 0xE8)) + load_string(0x100C2A350, 10, STRINGS["CA8"])
+              + struct.pack("<II", str_sp(10, 0xF0), str_sp(9, 0xF8)))
+
+
+def name_patches(name):
+    blob = name.encode() + b"\0" + b"CA8\0"
+    code = (struct.pack("<I", str_sp(9, 0xE8)) + load_string(NAME_SITE + 4, 10, TEXT_PAD[0])
+            + struct.pack("<III", str_sp(10, 0xF8), add_imm(10, 10, len(name) + 1), str_sp(10, 0xF0)))
+    return [Patch("device-name", NAME_SITE, NAME_STOCK, code, f'CARBON8 display name -> "{name}"'),
+            Patch("device-name-str", TEXT_PAD[0], bytes(len(blob)), blob, "the new name (__TEXT padding)")]
+
+
+def check_name(name):
+    if not 1 <= len(name) <= NAME_MAX or not all(" " <= c <= "~" for c in name):
+        sys.exit(f"device name {name!r}: give 1 to {NAME_MAX} printable ASCII characters")
+    return name
+
+
+def set_name(set_dir):
+    """The name a set's panel shows on its boot screen (boot_screen.py): name + suffix, e.g. "STELLITE8"."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import boot_screen
+    _, _, panel = boot_screen.load_panel(boot_screen.find_set(set_dir)["panel"])
+    try:
+        m = boot_screen.identify(panel)
+    except RuntimeError as e:
+        sys.exit(f"{set_dir}: {e}")
+    if m.name != "Carbon8":
+        sys.exit(f"{set_dir}: a {m.name} panel; only Carbon-based sets are renamed in the app")
+    name, suffix, _ = boot_screen.boot_text(panel, m)
+    return name + suffix
 
 
 def find_app(path):
@@ -138,7 +194,7 @@ def cmd_check(args):
     with tempfile.TemporaryDirectory() as tmp:
         data = thin_arm64(app, os.path.join(tmp, "MODALapp"))
     print(f"{app}: MODALapp {info['CFBundleShortVersionString']} ({info['CFBundleVersion']}), stock arm64 build")
-    for p in PATCHES:
+    for p in PATCHES + name_patches("NAME"):
         print(f"  {p.name:16} 0x{p.addr:X}  {patch_state(data, p):8} {p.what}")
 
 
@@ -148,6 +204,8 @@ def cmd_build(args):
     name = args.name
     if not name or "/" in name or ":" in name:
         sys.exit("--name: give a non-empty name without '/' or ':'")
+    device_name = set_name(args.set) if args.set else args.device_name
+    patches = PATCHES + (name_patches(check_name(device_name)) if device_name is not None else [])
     out = args.out or os.path.join(DEFAULT_OUT, name + ".app")
     if os.path.abspath(out) == os.path.abspath(app):
         sys.exit("--out is the stock app")
@@ -162,7 +220,7 @@ def cmd_build(args):
     with tempfile.TemporaryDirectory() as tmp:
         exe_tmp = os.path.join(tmp, "MODALapp")
         data = thin_arm64(app, exe_tmp)
-        for p in PATCHES:
+        for p in patches:
             if patch_state(data, p) != "stock":
                 sys.exit(f"0x{p.addr:X}: unexpected bytes for {p.name}")
             off = p.addr - TEXT_VMADDR
@@ -204,6 +262,9 @@ def main():
     b.add_argument("--out", help=f"output bundle (default: {DEFAULT_OUT}/<name>.app)")
     b.add_argument("--name", default=DEFAULT_NAME, help=f"app name (default: {DEFAULT_NAME!r})")
     b.add_argument("--force", action="store_true", help="replace an earlier copy made by this tool")
+    n = b.add_mutually_exclusive_group()
+    n.add_argument("--device-name", help="name the app shows for a Carbon-based synth (default: CARBON8)")
+    n.add_argument("--set", help="take that name from a Carbon-based set's boot screen (boot_screen.py)")
     c = sub.add_parser("check", help="verify the stock app and show the patch sites")
     c.add_argument("--app", help="stock MODALapp bundle (default: the one in /Applications)")
     args = ap.parse_args()
