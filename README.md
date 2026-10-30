@@ -167,7 +167,8 @@ python3 tools/carbon_cobalt.py build --no-multi firmwares/carbon firmwares/cobal
   while the multi is on (Play no longer runs the sequencer, and Shift+Play does nothing). The other
   settings can be changed while it is off and take effect when it is turned on. Turning it off keeps the
   selected part's patch (with your edits and its own FX) as the current patch on all 8 voices; this
-  restarts the sound.
+  restarts the sound. Turning the multi on or off doesn't change the arpeggiator's status (Load Multi
+  still takes it from the patch).
 - **Part** (A/B) chooses which part you edit: the screen shows that part's patch, and knob and menu edits
   change only that part. Save a part's edits with Save Patch while it is selected.
 - **FX** (A/B) chooses whose effects you hear. The FX run once, on the mix of both parts, so one patch's

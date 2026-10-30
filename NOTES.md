@@ -837,7 +837,9 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   activation as a multi load (both parts with stock apply). Off packs the edited part with its own FX
   (multi_pack), runs stock apply on it and sends it to both slaves (0x42F8D4 flags 3) and the panel. A
   multi load sends 0xD9 = 1 to the panel with the other fields; a patch apply that ends the multi sends
-  0xD9 = 0.
+  0xD9 = 0. On keeps the Arp Status: the glue writes the edit buffer's byte 0x2C (ID 0x3A) into the edited
+  part's record before stock apply, so a patch with the arp on doesn't start it (Load Multi still takes the
+  patches' own). Off needs nothing: it reapplies the packed edit buffer, whose Arp Status is the current one.
 - Part switch and patch changes without a cut: stock apply 0x440980 starts with 0x42C0BC (releases every
   voice), the mod reset 0x43BFFC and the FX reset 0x426B24, and its Arp Status setter (ID 0x3A) calls
   0x42C77C(1,1,1,0), which releases keyboard/MIDI voices; turning a latched arp off runs 0x4377CC, which
@@ -878,7 +880,7 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   (running FX type, FX edits, part switches, save with each part's own FX, panel values); on the panel the
   encoder, value text, item draw, values from the master (no echo), stock records through the
   trampolines and Multi on/off (master: fields stored while off, on, off with the edited part and its own
-  FX on both slaves, the 0xD9 reports; panel: Play press and release, Shift+Play press and release with
+  FX on both slaves, the 0xD9 reports, Arp Status kept by on and off; panel: Play press and release, Shift+Play press and release with
   0x20000208 = 1 and 2, button 20 + Play, Patch+Play, encoder, value text, value from the master, the
   Play LED through the stock refresh and stock LED writes). **Not yet tried on hardware.**
 - Limits: each part plays 4-voice poly, and the patches' Voice Mode (and polychain voices 8–15) are ignored

@@ -689,6 +689,7 @@ def patch_master_multi(img, at):
     at += 8 * len(M.HOOKS)
     ids = {v for v in get(img, M.OFFSET_TO_ID, 0x68) if v} | set(M.MOD_IDS)
     check(not ids & set(range(MULTI_IDS[0], MULTI_IDS[1] + 1)), "multi IDs collide with patch IDs")
+    check(get(img, M.OFFSET_TO_ID + 0x2C, 1) == b"\x3a", "Arp Status at patch byte 0x2C (OFF_ARP_STATUS)")
     bitmap = bytearray(32)
     for v in ids:
         bitmap[v >> 3] |= 1 << (v & 7)

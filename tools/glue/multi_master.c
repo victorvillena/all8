@@ -15,7 +15,8 @@
  *
  * "Multi" turns the multi on and off; the other fields can be set while it is off and take effect
  * when it is turned on. Loading a multi turns it on, loading any patch turns it off. Turning it off
- * keeps the part being edited (with its own FX) as the current patch, on both slaves.
+ * keeps the part being edited (with its own FX) as the current patch, on both slaves. Turning it on
+ * or off leaves the arpeggiator's status as it was.
  *
  * While a multi is active, the edit buffer holds the part chosen by "Part" (A or B). Edits to patch
  * parameters reach only that part's slave (multi_cc_send); master-level settings such as the
@@ -68,6 +69,7 @@ typedef uint32_t u32;
 #define ID_ON         0xD9
 #define ID_LOAD_SEQ   0xAB
 #define ID_ARP_STATUS 0x3A
+#define OFF_ARP_STATUS 0x2C          /* its patch byte */
 
 enum { MODE_STACK, MODE_NOTE_SPLIT, MODE_VELO_SPLIT, MODE_ALTERNATE, N_MODES };
 
@@ -132,6 +134,7 @@ static const u8 fx_id[N_FX] = { 0x37, 0x29, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 
 
 static struct multi cur;
 static u8 active, focus, alt_next, loading, a_hi, a_lo, b_hi, b_lo;
+static int keep_arp;                /* Arp Status for the next full load_part, or -1 for the patch's */
 static u16 part_patch[2];
 static u8 part_buf[2][128];
 static u8 part_name[2][16];
@@ -167,6 +170,7 @@ void multi_init(void)
     for (u32 i = 0; i < sizeof cur; i++)
         p[i] = 0;
     active = focus = alt_next = loading = 0;
+    keep_arp = -1;
     set_defaults();
     a_hi = 0; a_lo = 0; b_hi = 0; b_lo = 1;
 }
@@ -366,6 +370,8 @@ static void load_part(int p, int n, int full)
     ma_send_patch(part_buf[p], n / 100, n % 100, p ? FLAG_SLAVE2 : FLAG_SLAVE1);
     if (p == focus) {
         if (full) {
+            if (keep_arp >= 0)
+                part_buf[p][OFF_ARP_STATUS] = keep_arp;
             loading = 1;
             ma_orig_apply(part_buf[p]);
             loading = 0;
@@ -442,9 +448,11 @@ static void multi_param(int id, int v)
 {
     switch (id) {
     case ID_ON:
-        if (v && !active)
+        if (v && !active) {
+            keep_arp = ma_edit[OFF_ARP_STATUS] & 0x7F;
             activate();
-        else if (!v && active)
+            keep_arp = -1;
+        } else if (!v && active)
             deactivate();
         return;
     case ID_PART:
