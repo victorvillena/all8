@@ -812,7 +812,7 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   so menu n above is entry n + 1: display type (u8), the record shown on arriving at the menu (u16 at +2), flag (u8 at +4).
   Section navigation 0x420278(delta) steps the menu index (0x2000790B, clamped 0–35) and calls go-to-record
   0x41F1FC with that record. The sequencer menu's entry (0x447DCA) names Play (186), so the tool sets it to
-  Part (267); without that, arriving at the Multi menu shows Play until the encoder scrolls.
+  the first Multi record (267); without that, arriving at the Multi menu shows Play until the encoder scrolls.
 - Encoder on the current record (0x20000674): 0x42CDD0(delta). For an ordinary parameter it ends with
   setter 0x426D2C(id, val, 0), MIDI out 0x42542C(ch, id, val, 3) and 0x425EE4(id, val), which queues the value
   for the master (values 0x20006B18[id], list 0x2000026C, sent by 0x425654 as `B0 id val`). Then
@@ -825,14 +825,19 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   (3 B each, shown as `%s%d` with octave note/12 − 1).
 
 **What the tool builds.**
-- Panel records 267–273 (Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX) replace menu 28. Link IDs:
-  0xD0 Part, 0xD1/0xD2 Patch A hi/lo, 0xD3/0xD4 Patch B hi/lo, 0xD5 Mode, 0xD6 Split Note, 0xD7 Split Velo,
-  0xD8 FX.
+- Panel records 267–274 (Multi, Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX) replace menu 28.
+  Link IDs: 0xD0 Part, 0xD1/0xD2 Patch A hi/lo, 0xD3/0xD4 Patch B hi/lo, 0xD5 Mode, 0xD6 Split Note,
+  0xD7 Split Velo, 0xD8 FX, 0xD9 Multi (on/off).
   No stock master, slave or panel code uses them, and they lie above the ID switches' range (≤ 0xC6), so no
   MIDI CC maps to them. The panel keeps their values at 0x2001FF00.
 - A multi is the first 12 bytes of its sequence slot: "MLT1", Patch A, Patch B (u16 each), mode, split note,
   split velocity, FX part (0 in multis saved before FX existed). Anything else loads as the default multi
   (A 0, B 1, Stack, C4, 64, FX A).
+- Multi on/off (0xD9): the other fields only store their value while the multi is off. On runs the same
+  activation as a multi load (both parts with stock apply). Off packs the edited part with its own FX
+  (multi_pack), runs stock apply on it and sends it to both slaves (0x42F8D4 flags 3) and the panel. A
+  multi load sends 0xD9 = 1 to the panel with the other fields; a patch apply that ends the multi sends
+  0xD9 = 0.
 - Part switch and patch changes without a cut: stock apply 0x440980 starts with 0x42C0BC (releases every
   voice), the mod reset 0x43BFFC and the FX reset 0x426B24, and its Arp Status setter (ID 0x3A) calls
   0x42C77C(1,1,1,0), which releases keyboard/MIDI voices; turning a latched arp off runs 0x4377CC, which
@@ -851,12 +856,31 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   copies the edit buffer's FX to the FX part's buffer before replacing them. The save-patch pack
   (literal 0x43E6BC → multi_pack) puts the edited part's own FX back. The patch dumps that send the edit
   buffer (0x42F8D4 with a null record) still carry the FX part's FX.
+- Play turns the multi on or off: the press handler 0x432B78's case 21 (Play) reaches the sequencer
+  start/stop at 0x432C08 for a plain press, or Patch+Play when [0x20000208] != 2; the tool puts
+  `bl mp_play ; b 0x432C34` there. mp_play flips Multi and queues 0xD9. Play with button 20 held (UI+8;
+  Arp Status on) and Patch+Play when [0x20000208] == 2 (0x433432) keep their stock code.
+- Shift+Play does nothing. On press, with Shift held and [0x20000208] == 2, case 21 turns seq Record on or
+  off (setter 0x426D2C(0x48, 0 or 127), shown with 0x42012C); the tool puts `b 0x432C34` at 0x4331CC, right
+  after the Shift test. On release (0x433674, case 21 at 0x4336C6), with Shift held, [0x20000208] != 2,
+  button 20 not held, [0x200050B1] == 0 and [0x2000CBA8+0x84] != 0xFE, it toggles seq lane 2's Status
+  (0x2000016C+1 into ID 0x44, records 169–172) and shows record 170; the tool puts `b 0x43373E` at
+  0x4336EE. [0x20000208] is 1 in .data and selects one of two button maps in 0x432AC4 (0x4434A0 /
+  0x443504), so it looks like a panel hardware variant.
+- LEDs: 0x4163E4(led, mode) sets one (mode 0 off, 1–3 on, 4–6 blink; state at 0x2000D5F0 + 16·led: +0
+  mode, +1 lit, +8 blink time). The Play LED is 0x15; the stock refresh 0x41660C sets it from the
+  sequencer state (0x2000A117). mp_led hooks 0x4163E4 and replaces the mode for LED 0x15 with Multi
+  (1 or 0), so every stock write to it shows Multi; the glue also sets it whenever Multi changes (the
+  encoder, Play, a value from the master).
 - Master glue RAM 0x20454000. Hooks and repointed literals: `CarbonMaster.HOOKS` / `LITERALS` in the tool.
 - Checked in emulation (unicorn, `uv run --with unicorn`): multi load, note routing in all four modes, edit
   masking per part, part switch, patch change, leaving the multi, boot, the slot 99 guard, the FX part
   (running FX type, FX edits, part switches, save with each part's own FX, panel values); on the panel the
-  encoder, value text, item draw, values from the master (no echo) and stock records through the
-  trampolines. **Not yet tried on hardware.**
+  encoder, value text, item draw, values from the master (no echo), stock records through the
+  trampolines and Multi on/off (master: fields stored while off, on, off with the edited part and its own
+  FX on both slaves, the 0xD9 reports; panel: Play press and release, Shift+Play press and release with
+  0x20000208 = 1 and 2, button 20 + Play, Patch+Play, encoder, value text, value from the master, the
+  Play LED through the stock refresh and stock LED writes). **Not yet tried on hardware.**
 - Limits: each part plays 4-voice poly, and the patches' Voice Mode (and polychain voices 8–15) are ignored
   while a multi is active. Master-level settings other than the FX (arp, Voice Width, …) follow the edit
   buffer, so they come from the part chosen by Part. The sequencer engine is still there without a menu; at boot it is initialised instead of loaded.

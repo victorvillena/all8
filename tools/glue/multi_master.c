@@ -13,10 +13,13 @@
  * the first 12 bytes of the slot), written by the stock "save sequence" code through the image
  * builder hook below. Slots without the magic load as the default multi.
  *
+ * "Multi" turns the multi on and off; the other fields can be set while it is off and take effect
+ * when it is turned on. Loading a multi turns it on, loading any patch turns it off. Turning it off
+ * keeps the part being edited (with its own FX) as the current patch, on both slaves.
+ *
  * While a multi is active, the edit buffer holds the part chosen by "Part" (A or B). Edits to patch
  * parameters reach only that part's slave (multi_cc_send); master-level settings such as the
- * arpeggiator follow the edit buffer, so they come from the part being edited. Loading any patch
- * ends the multi.
+ * arpeggiator follow the edit buffer, so they come from the part being edited.
  *
  * The FX run on the master, on the mix of both slaves, and are computed from the edit buffer's FX
  * bytes (FX Clock Sync +0x29, FX Mode and the three FX +0x3A-+0x4F). "FX" picks the part whose FX
@@ -35,8 +38,8 @@
  *   multi_note_off     0x42B480 note off (same arguments)
  *   multi_voice_mode   0x42C654 voice mode setter: forced to Poly while a multi is active
  *   multi_cc_send      0x42AF48 parameter send to slave / panel links
- *   multi_cc_in        0x44027C parameter received from the panel (IDs 0xD0-0xD8, 0xAB Load Seq)
- *   multi_apply        0x440980 patch apply: ends the multi unless the multi itself is loading
+ *   multi_cc_in        0x44027C parameter received from the panel (IDs 0xD0-0xD9, 0xAB Load Seq)
+ *   multi_apply        0x440980 patch apply: turns the multi off unless the multi itself is loading
  *   multi_load_cmd     replaces the Load Seq calls (CC 0xAB and the panel's "#" message)
  *   multi_noop         replaces the boot and linked-sequence loads
  *   multi_boot         replaces the boot sequence load: clears the sequencer instead
@@ -62,6 +65,7 @@ typedef uint32_t u32;
 #define ID_SPLIT_NOTE 0xD6
 #define ID_SPLIT_VELO 0xD7
 #define ID_FX         0xD8
+#define ID_ON         0xD9
 #define ID_LOAD_SEQ   0xAB
 #define ID_ARP_STATUS 0x3A
 
@@ -382,9 +386,9 @@ static void load_part(int p, int n, int full)
 static void send_fields(void)
 {
     static const u8 ids[] = { ID_PART, ID_A_HI, ID_A_LO, ID_B_HI, ID_B_LO, ID_MODE, ID_SPLIT_NOTE, ID_SPLIT_VELO,
-                              ID_FX };
-    u8 vals[9] = { focus, cur.a >> 7, cur.a & 0x7F, cur.b >> 7, cur.b & 0x7F, cur.mode, cur.split_note,
-                   cur.split_velo, cur.fx };
+                              ID_FX, ID_ON };
+    u8 vals[10] = { focus, cur.a >> 7, cur.a & 0x7F, cur.b >> 7, cur.b & 0x7F, cur.mode, cur.split_note,
+                    cur.split_velo, cur.fx, active };
     for (u32 i = 0; i < sizeof ids; i++)
         ma_orig_cc_send(0, ids[i], vals[i], FLAG_PANEL);
     a_hi = vals[1]; a_lo = vals[2]; b_hi = vals[3]; b_lo = vals[4];
@@ -401,10 +405,24 @@ static void activate(void)
     load_part(focus, focus ? cur.b : cur.a, 1);
 }
 
+/* back to one patch: the part being edited, with its own FX, on both slaves */
+static void deactivate(void)
+{
+    int n = part_patch[focus];
+    capture();
+    multi_pack(part_buf[focus]);
+    active = 0;
+    ma_orig_apply(part_buf[focus]);
+    ma_send_patch(part_buf[focus], n / 100, n % 100, FLAG_SLAVE1 | FLAG_SLAVE2);
+    show_part(focus);
+}
+
 int multi_apply(const u8 *patch)
 {
-    if (active && !loading)
+    if (active && !loading) {
         active = 0;
+        ma_orig_cc_send(0, ID_ON, 0, FLAG_PANEL);
+    }
     return ma_orig_apply(patch);
 }
 
@@ -416,21 +434,24 @@ static void set_patch(int p, int n)
         cur.b = n;
     else
         cur.a = n;
-    if (!active)
-        activate();
-    else if (part_patch[p] != n)
+    if (active && part_patch[p] != n)
         load_part(p, n, 0);
 }
 
 static void multi_param(int id, int v)
 {
     switch (id) {
+    case ID_ON:
+        if (v && !active)
+            activate();
+        else if (!v && active)
+            deactivate();
+        return;
     case ID_PART:
         v &= 1;
-        if (!active) {
+        if (!active)
             focus = v;
-            activate();
-        } else if (v != focus) {
+        else if (v != focus) {
             capture();
             multi_pack(part_buf[focus]);
             focus = v;
@@ -440,10 +461,9 @@ static void multi_param(int id, int v)
         return;
     case ID_FX:
         v &= 1;
-        if (!active) {
+        if (!active)
             cur.fx = v;
-            activate();
-        } else if (v != cur.fx) {
+        else if (v != cur.fx) {
             capture();
             cur.fx = v;
             fx_load(part_buf[v]);
@@ -458,8 +478,6 @@ static void multi_param(int id, int v)
     case ID_SPLIT_NOTE: cur.split_note = v & 0x7F; break;
     case ID_SPLIT_VELO: cur.split_velo = v & 0x7F; break;
     }
-    if (!active)
-        activate();
 }
 
 void multi_load_cmd(int n)
@@ -492,7 +510,7 @@ void multi_init_cmd(void)
 void multi_cc_in(int port, const u8 *msg)
 {
     int id = msg[1];
-    if (id >= ID_PART && id <= ID_FX) {
+    if (id >= ID_PART && id <= ID_ON) {
         multi_param(id, msg[2]);
         return;
     }

@@ -161,8 +161,13 @@ python3 tools/carbon_cobalt.py build --no-multi firmwares/carbon firmwares/cobal
 - **Mode** decides which part plays a note: **Stack** (both), **Key Split** (notes below **Split Note** play
   A, the rest B), **Vel Split** (velocities below **Split Velo** play A, the rest B), **Alternate** (A and B
   take turns).
-- The sequencer menu becomes the **Multi** menu: Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX.
-  Patch A/B show the patch number and the start of its name. Changing any of them starts the multi.
+- The sequencer menu becomes the **Multi** menu: Multi, Part, Patch A, Patch B, Mode, Split Note, Split Velo,
+  FX. Patch A/B show the patch number and the start of its name.
+- **Multi** (Off/On) turns the multi on or off; **Play** does the same from anywhere, and its LED is lit
+  while the multi is on (Play no longer runs the sequencer, and Shift+Play does nothing). The other
+  settings can be changed while it is off and take effect when it is turned on. Turning it off keeps the
+  selected part's patch (with your edits and its own FX) as the current patch on all 8 voices; this
+  restarts the sound.
 - **Part** (A/B) chooses which part you edit: the screen shows that part's patch, and knob and menu edits
   change only that part. Save a part's edits with Save Patch while it is selected.
 - **FX** (A/B) chooses whose effects you hear. The FX run once, on the mix of both parts, so one patch's
@@ -171,7 +176,7 @@ python3 tools/carbon_cobalt.py build --no-multi firmwares/carbon firmwares/cobal
   Saving the other part keeps its own FX. The FX choice is stored in the multi; older multis load with A.
 - Load Seq, Save Seq and Init Seq become **Load Multi**, **Save Multi** and **Init Multi** (multis 0–98, stored
   in the sequence slots). Old sequences load as the default multi (patches 000 and 001, Stack).
-- Loading any patch ends the multi and returns to the normal 8-voice mode.
+- Loading a multi turns Multi on. Loading any patch turns it off and returns to the normal 8-voice mode.
 - While a multi plays, the patches' Voice Mode is ignored, and the arpeggiator and other master-level
   settings (Voice Width among them) come from the part selected by Part.
 - Switching Part doesn't cut the sound: held notes keep playing and the FX keep running. Changing Patch A

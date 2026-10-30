@@ -1,16 +1,20 @@
 /*
  * Carbon8 panel glue for the multi mode (see multi_master.c and NOTES.md, "Multi").
  *
- * The sequencer menu is replaced by seven records: Part, Patch A, Patch B, Mode, Split Note, Split
- * Velo and FX. Their values live in mp_vals (one byte per link ID 0xD0-0xD8). Turning the encoder on one of
- * them updates mp_vals and queues the new value for the master. The master answers a multi load with
- * the same IDs, which arrive through the panel's parameter setter.
+ * The sequencer menu is replaced by eight records: Multi (on/off), Part, Patch A, Patch B, Mode, Split
+ * Note, Split Velo and FX. Their values live in mp_vals (one byte per link ID 0xD0-0xD9). Turning the
+ * encoder on one of them updates mp_vals and queues the new value for the master. The master answers a
+ * multi load with the same IDs, which arrive through the panel's parameter setter, and reports Multi off
+ * when a patch load ends the multi. Pressing Play turns the multi on or off (mp_play, called from Play's
+ * press case in place of the sequencer start/stop), and the Play LED shows it (mp_led).
  *
  * Hooks (installed by carbon_cobalt.py; mp_orig_* are trampolines to the stock functions):
  *   mp_encoder   0x42CDD0 encoder turned on the current menu record
  *   mp_format    0x41BB4C value text for a record
  *   mp_setter    0x426D2C parameter setter (values from the master)
  *   mp_init      runs once at reset, before main()
+ *   mp_led       0x4163E4 LED setter (led, mode): the Play LED follows Multi
+ *   mp_play      Play pressed (without Shift, or button 20, held)
  */
 #include <stdint.h>
 
@@ -18,18 +22,22 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 
 #define FIRST_RECORD  267           /* 265 stock records + the two Param B records */
-#define N_RECORDS     7
+#define N_RECORDS     8
 #define ID_FIRST      0xD0
-#define N_IDS         9
+#define N_IDS         10
 #define N_PATCHES     500
 #define NAME_SIZE     17
+#define PLAY_LED      0x15
+#define LED_OFF       0
+#define LED_ON        1
 
-enum { V_PART, V_A_HI, V_A_LO, V_B_HI, V_B_LO, V_MODE, V_SPLIT_NOTE, V_SPLIT_VELO, V_FX };
-enum { R_PART, R_PATCH_A, R_PATCH_B, R_MODE, R_SPLIT_NOTE, R_SPLIT_VELO, R_FX };
+enum { V_PART, V_A_HI, V_A_LO, V_B_HI, V_B_LO, V_MODE, V_SPLIT_NOTE, V_SPLIT_VELO, V_FX, V_ON };
+enum { R_ON, R_PART, R_PATCH_A, R_PATCH_B, R_MODE, R_SPLIT_NOTE, R_SPLIT_VELO, R_FX };
 
 extern void mp_orig_encoder(int delta);
 extern void mp_orig_format(int record, int value, char *out);
 extern void mp_orig_setter(int id, int value, int flag);
+extern void mp_orig_led(int led, int mode);
 extern void mp_send(int id, int value);                     /* 0x425EE4: queue for the master */
 extern void mp_redraw(int record);                          /* 0x41EBE0 */
 extern volatile u16 mp_cur_record;                          /* 0x20000674 */
@@ -49,6 +57,7 @@ void mp_init(void)
     mp_vals[V_SPLIT_NOTE] = 60;
     mp_vals[V_SPLIT_VELO] = 64;
     mp_vals[V_FX] = 0;
+    mp_vals[V_ON] = 0;
 }
 
 static int clamp(int v, int lo, int hi)
@@ -78,10 +87,18 @@ static char *put_num(char *out, int n, int digits)
     return out;
 }
 
+/* the two-valued records: Multi (Off/On), Part and FX (A/B) */
+static int toggle(int r)
+{
+    return r == R_ON ? V_ON : r == R_PART ? V_PART : V_FX;
+}
+
 static void set(int v, int value)
 {
     mp_vals[v] = value;
     mp_send(ID_FIRST + v, value);
+    if (v == V_ON)
+        mp_orig_led(PLAY_LED, value ? LED_ON : LED_OFF);
 }
 
 void mp_encoder(int delta)
@@ -92,9 +109,10 @@ void mp_encoder(int delta)
         return;
     }
     switch (r) {
+    case R_ON:
     case R_PART:
     case R_FX: {
-        int v = r == R_PART ? V_PART : V_FX;
+        int v = toggle(r);
         set(v, clamp(mp_vals[v] + delta, 0, 1));
         break;
     }
@@ -128,9 +146,12 @@ void mp_format(int record, int value, char *out)
         return;
     }
     switch (r) {
+    case R_ON:
+        put_str(out, mp_vals[V_ON] ? "On" : "Off", 3);
+        break;
     case R_PART:
     case R_FX:
-        out[0] = mp_vals[r == R_PART ? V_PART : V_FX] ? 'B' : 'A';
+        out[0] = mp_vals[toggle(r)] ? 'B' : 'A';
         out[1] = 0;
         break;
     case R_PATCH_A:
@@ -167,6 +188,22 @@ void mp_setter(int id, int value, int flag)
         return;
     }
     mp_vals[v] = value;
+    if (v == V_ON)
+        mp_orig_led(PLAY_LED, value ? LED_ON : LED_OFF);
+    if ((u16)(mp_cur_record - FIRST_RECORD) < N_RECORDS)
+        mp_redraw(mp_cur_record);
+}
+
+void mp_led(int led, int mode)
+{
+    if (led == PLAY_LED)
+        mode = mp_vals[V_ON] ? LED_ON : LED_OFF;
+    mp_orig_led(led, mode);
+}
+
+void mp_play(void)
+{
+    set(V_ON, !mp_vals[V_ON]);
     if ((u16)(mp_cur_record - FIRST_RECORD) < N_RECORDS)
         mp_redraw(mp_cur_record);
 }

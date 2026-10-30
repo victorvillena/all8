@@ -35,16 +35,18 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
 Multi (replaces the sequencer; leave it out with --no-multi). Details in NOTES.md, "Multi":
   A multi puts patch A on slave 1 (voices 0, 2, 4, 6) and patch B on slave 2 (voices 1, 3, 5, 7), with
   a mode (Stack, Note split, Velo split, Alternating) and split points. Multis live in the sequence
-  slots (Load/Save/Init Seq become Load/Save/Init Multi); the Seq menu becomes the Multi menu (Part,
-  Patch A, Patch B, Mode, Split Note, Split Velo, FX). "Part" picks which part the edit buffer and
-  the panel's edits address; "FX" picks the part whose FX (one chain on the master, after the mix)
-  are heard. Loading a patch ends the multi.
+  slots (Load/Save/Init Seq become Load/Save/Init Multi); the Seq menu becomes the Multi menu (Multi,
+  Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX). "Multi" (also Play) turns the multi
+  on or off; loading a multi turns it on and loading a patch turns it off. "Part" picks which part the
+  edit buffer and the panel's edits address; "FX" picks the part whose FX (one chain on the master,
+  after the mix) are heard.
   master  tools/glue/multi_master.c: hooks on note on/off, the voice mode setter, the parameter
           send to the slaves, the parameter receive from the panel and the patch apply; the
           sequence load, save, init, boot load and linked-sequence calls and the save-patch pack
           repointed.
-  panel   tools/glue/multi_panel.c: seven new records in the Seq menu; hooks on the encoder, the
-          value text and the parameter setter; Seq strings renamed to Multi.
+  panel   tools/glue/multi_panel.c: eight new records in the Seq menu; hooks on the encoder, the
+          value text, the parameter setter and the LED setter; Seq strings renamed to Multi; Play
+          turns the multi on or off and its LED shows it; Shift+Play does nothing.
 
 Usage:
   carbon_cobalt.py build [--no-multi] <Carbon8 1.1 syx dir> <Cobalt8 2.1 syx dir> <out dir>
@@ -99,11 +101,11 @@ COBALT_FILTERS = ["Reso LP", "Balanced LP", "Balanced HP", "Balanced Phase"]   #
 MAX_FILTER = N_CARBON_FILTERS + len(COBALT_FILTERS) - 1                      # 37
 
 # multi: parameter IDs on the panel <-> master link (Part, Patch A hi/lo, Patch B hi/lo, Mode, Split
-# Note, Split Velo, FX), and the seven menu records (Patch A/B each show their hi/lo pair)
-MULTI_IDS = (0xD0, 0xD8)
-MULTI_RECORDS = (("Part", 0xD0, 0, 1), ("Patch A", 0xD2, 0, 127), ("Patch B", 0xD4, 0, 127),
-                 ("Mode", 0xD5, 0, 3), ("Split Note", 0xD6, 0, 127), ("Split Velo", 0xD7, 1, 127),
-                 ("FX", 0xD8, 0, 1))
+# Note, Split Velo, FX, Multi on/off), and the eight menu records (Patch A/B each show their hi/lo pair)
+MULTI_IDS = (0xD0, 0xD9)
+MULTI_RECORDS = (("Multi", 0xD9, 0, 1), ("Part", 0xD0, 0, 1), ("Patch A", 0xD2, 0, 127),
+                 ("Patch B", 0xD4, 0, 127), ("Mode", 0xD5, 0, 3), ("Split Note", 0xD6, 0, 127),
+                 ("Split Velo", 0xD7, 1, 127), ("FX", 0xD8, 0, 1))
 MULTI_FIRST_RECORD = 267                   # after the 265 stock records and the two Param B records
 MULTI_SLOTS = 99                           # multis 0-98 (N_SLOTS in multi_master.c)
 
@@ -821,9 +823,23 @@ class CarbonPanel:
         "mp_encoder": (0x42CDD0, "2de9f04f", "mp_orig_encoder"),     # push.w {r4-r11,lr}
         "mp_format": (0x41BB4C, "70b50b46", "mp_orig_format"),       # push {r4-r6,lr} ; mov r3,r1
         "mp_setter": (0x426D2C, "2de9f043", "mp_orig_setter"),       # push.w {r4-r9,lr}
+        "mp_led": (0x4163E4, "f8b50d46", "mp_orig_led"),             # push {r3-r7,lr} ; mov r5,r1
     }
     EXTERNS = {"mp_send": 0x425EE5, "mp_redraw": 0x41EBE1, "mp_cur_record": 0x20000674,
                "mp_patch_names": 0x20007910, "mp_note_names": 0x44846C}
+    # button press handler 0x432B78, case 21 (Play): without Shift or button 20 held it reaches the
+    # sequencer start/stop here (ldr r3,=seq state ; ldrb r3,[r3] ; cmp r3,#0 ; beq.w); the tool
+    # replaces it with bl mp_play ; b PRESS_DONE
+    PLAY_PRESS = 0x432C08
+    PRESS_DONE = 0x432C34
+    # the same case with Shift held: on panels where 0x20000208 is 2 it toggles seq Record (ID 0x48)
+    # here (ldr r3,=0x20000208 ; ldrb r3,[r3]); the tool branches to PRESS_DONE instead
+    SHIFT_PLAY_PRESS = 0x4331CC
+    # button release handler 0x433674, case 21 (Play): with Shift held (and the stock guards passed)
+    # it toggles seq lane 2's Status here (ldr r3,=0x2000016C ; ldrb r2,[r3,#1]); the tool branches
+    # to RELEASE_DONE instead
+    SHIFT_PLAY_RELEASE = 0x4336EE
+    RELEASE_DONE = 0x43373E
 
 
 def id_switch(img, cmp_addr):
@@ -950,6 +966,17 @@ def patch_panel(panel, cobalt_panel, multi=True):
         for name, (func, first, _) in P.HOOKS.items():
             hook(img, func, first, gsyms[name], tramps[name])
         syms["multi_glue"] = gsyms
+        expect(img, P.PLAY_PRESS, "744b1b78002b", "Play press")
+        s = Asm(P.PLAY_PRESS)
+        s.bl(gsyms["mp_play"])
+        s.b(P.PRESS_DONE)
+        put(img, P.PLAY_PRESS, s.assemble())
+        for addr, done, old, what in ((P.SHIFT_PLAY_PRESS, P.PRESS_DONE, "6e4b1b78", "Shift+Play press"),
+                                      (P.SHIFT_PLAY_RELEASE, P.RELEASE_DONE, "814b5a78", "Shift+Play release")):
+            expect(img, addr, old, what)
+            s = Asm(addr)
+            s.b(done)
+            put(img, addr, s.assemble())
 
     words = [a for a in range(BASE, BASE + len(panel) - 3, 4) if u32(panel, a) == P.RECORDS]
     check(len(words) == P.RECORD_LITERALS, "record table literals")
