@@ -916,6 +916,37 @@ addresses and the frame size. It is called repeatedly while booting. The display
   characters, the longest value the routine already writes.
 - "Modal Electronics" / "CARBON8" (0x448C84) have no literal references in the panel.
 
+## MODALapp connection (`tools/modalapp_patch_macos.py`)
+
+MODALapp 3.0 (51), macOS arm64: a JUCE app built at -O0, stripped but with RTTI. Addresses are arm64 VMAs (file
+offset = VMA − 0x100000000). The panel is the USB MIDI device (its descriptors: "Modal Electronics" / "CARBON8"
+at 0x448C84).
+
+**Handshake** (recorded on an Argon8M running Stellite; the stock and patched apps send the same):
+1. The app opens the port whose name matches a model record (CARBON8) and creates the device object
+   (`MMK_Carbon_8_Device`, vtable 0x102B0DC18). It sends `F0 00 21 07 64 01 01 F7`.
+2. Panel (0x42F978, broadcast `64 01 01`, answered only while [0x2000A174] is set):
+   `F0 00 21 07 1D 01 02 <session 0x200050B4> <variant 0x20000208> F7`. The variant is user-signature byte 4,
+   copied at boot (0x437EF8). The bootloader answers `01 7D` instead.
+3. App state "Connecting" (0x100C44BDC): session 0 or 0x7F → it claims the unit with `… 1D 01 04 7D F7`
+   (or 0x7E, chosen by 0x100003AA8); 0x7E means this instance; any other value means another app holds the unit
+   ("Busy").
+   The session byte stays set until power-off or a new `01 04`, so a script that claims it locks the app out.
+4. App sends `F0 00 21 07 64 01 03 F7`. The panel (0x4304AE) dumps its state: the edit buffer as a patch dump
+   (`1D 02`), the patch name (`1D 03`), `1D 04`, CCs/NRPNs, the sequence name (`1D 11`), transport, `1D 09 01 01`
+   (version 1.1), `1D 2E` (54 bytes), `1D 19`, and forwards the request to the master. The master (0x441372)
+   sends the current sequence as `1D 10` chunks, the last of which is 17 bytes.
+5. State "Identifying": the device's identify method (vtable +0x70, Carbon 0x100BF4790, same code for every
+   model) returns Application for a 17-byte message with byte 5 = 0x10, Bootloader for `01 7D`.
+
+**Model records.** The static initializer 0x100C29D40 fills a map (global 0x102BFCFC8) with one record per model:
+name, short name, lower-case name, model byte (+0x20), flags, variant letters (+0x38, `_` = plain) and a bitset
+(+0x48). ARGON8 and COBALT8 have "_MX", COBALT5 "S", CARBON8 "_". The consumers walk the letters to make one entry
+per model and variant (0x100E12050 also builds the online manual URL from it). A Carbon reply with variant 2
+(8M) completes every step above, but the app never lists the unit. With CARBON8's letters repointed to "_MX"
+(`adrp`/`add` at 0x100C2A394, the string at 0x101AF96C6) it is listed. The code that maps the variant byte to a
+letter wasn't traced: the fix was confirmed on hardware.
+
 ## Feature differences (first pass: panel UI strings unique to each model)
 
 - **Argon8 only:** wavetable/"Osc Spread"/"Voice Drift" engine names, the Argon filter set (Ladder,

@@ -218,6 +218,36 @@ python3 tools/boot_screen.py build out/ renamed/ --subtitle Custom
 - Text is printable ASCII. The tool measures it with the firmware's fonts and refuses anything wider than
   the 128-pixel screen. It can be run again on its own output.
 
+### `tools/modalapp_patch_macos.py`: MODALapp that connects to custom firmwares
+
+> **Status:** checked on hardware (2026-10-30): an Argon8M running Stellite is listed by the patched copy and
+> not by the stock app.
+
+The stock MODALapp doesn't list a Carbon-based firmware running on an 8M or 8X unit, such as Stellite or
+stock Carbon 1.1 crossflashed to an Argon8M. The firmware completes the app's whole handshake, but its reply
+carries the unit's hardware variant (M or X), and the app only knows plain Carbon8 units. The tool writes a
+copy of the app that accepts Carbon firmware on all three variants. The stock app isn't changed.
+
+```bash
+# Check that the installed app is the known version (MODALapp 3.0, build 51)
+python3 tools/modalapp_patch_macos.py check
+
+# Write ~/Applications/MODALapp Custom.app
+python3 tools/modalapp_patch_macos.py build
+
+# Elsewhere, under another name, or replacing an earlier copy
+python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stellite.app" --name "MODALapp Stellite" --force
+```
+
+- The stock app is found in `/Applications` by its bundle identifier, or given with `--app`. The tool checks it
+  by version and by the SHA-256 of its arm64 code.
+- The copy is Apple Silicon only (the Intel slice is dropped), signed ad hoc, and has its own bundle identifier
+  (`com.modalelectronics-wt.modalapp.custom`). It keeps its own settings and sandbox container, so patches and
+  files saved in the stock app aren't visible from it, and App Store updates don't overwrite it.
+- After the App Store updates MODALapp, the tool refuses the new version until it's ported.
+- The app's editor is unchanged. It doesn't know Stellite's Cobalt Cores (56–95), Cobalt filter Types (34–37),
+  Param B or the Multi menu.
+
 ## Flashing a built set
 
 Flash with crossflash-8's flasher. It sends whatever set is in the directory, provided the set's model
