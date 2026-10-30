@@ -887,6 +887,15 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   (1 or 0), so every stock write to it shows Multi; the glue also sets it whenever Multi changes (the
   encoder, Play, a value from the master).
 - Master glue RAM 0x20454000. Hooks and repointed literals: `CarbonMaster.HOOKS` / `LITERALS` in the tool.
+- Editors (MODALapp): the multi settings travel as NRPN 37:n = link ID 0xD0 + n (MSB 37 is outside the stock
+  decoder's 32–36). Out: the panel glue queues CC 99/98/38/6 with 0x424F68(port 8, cc, value), the editor port
+  that 0x42542C uses, only while [0x200074EA] (an editor holds the session) is set: from the encoder and Play,
+  from values the master sends (setter flag 1) and after the answer to `64 01 03` (literal 0x430700 of its
+  last call, 0x4211C8(msg, len), points at mp_dump). Values from MIDI in (setter flag 0) aren't echoed. The
+  per-ID editor table 0x44568C can't be used: it is 0xC8 bytes, followed by a 4-byte table and the 17-byte
+  name table 0x445758. In: the NRPN decoder stub maps 37:0–9 to 0xD0–0xD9; the stock MIDI-in handler
+  (0x428E0C) then runs setter(id, value, 0) and forwards `B0 id value` to the master (0x41F134(0xB, msg)).
+  Its parameter popup (0x42012C(0, id, 1)) searches only the 265 stock records, so it shows nothing for them.
 - Checked in emulation (unicorn, `uv run --with unicorn`): multi load, note routing in all four modes, edit
   masking per part, part switch, patch change, leaving the multi, boot, the slot 99 guard, the FX part
   (running FX type, FX edits, part switches, save with each part's own FX, panel values); on the panel the
@@ -1033,6 +1042,35 @@ It puts the new name, followed by a copy of "CA8", in the zero padding at the en
   points, flag +0xFBD of the settings object) is 30 × 36. On the desktop the Core menus and waveforms move 4
   columns inwards and the knobs take columns 0–8 and 32–40, rows 14–32. On small screens the waveforms narrow
   to 7 columns and the knobs (4 × 6) go beside them.
+
+**Carbon editor: Multi panel** (`--multi`, checked offline only, 2026-10-30):
+- The editor (CarbonSection, constructor 0x1009F5C70, vtable 0x102AFB7F0) has a desktop grid of 60 × 48. Row 40,
+  48 × 20, is shared by the Preset Manager (+0x300, 0x1009D4278), FX (+0x2C0), Sequencer (+0x2F8), Live (+0x2E8)
+  and Settings (+0x308) panels, picked by the header buttons +0x378–+0x3A0 (Preset Manager, Modulation, FX,
+  Sequencer, Keyboard, Settings). The small-screen layout uses 20 tabs instead (+0x3F0; 14 Seq, 15 Tracks).
+- The Sequencer panel is a SequencerSubTab (vtable 0x102A9D7F8: 0/1 destructors, 31 paint, 40 resized),
+  made by 0x100726454 (`operator new(0x178)`, the only allocation site, shared by five editors) with model 0x1D:
+  a control panel (+0x158), a selection bar (+0x160) and the step/lane views (+0x130).
+- juce::Component is 0xF8 bytes (vtable 0x102B5CB10, 51 slots after MouseListener's 11: 11 setName, 12
+  setVisible, 31 paint, 40 resized). Helpers: addAndMakeVisible 0x10165495C, addChildComponent 0x101654798,
+  setBounds(Rectangle) 0x10163B65C, getLocalBounds 0x1016451A0, findColour 0x101647248, fillAll 0x10127DC74.
+- The Linked Seq menu (+0x330) is the menu class the Core menus use: a 0x2B0-byte slider (constructor
+  0x10067C46C; title Label at +0x1C0, value Label +0x1C8, items +0x278). Items 0x10067D544(menu, index,
+  String&), set value and text 0x10067D290(d0 value, menu, notification), range 0x1016DF9F8. It is an
+  ArgonTextSlider (vtable 0x102AC8690) and paints with its LookAndFeel's colours 0x21070010–16. The header
+  sets two extras on Linked Seq: 0x10067D690(menu, 1), a compact style that hides the title and makes the
+  whole control the box, and 0x10067D620(menu, colour), the box's fill (the editor's 0x21070003; in a panel
+  it drew black boxes). The oscillator section's Core menus use neither; the Multi page follows them. The editor's
+  slider listener sends Linked Seq as `B0 B6 value` (NRPN 36:3). Sending: 0x1009FFAC4(editor, nrpn[12], 1).
+- Preset Manager (vtable 0x102AFABB8): Patch / Seq / FX list buttons +0x1E8 / +0x1F0 / +0x1F8, kind at +0x498
+  (0/1/2), Seq Bank +0x218 and FX Bank +0x220 buttons. Its right-click menu 0x1009D8174(this, event, kind, bank)
+  offers Export / Import (Exp / Imp Banks on a bank button), and Rename except for sequences.
+- Sequence data: the master answers `64 01 03` with the RAM sequence (`1D 10` chunks after 0x441108) and
+  receives `1D 10 02 <n>` into RAM (0x441794); neither touches the multi in slot n's first 12 bytes.
+- The binary uses LC_DYLD_INFO_ONLY (not chained fixups), has 112 bytes free after its load commands, and
+  0x1B58 zero-filled bytes at the end of __DATA (after __common at 0x102BFE4A8). The tool inserts a 0x4000-byte
+  r-x segment `__MULTI` before __LINKEDIT (VM 0x102C00000, LINKEDIT moves up by 0x4000 in memory and in the
+  file, with every linkedit offset) and puts the glue's globals at 0x102BFF000. codesign re-signs it.
 
 ## Feature differences (first pass: panel UI strings unique to each model)
 

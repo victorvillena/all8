@@ -19,16 +19,22 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+import arm64_obj  # noqa: E402
 import thumb  # noqa: E402
 
 COMMON = ["-O2", "-ffreestanding", "-fno-builtin", "-fno-common", "-fno-pic", "-fno-unwind-tables",
           "-fno-asynchronous-unwind-tables", "-Wall", "-Wextra", "-Werror"]
 M7_FPU = ["--target=thumbv7em-none-eabihf", "-mcpu=cortex-m7", "-mfpu=fpv5-sp-d16", "-mfloat-abi=hard"]
 M4_SOFT = ["--target=thumbv7em-none-eabi", "-mcpu=cortex-m4", "-mfloat-abi=soft"]
+# MODALapp (macOS arm64): no stack protector (its guard is reached through the GOT), no jump tables
+# (they hold pointers the app would have to rebase), and hidden symbols so externs are reached with
+# adrp/add
+APP_ARM64 = ["--target=arm64-apple-macos11", "-fno-stack-protector", "-fno-jump-tables", "-fvisibility=hidden"]
 GLUES = {                          # source -> CPU flags
     "cobalt_glue.c": M7_FPU,       # Carbon slave (Cortex-M7, float DSP code)
     "multi_master.c": M4_SOFT,     # Carbon master (Cortex-M7), integer code only
     "multi_panel.c": M4_SOFT,      # Carbon panel (Cortex-M4)
+    "app_multi.c": APP_ARM64,      # MODALapp's Carbon editor (modalapp_patch_macos.py --multi)
 }
 
 
@@ -55,7 +61,24 @@ def fold_rodata(obj):
     return {"sections": secs, "symbols": symbols, "relocs": {".text": relocs}}
 
 
+def build_app(cc, src, cpu):
+    flags = cpu + [f for f in COMMON if f != "-fno-pic"]
+    with tempfile.TemporaryDirectory() as tmp:
+        obj_path = os.path.join(tmp, "glue.o")
+        subprocess.run([cc, *flags, "-c", os.path.join(HERE, src), "-o", obj_path], check=True)
+        obj = arm64_obj.read_object(open(obj_path, "rb").read())
+    out = {"source": src, "cflags": flags, **obj}
+    out["text"] = obj["text"].hex()
+    path = os.path.join(HERE, os.path.splitext(src)[0] + ".json")
+    with open(path, "w") as f:
+        json.dump(out, f, indent=0)
+        f.write("\n")
+    print(f"{path}: {len(obj['text'])} bytes, {len(obj['relocs'])} relocations")
+
+
 def build(cc, src, cpu):
+    if "--target=arm64-apple-macos11" in cpu:
+        return build_app(cc, src, cpu)
     with tempfile.TemporaryDirectory() as tmp:
         obj_path = os.path.join(tmp, "glue.o")
         subprocess.run([cc, *cpu, *COMMON, "-c", os.path.join(HERE, src), "-o", obj_path], check=True)

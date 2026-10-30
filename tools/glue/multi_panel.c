@@ -8,13 +8,19 @@
  * when a patch load ends the multi. Pressing Play turns the multi on or off (mp_play, called from Play's
  * press case in place of the sequencer start/stop), and the Play LED shows it (mp_led).
  *
+ * A connected editor (MODALapp) sees the same values as NRPN 37:0-37:9 (link IDs 0xD0-0xD9, value in
+ * CC 38): the panel sends them when they change here or arrive from the master, and after its answer to
+ * the editor's state request. NRPNs 37:x from the editor come in through the stock MIDI-in path, which
+ * runs the setter and forwards them to the master (the NRPN decoder is extended by carbon_cobalt.py).
+ *
  * Hooks (installed by carbon_cobalt.py; mp_orig_* are trampolines to the stock functions):
  *   mp_encoder   0x42CDD0 encoder turned on the current menu record
  *   mp_format    0x41BB4C value text for a record
- *   mp_setter    0x426D2C parameter setter (values from the master)
+ *   mp_setter    0x426D2C parameter setter (values from the master, flag 1, or from MIDI in, flag 0)
  *   mp_init      runs once at reset, before main()
  *   mp_led       0x4163E4 LED setter (led, mode): the Play LED follows Multi
  *   mp_play      Play pressed (without Shift, or button 20, held)
+ *   mp_dump      the last call of the answer to the editor's state request (0x4211C8)
  */
 #include <stdint.h>
 
@@ -30,6 +36,8 @@ typedef uint16_t u16;
 #define PLAY_LED      0x15
 #define LED_OFF       0
 #define LED_ON        1
+#define NRPN_MSB      37            /* NRPN 37:n = link ID 0xD0 + n, unused by Carbon 1.1 */
+#define EDITOR_PORT   8             /* 0x424F68's port for the editor's USB session */
 
 enum { V_PART, V_A_HI, V_A_LO, V_B_HI, V_B_LO, V_MODE, V_SPLIT_NOTE, V_SPLIT_VELO, V_FX, V_ON };
 enum { R_ON, R_PART, R_PATCH_A, R_PATCH_B, R_MODE, R_SPLIT_NOTE, R_SPLIT_VELO, R_FX };
@@ -40,6 +48,9 @@ extern void mp_orig_setter(int id, int value, int flag);
 extern void mp_orig_led(int led, int mode);
 extern void mp_send(int id, int value);                     /* 0x425EE4: queue for the master */
 extern void mp_redraw(int record);                          /* 0x41EBE0 */
+extern void mp_usb_cc(int port, int cc, int value);         /* 0x424F68: queue a CC for USB */
+extern void mp_dump_stock(const u8 *msg, int len);          /* 0x4211C8 */
+extern volatile u8 mp_editor;                               /* 0x200074EA: an editor holds the session */
 extern volatile u16 mp_cur_record;                          /* 0x20000674 */
 extern const char mp_patch_names[];                         /* 0x20007910: 500 x 17 */
 extern const char mp_note_names[];                          /* 0x44846C: 12 x 3 */
@@ -93,10 +104,22 @@ static int toggle(int r)
     return r == R_ON ? V_ON : r == R_PART ? V_PART : V_FX;
 }
 
+/* value v to the connected editor, as NRPN 37:v */
+static void to_editor(int v)
+{
+    if (!mp_editor)
+        return;
+    mp_usb_cc(EDITOR_PORT, 99, NRPN_MSB);
+    mp_usb_cc(EDITOR_PORT, 98, v);
+    mp_usb_cc(EDITOR_PORT, 38, mp_vals[v]);
+    mp_usb_cc(EDITOR_PORT, 6, 0);
+}
+
 static void set(int v, int value)
 {
     mp_vals[v] = value;
     mp_send(ID_FIRST + v, value);
+    to_editor(v);
     if (v == V_ON)
         mp_orig_led(PLAY_LED, value ? LED_ON : LED_OFF);
 }
@@ -188,10 +211,19 @@ void mp_setter(int id, int value, int flag)
         return;
     }
     mp_vals[v] = value;
+    if (flag)
+        to_editor(v);
     if (v == V_ON)
         mp_orig_led(PLAY_LED, value ? LED_ON : LED_OFF);
     if ((u16)(mp_cur_record - FIRST_RECORD) < N_RECORDS)
         mp_redraw(mp_cur_record);
+}
+
+void mp_dump(const u8 *msg, int len)
+{
+    mp_dump_stock(msg, len);
+    for (int v = 0; v < N_IDS; v++)
+        to_editor(v);
 }
 
 void mp_led(int led, int mode)

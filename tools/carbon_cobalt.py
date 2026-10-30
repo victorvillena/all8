@@ -48,7 +48,8 @@ Multi (replaces the sequencer; leave it out with --no-multi). Details in NOTES.m
           repointed.
   panel   tools/glue/multi_panel.c: eight new records in the Seq menu; hooks on the encoder, the
           value text, the parameter setter and the LED setter; Seq strings renamed to Multi; Play
-          turns the multi on or off and its LED shows it; Shift+Play does nothing.
+          turns the multi on or off and its LED shows it; Shift+Play does nothing. A connected editor
+          gets and sets the multi settings as NRPN 37:0-37:9 (link IDs 0xD0-0xD9, value in CC 38).
 
 Usage:
   carbon_cobalt.py build [--no-multi] <Carbon8 1.1 syx dir> <Cobalt8 2.1 syx dir> <out dir>
@@ -106,6 +107,7 @@ MAX_FILTER = N_CARBON_FILTERS + len(COBALT_FILTERS) - 1                      # 3
 # multi: parameter IDs on the panel <-> master link (Part, Patch A hi/lo, Patch B hi/lo, Mode, Split
 # Note, Split Velo, FX, Multi on/off), and the eight menu records (Patch A/B each show their hi/lo pair)
 MULTI_IDS = (0xD0, 0xD9)
+NRPN_MULTI = 37                            # NRPN 37:n = multi ID 0xD0 + n, to and from editors; unused by Carbon 1.1
 MULTI_RECORDS = (("Multi", 0xD9, 0, 1), ("Part", 0xD0, 0, 1), ("Patch A", 0xD2, 0, 127),
                  ("Patch B", 0xD4, 0, 127), ("Mode", 0xD5, 0, 3), ("Split Note", 0xD6, 0, 127),
                  ("Split Velo", 0xD7, 1, 127), ("FX", 0xD8, 0, 1))
@@ -843,7 +845,12 @@ class CarbonPanel:
         "mp_led": (0x4163E4, "f8b50d46", "mp_orig_led"),             # push {r3-r7,lr} ; mov r5,r1
     }
     EXTERNS = {"mp_send": 0x425EE5, "mp_redraw": 0x41EBE1, "mp_cur_record": 0x20000674,
-               "mp_patch_names": 0x20007910, "mp_note_names": 0x44846C}
+               "mp_patch_names": 0x20007910, "mp_note_names": 0x44846C, "mp_usb_cc": 0x424F69,
+               "mp_dump_stock": 0x4211C9, "mp_editor": 0x200074EA}
+    # the answer to the editor's state request (`64 01 03`, 0x4304AE) ends with ldr r3,=0x4211C9 ; blx r3
+    # (literal 0x430700, used only there); the tool points the literal at mp_dump, which then sends the
+    # multi values
+    DUMP_LAST_CALL = 0x430700
     # button press handler 0x432B78, case 21 (Play): without Shift or button 20 held it reaches the
     # sequencer start/stop here (ldr r3,=seq state ; ldrb r3,[r3] ; cmp r3,#0 ; beq.w); the tool
     # replaces it with bl mp_play ; b PRESS_DONE
@@ -983,6 +990,8 @@ def patch_panel(panel, cobalt_panel, multi=True):
         for name, (func, first, _) in P.HOOKS.items():
             hook(img, func, first, gsyms[name], tramps[name])
         syms["multi_glue"] = gsyms
+        check(u32(img, P.DUMP_LAST_CALL) == P.EXTERNS["mp_dump_stock"], "editor dump literal")
+        struct.pack_into("<I", img, P.DUMP_LAST_CALL - BASE, gsyms["mp_dump"] | 1)
         expect(img, P.PLAY_PRESS, "744b1b78002b", "Play press")
         s = Asm(P.PLAY_PRESS)
         s.bl(gsyms["mp_play"])
@@ -1240,11 +1249,21 @@ def patch_panel(panel, cobalt_panel, multi=True):
     s = Asm((at + 15) & ~15)
     s.ldrb("r3", "r0", 2)
     s.cmp("r3", NRPN_PARAM_B[0][0])
-    s.bcond("ne", "stock")
+    s.bcond("ne", "multi" if multi else "stock")
     s.ldrb("r3", "r0", 5)
     for pid, (_, lsb) in zip(ID_PARAM_B, NRPN_PARAM_B):
         s.cmp("r3", lsb)
         s.bcond("eq", f"in{pid:x}")
+    if multi:                                                 # 37:n -> multi ID 0xD0 + n
+        s.b("stock")
+        s.label("multi")
+        s.cmp("r3", NRPN_MULTI)
+        s.bcond("ne", "stock")
+        s.ldrb("r3", "r0", 5)
+        s.cmp("r3", MULTI_IDS[1] - MULTI_IDS[0])
+        s.bcond("hi", "stock")
+        s.h(0x3300 | MULTI_IDS[0])                            # adds r3, #0xD0
+        s.b("found")
     s.label("stock")
     s.ldrb("r3", "r0", 2)
     s.h(0x3B20)                                               # subs r3,#0x20

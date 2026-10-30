@@ -33,6 +33,10 @@ Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported
                    Core's Param B name, sent and received as NRPN 36:13 / 36:14 (Stellite's), and drawn in
                    the waveform. The Core menus and waveforms move inwards to make room. Checked on
                    hardware (2026-10-30).
+  multi-*          (with --multi) the Sequencer panel becomes Stellite's Multi panel: a menu for each multi
+                   setting, sent and received as NRPN 37:0-37:9. The glue (glue/app_multi.c) goes in a new
+                   segment before __LINKEDIT. "Sequencer" / "Seq" labels say Multi, the Linked Seq menu is
+                   gone, and the Preset Manager's multi list has no Seq Bank button or Export / Import.
 
 The copy gets its own bundle identifier and name, so it doesn't share preferences, its sandbox
 container or App Store updates with the stock app. It is signed ad hoc, without the App Store's
@@ -41,7 +45,7 @@ team entitlements.
 Usage:
   modalapp_patch_macos.py build [--app SRC.app] [--out DEST.app] [--name NAME]
                                 [--device-name TEXT | --set SET_DIR]
-                                [--cobalt-cores] [--cobalt-filters] [--param-b]
+                                [--cobalt-cores] [--cobalt-filters] [--param-b] [--multi]
   modalapp_patch_macos.py check [--app SRC.app]
 """
 import argparse
@@ -72,7 +76,8 @@ ENTITLEMENTS = {
     "com.apple.security.network.client": True,
 }
 
-STRINGS = {"_": 0x101AF3DD0, "_MX": 0x101AF96C6, "CA8": 0x101AF9732}   # __cstring
+STRINGS = {"_": 0x101AF3DD0, "_MX": 0x101AF96C6, "CA8": 0x101AF9732,      # __cstring
+           "Sequencer": 0x101AF7547, "Seq": 0x101AF4E83}
 TEXT_PAD = (0x102A6A9C0, 0x102A6C000)      # zeros between the end of __eh_frame (0x102A6A9B0) and __DATA_CONST
 NAME_MAX = 32
 
@@ -464,7 +469,23 @@ def filter_list_inits(data):
     return sites, names
 
 
-def param_b_stubs(a, addr):
+def router_stub(a, addr, osc, multi_midi):
+    """The editor MIDI router's call for CC 99/98/6/38: the section it went to, then the oscillator
+    section (Param B) and multi_midi(editor, message) (--multi)"""
+    addr["router-nrpn"] = a.pc
+    a(ldr_x(9, SP, ROUTER_EDITOR), stp_pre(29, 30, -0x20), add_imm(29, SP, 0), stp(19, 9, 0x10), mov(19, 1))
+    a.b(FN["section_midi"], link=True)
+    if osc:
+        a(ldr_x(8, SP, 0x18), add_imm(0, 8, EDITOR_OSC)); a.b(FN["osc_section"], link=True)
+        a(cmp_imm(0, 0)); a.b("router-osc-done", EQ)
+        a(add_imm(0, 0, OSC_LISTENER_IFACE), mov(1, 19), movz_w(2, 3)); a.b(FN["section_midi"], link=True)
+        a.label("router-osc-done")
+    if multi_midi:
+        a(ldr_x(0, SP, 0x18), mov(1, 19)); a.b(multi_midi, link=True)
+    a(ldr_x(19, SP, 0x10), ldp_post(29, 30, 0x20), RET)
+
+
+def param_b_stubs(a, addr, multi_midi=None):
     """The Param B stubs, assembled into a after the other editor stubs (addr has "paramb-table")."""
     n_cores = N_CARBON_CORES + len(COBALT_CORES)
     (msb, lsb), (msb2, lsb2) = PARAM_B_NRPN
@@ -598,15 +619,7 @@ def param_b_stubs(a, addr):
     a.label("midi-done")
     leave()
 
-    # editor MIDI router: CC 99/98/6/38 go to the section they went to, then to the oscillator section
-    addr["router-nrpn"] = a.pc
-    a(ldr_x(9, SP, ROUTER_EDITOR), stp_pre(29, 30, -0x20), add_imm(29, SP, 0), stp(19, 9, 0x10), mov(19, 1))
-    call("section_midi")
-    a(ldr_x(8, SP, 0x18), add_imm(0, 8, EDITOR_OSC)); call("osc_section")
-    a(cmp_imm(0, 0)); a.b("router-done", EQ)
-    a(add_imm(0, 0, OSC_LISTENER_IFACE), mov(1, 19), movz_w(2, 3)); call("section_midi")
-    a.label("router-done")
-    a(ldr_x(19, SP, 0x10), ldp_post(29, 30, 0x20), RET)
+    router_stub(a, addr, True, multi_midi)
 
     # layout: the knobs' cells, then the stock layout call (x0 = grid, x1/x2 = bounds; this at x29 - 0xF0)
     for kind in ("small", "desktop"):
@@ -624,9 +637,10 @@ def param_b_stubs(a, addr):
         leave()
 
 
-def editor_block(cores, filter_names, param_b=False):
+def editor_block(cores, filter_names, param_b=False, multi_midi=None):
     """(bytes at EDITOR_AT, {stub name: address}) for the Cobalt Cores (cores=True), filters
-    (filter_names = the Carbon filter names' addresses) and Param B"""
+    (filter_names = the Carbon filter names' addresses) and Param B (its router stub also calls
+    multi_midi, when given)"""
     # Data: per list a u32 count and the i32 offsets of its strings from the count, then new strings
     lists = {}
     if cores:
@@ -691,7 +705,7 @@ def editor_block(cores, filter_names, param_b=False):
         a.label("cobalt-filter")
         a(sub_imm_w(1, 1, N_CARBON_FILTERS)); a.b(COBALT_FILTER_RENDER)
     if param_b:
-        param_b_stubs(a, addr)
+        param_b_stubs(a, addr, multi_midi)
     block = data + a.code()
     if EDITOR_AT + len(block) > TEXT_PAD[1]:
         sys.exit("the editor stubs don't fit in __TEXT's padding")
@@ -741,9 +755,9 @@ def param_b_patches(data, addr):
     return patches
 
 
-def editor_patches(data, cores, filters, param_b=False):
+def editor_patches(data, cores, filters, param_b=False, multi_midi=None):
     filter_sites, filter_names = filter_list_inits(data) if filters else ([], None)
-    block, addr = editor_block(cores, filter_names, param_b)
+    block, addr = editor_block(cores, filter_names, param_b, multi_midi)
     what = " and ".join(w for w, on in (("Cobalt Core", cores), ("Cobalt filter", filters), ("Param B", param_b))
                         if on)
     patches = [Patch("editor-block", EDITOR_AT, bytes(len(block)), block,
@@ -767,6 +781,171 @@ def editor_patches(data, cores, filters, param_b=False):
                     for pc in filter_sites]
     if param_b:
         patches += param_b_patches(data, addr)
+    return patches
+
+
+# Multi (--multi). Stellite replaces the sequencer with a 2-part multi and exchanges its settings
+# with editors as NRPN 37:0-37:9 (carbon_cobalt.py). The Carbon editor's Sequencer panel (a
+# SequencerSubTab at editor + 0x2F8, created by the make_unique 0x100726454 that all editors share)
+# gets a Multi page on top of it: tools/glue/app_multi.c, linked into a new code segment that the tool
+# inserts between __DATA and __LINKEDIT (there is no room left in __TEXT). Its globals go in the
+# zero-filled end of __DATA, after __common.
+#   - The subtab is allocated 0x10 bytes larger and keeps the page at +0x178; its vtable's destructors
+#     and resized (slots 0, 1, 40) are hooked to delete and place the page.
+#   - The Carbon editor's addChildComponent(subtab) makes the page.
+#   - The editor MIDI router's call for CC 99/98/6/38 also hands them to the page (multi_midi).
+#   - The header's "Sequencer" button and the small-screen "Seq" tab say "Multi". The header's Linked
+#     Seq menu is left out (Stellite ignores a patch's Linked Sequence).
+#   - In the Preset Manager, the "Seq" list (the multis, named and loaded as sequences) says "Multi". Its
+#     Seq Bank button is hidden and its right-click menu (Export / Import) does nothing: Stellite sends
+#     and receives the sequencer's data there, not the multis, and a received sequence would replace
+#     the multi in its slot.
+MULTI_SEG = "__MULTI"
+MULTI_SEG_SIZE = 0x4000
+MULTI_DATA = 0x102BFF000                   # __DATA after __common (0x102BFE4A8), up to 0x102C00000
+MULTI_GLOBALS = {"multi_vtables": MULTI_DATA, "multi_cache": MULTI_DATA + 0x200}
+MULTI_EXTERNS = {
+    "op_new": OPERATOR_NEW, "op_delete": 0x1019D5CF8, "component_ctor": 0x10164F790,
+    "add_and_make_visible": 0x10165495C, "add_child": 0x101654798, "set_bounds": 0x10163B65C,
+    "local_bounds": 0x1016451A0, "find_colour": 0x101647248, "fill_all": 0x10127DC74,
+    "string_ctor": 0x101144B14, "string_dtor": 0x101141468, "label_set_text": 0x10166EA50,
+    "menu_ctor": 0x10067C46C, "menu_add_item": 0x10067D544, "menu_set": 0x10067D290,
+    "slider_set_range": 0x1016DF9F8,
+    "slider_value": 0x1016DFF20, "slider_add_listener": 0x1016EAFC8, "slider_drag_started": 0x1000A2B60,
+    "slider_drag_ended": 0x1000A2B74, "send_nrpn": 0x1009FFAC4, "midi_data": 0x10001C0E4,
+    "subtab_dtor_stock": 0x1002C71D4, "subtab_delete_stock": 0x1002C728C, "subtab_resized_stock": 0x1002C738C,
+}
+SUBTAB_NEW = 0x100726478                   # bl operator new (x0 = 0x178)
+SUBTAB_VTABLE = 0x102A9D7F8                # __DATA_CONST
+SUBTAB_SLOTS = {0: "multi_subtab_dtor", 1: "multi_subtab_delete", 40: "multi_subtab_resized"}
+EDITOR_ADD_SUBTAB = 0x1009F7718            # bl addChildComponent (x0 = editor, x1 = subtab, w2 = -1)
+LINKED_SEQ_ADD = 0x1009F7BD8               # bl addAndMakeVisible (x1 = the Linked Seq menu)
+MULTI_LABELS = {                           # adrp/add of a label's string: (register, stock string)
+    0x1009F8BB4: (0, "Sequencer"),         # header button
+    0x1009F65AC: (1, "Seq"),               # small-screen tab 14
+    0x1009D46E0: (0, "Seq"),               # Preset Manager list
+}
+SEQ_BANK_SHOW = 0x1009D6E44                # mov w9, #1 -> setVisible(Seq Bank) on picking the Seq list
+PRESET_POPUP = 0x1009D8174                 # stp x28, x27, [sp, #-0x20]!   (this, event, kind, bank)
+PRESET_KIND = 0x498                        # the Preset Manager's list: 0 Patch, 1 Seq, 2 FX
+
+
+def load_app_glue(name):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import arm64_obj
+    import json
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "glue", name + ".json")) as f:
+        return arm64_obj, json.load(f)
+
+
+def load_commands(data):
+    ncmds, sizeofcmds = struct.unpack_from("<II", data, 16)
+    cmds, at = [], 32
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from("<II", data, at)
+        cmds.append((at, cmd, size))
+        at += size
+    return cmds, sizeofcmds
+
+
+def add_segment(data, name, size):
+    """Insert an r-x segment of size zero bytes before __LINKEDIT, in the file and in memory, and shift
+    __LINKEDIT and everything that points into it. Returns the segment's VM address."""
+    cmds, sizeofcmds = load_commands(data)
+    segs = {data[at + 8:at + 24].rstrip(b"\0").decode(): at for at, cmd, _ in cmds if cmd == 0x19}
+    le = segs["__LINKEDIT"]
+    le_vm, _, le_off, _ = struct.unpack_from("<4Q", data, le + 24)
+    first_sect = min(off for at, cmd, _ in cmds if cmd == 0x19
+                     for i in range(struct.unpack_from("<I", data, at + 64)[0])
+                     for off in struct.unpack_from("<I", data, at + 72 + 80 * i + 48) if off)   # zero-fill: 0
+    if 32 + sizeofcmds + 72 > first_sect:
+        sys.exit("no room in the Mach-O header for another segment")
+
+    def shift(at, fmt):
+        v, = struct.unpack_from(fmt, data, at)
+        if v >= le_off:
+            struct.pack_into(fmt, data, at, v + size)
+    for at, cmd, _ in cmds:
+        if cmd in (0x22, 0x80000022):                        # LC_DYLD_INFO(_ONLY): five (offset, size) pairs
+            for k in range(5):
+                shift(at + 8 + 8 * k, "<I")
+        elif cmd == 0x2:                                     # LC_SYMTAB: symoff, stroff
+            shift(at + 8, "<I")
+            shift(at + 16, "<I")
+        elif cmd == 0xB:                                     # LC_DYSYMTAB: toc, modtab, extrefsym, indirectsym, extrel, locrel
+            for k in (32, 40, 48, 56, 64, 72):
+                shift(at + k, "<I")
+        elif cmd in (0x1D, 0x1E, 0x26, 0x29, 0x2B, 0x2E, 0x80000033, 0x80000034):   # linkedit_data_command
+            shift(at + 8, "<I")
+        elif cmd == 0x19 and at != le:
+            vm, vmsize, off, fsize = struct.unpack_from("<4Q", data, at + 24)
+            if off + fsize > le_off or vm + vmsize > le_vm:
+                sys.exit("a segment after __LINKEDIT")
+    struct.pack_into("<QQ", data, le + 24, le_vm + size, struct.unpack_from("<Q", data, le + 32)[0])
+    struct.pack_into("<Q", data, le + 40, le_off + size)
+    seg = struct.pack("<II16sQQQQIIII", 0x19, 72, name.encode(), le_vm, size, le_off, size, 5, 5, 0, 0)
+    hdr_end = 32 + sizeofcmds
+    data[le:hdr_end + 72] = seg + data[le:hdr_end]
+    struct.pack_into("<II", data, 16, len(cmds) + 1, sizeofcmds + 72)
+    data[le_off:le_off] = bytes(size)
+    return le_vm, le_off
+
+
+def multi_block(base, router):
+    """(bytes at base, {name: address}): the glue, the "Multi" string, the Preset Manager popup stub and,
+    with router, the router stub"""
+    arm64_obj, glue = load_app_glue("app_multi")
+    externs = dict(MULTI_EXTERNS, **MULTI_GLOBALS)
+    text, addr = arm64_obj.link_object(glue, base, externs)
+    text += bytes(-len(text) % 16)
+    addr["multi-label"] = base + len(text)
+    text += b"Multi\0"
+    text += bytes(-len(text) % 16)
+    a = Asm(base + len(text))
+    addr["preset-popup"] = a.pc                              # no Export / Import on the multis
+    a(ldr_w(9, 0, PRESET_KIND), cmp_imm_w(9, 1)); a.b("popup-stock", NE)
+    a(RET)
+    a.label("popup-stock")
+    a(stp_pre(28, 27, -0x20)); a.b(PRESET_POPUP + 4)
+    if router:
+        router_stub(a, addr, False, addr["multi_midi"])
+    text += a.code()
+    if len(text) > MULTI_SEG_SIZE:
+        sys.exit("the multi glue doesn't fit in its segment")
+    return text, addr
+
+
+def multi_patches(addr, router):
+    def word(w):
+        return struct.pack("<I", w)
+
+    def bl(pc, target):
+        return word(branch(pc, target, link=True))
+
+    patches = [
+        Patch("multi-subtab", SUBTAB_NEW, bl(SUBTAB_NEW, OPERATOR_NEW), bl(SUBTAB_NEW, addr["multi_subtab_new"]),
+              "SequencerSubTab: 0x10 more bytes (the Multi page at +0x178)"),
+        Patch("multi-attach", EDITOR_ADD_SUBTAB, bl(EDITOR_ADD_SUBTAB, MULTI_EXTERNS["add_child"]),
+              bl(EDITOR_ADD_SUBTAB, addr["multi_attach"]), "Carbon editor: the Multi page over the Sequencer panel"),
+        Patch("multi-linked-seq", LINKED_SEQ_ADD, bl(LINKED_SEQ_ADD, MULTI_EXTERNS["add_and_make_visible"]),
+              bl(LINKED_SEQ_ADD, MULTI_EXTERNS["add_child"]), "Carbon editor: no Linked Seq menu"),
+        Patch("multi-seq-bank", SEQ_BANK_SHOW, word(movz_w(9, 1)), word(movz_w(9, 0)),
+              "Preset Manager: no Seq Bank button"),
+        Patch("multi-popup", PRESET_POPUP, word(stp_pre(28, 27, -0x20)), word(branch(PRESET_POPUP, addr["preset-popup"])),
+              "Preset Manager: no Export / Import on the multis"),
+    ]
+    stock_vt = {0: MULTI_EXTERNS["subtab_dtor_stock"], 1: MULTI_EXTERNS["subtab_delete_stock"],
+                40: MULTI_EXTERNS["subtab_resized_stock"]}
+    for slot, fn in SUBTAB_SLOTS.items():
+        patches.append(Patch("multi-subtab-vt", SUBTAB_VTABLE + 8 * slot, struct.pack("<Q", stock_vt[slot]),
+                             struct.pack("<Q", addr[fn]), "SequencerSubTab vtable: destructors and resized"))
+    for site, (reg, old) in MULTI_LABELS.items():
+        stock = load_string(site, reg, STRINGS[old])
+        patches.append(Patch("multi-labels", site, stock, load_string(site, reg, addr["multi-label"]),
+                             '"Sequencer" / "Seq" labels -> "Multi"'))
+    if router:
+        patches.append(Patch("multi-router", ROUTER_NRPN, bl(ROUTER_NRPN, FN["section_midi"]),
+                             bl(ROUTER_NRPN, addr["router-nrpn"]), "editor MIDI router: CC 99/98/6/38 also to the Multi page"))
     return patches
 
 
@@ -819,7 +998,10 @@ def cmd_check(args):
         data = thin_arm64(app, os.path.join(tmp, "MODALapp"))
     print(f"{app}: MODALapp {info['CFBundleShortVersionString']} ({info['CFBundleVersion']}), stock arm64 build")
     groups = {}
-    for p in PATCHES + name_patches("NAME") + editor_patches(data, True, True, True):
+    seg = {"multi_midi": 0}
+    seg.update({n: 0 for n in ("multi_subtab_new", "multi_attach", "multi-label", "preset-popup", "router-nrpn",
+                               *SUBTAB_SLOTS.values())})
+    for p in PATCHES + name_patches("NAME") + editor_patches(data, True, True, True) + multi_patches(seg, False):
         groups.setdefault(p.name, []).append(p)
     for name, ps in groups.items():
         states = sorted({patch_state(data, p) for p in ps})
@@ -835,6 +1017,8 @@ def cmd_build(args):
         sys.exit("--name: give a non-empty name without '/' or ':'")
     if args.param_b and not args.cobalt_cores:
         sys.exit("--param-b needs --cobalt-cores (Param B only does something on the Cobalt Cores)")
+    if args.multi and args.device_name is None and args.set is None:
+        print("note: --multi is for Stellite; give its name with --set or --device-name", file=sys.stderr)
     device_name = set_name(args.set) if args.set else args.device_name
     out = args.out or os.path.join(DEFAULT_OUT, name + ".app")
     if os.path.abspath(out) == os.path.abspath(app):
@@ -850,9 +1034,20 @@ def cmd_build(args):
     with tempfile.TemporaryDirectory() as tmp:
         exe_tmp = os.path.join(tmp, "MODALapp")
         data = thin_arm64(app, exe_tmp)
+        multi = []
+        multi_midi = None
+        if args.multi:
+            # the segment goes in before __LINKEDIT: nothing below it moves, so the other patches'
+            # file offsets (VMA - 0x100000000) still hold
+            seg_vm, seg_off = add_segment(data, MULTI_SEG, MULTI_SEG_SIZE)
+            block, addr = multi_block(seg_vm, router=not args.param_b)
+            data[seg_off:seg_off + len(block)] = block
+            print(f"  multi-segment: {MULTI_SEG} at 0x{seg_vm:X} ({len(block)} bytes of glue and stubs)")
+            multi = multi_patches(addr, router=not args.param_b)
+            multi_midi = addr["multi_midi"]
         patches = PATCHES + (name_patches(check_name(device_name)) if device_name is not None else []) \
-            + (editor_patches(data, args.cobalt_cores, args.cobalt_filters, args.param_b)
-               if args.cobalt_cores or args.cobalt_filters else [])
+            + (editor_patches(data, args.cobalt_cores, args.cobalt_filters, args.param_b, multi_midi)
+               if args.cobalt_cores or args.cobalt_filters else []) + multi
         shown = set()
         for p in patches:
             if patch_state(data, p) != "stock":
@@ -908,6 +1103,9 @@ def main():
     b.add_argument("--param-b", action="store_true",
                    help="Carbon editor: a Param B knob per oscillator (Stellite with Param B over NRPN; "
                         "needs --cobalt-cores)")
+    b.add_argument("--multi", action="store_true",
+                   help="Carbon editor: the Sequencer panel becomes Stellite's Multi panel (Stellite with "
+                        "the multi over NRPN)")
     c = sub.add_parser("check", help="verify the stock app and show the patch sites")
     c.add_argument("--app", help="stock MODALapp bundle (default: the one in /Applications)")
     args = ap.parse_args()

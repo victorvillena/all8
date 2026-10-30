@@ -186,6 +186,11 @@ python3 tools/carbon_cobalt.py build --no-multi firmwares/carbon firmwares/cobal
 - Switching Part doesn't cut the sound: held notes keep playing and the FX keep running. Changing Patch A
   or B only restarts that part (and the FX, if it is the FX part). Loading a multi starts from silence.
 - Linked Sequence is gone from the patch menu. Patches still keep the setting, but nothing reads it.
+- A connected editor gets the multi settings as NRPN 37:0–37:9 (0 Part, 1/2 Patch A high/low 7 bits, 3/4 Patch B,
+  5 Mode, 6 Split Note, 7 Split Velo, 8 FX, 9 Multi; value in CC 38), when they change on the panel or with a
+  multi load, and when it connects. NRPNs 37:x it sends set them. Numbers Carbon 1.1 doesn't use; only sent to
+  an editor holding the session, not to other MIDI ports. Checked in emulation only (2026-10-30). The patched
+  app's `--multi` panel uses them.
 
 All three components are patched. The tool needs the stock Carbon8 1.1 set and the stock Cobalt8 2.1 set
 (the Cobalt algorithms, previews, filter engine, filter curves and names are copied from it) and checks both by SHA-256. It uses only
@@ -247,6 +252,9 @@ python3 tools/modalapp_patch_macos.py build --device-name "STELLITE 8"
 # For Stellite: its name, and the Cobalt oscillators, filters and Param B in the Carbon editor
 python3 tools/modalapp_patch_macos.py build --set stellite/ --cobalt-cores --cobalt-filters --param-b
 
+# ...and the Multi panel in place of the Sequencer
+python3 tools/modalapp_patch_macos.py build --set stellite/ --cobalt-cores --cobalt-filters --param-b --multi
+
 # Elsewhere, under another name, or replacing an earlier copy
 python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stellite.app" --name "MODALapp Stellite" --force
 ```
@@ -270,6 +278,24 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stelli
   move inwards to make room, so the section is a bit tighter. It needs a Stellite build with Param B over
   NRPN (`carbon_cobalt.py` from 2026-10-30); with an older one the knobs neither send nor follow anything.
   Checked on hardware (2026-10-30).
+- `--multi` turns the Carbon editor's Sequencer panel into a Multi panel for Stellite's multi mode: one menu
+  each for Multi (Off/On), Part, Patch A, Patch B (000–499), Mode, Split Note, Split Velo and FX, as on the
+  synth's Multi menu. The menus send NRPN 37:0–37:9 and follow the synth's values (panel edits, multi loads,
+  and the state it sends on connecting). It needs a Stellite set built by a `carbon_cobalt.py` that sends the multi
+  over NRPN (see its Multi section); with an older set the menus neither send nor follow anything.
+  Also:
+  - the header's Sequencer button (and the small-screen Seq tab) says Multi, and the header's Linked Seq menu is
+    gone, as Stellite ignores a patch's Linked Sequence;
+  - in the Preset Manager, the Seq list, which holds the multis (named and loaded the way sequences are), says
+    Multi. Its Seq Bank button is hidden and its right-click menu (Export / Import) does nothing: Stellite
+    exchanges the sequencer's data there, not the multis, and an imported sequence would replace the multi in
+    its slot.
+  - Patch A/B show numbers only, not names. The header's Play and Record buttons aren't changed (on the synth,
+    Play turns the multi on or off).
+
+  The glue (`tools/glue/app_multi.c`, compiled as `app_multi.json`) needs more room than the end of `__TEXT`
+  has, so the tool adds a code segment to the copy. Checked offline only (2026-10-30): the copy is signed,
+  launches, and the glue's links are checked by disassembly; not yet tried with the synth.
 
 - The stock app is found in `/Applications` by its bundle identifier, or given with `--app`. The tool checks it
   by version and by the SHA-256 of its arm64 code.
@@ -277,8 +303,7 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stelli
   (`com.modalelectronics-wt.modalapp.custom`). It keeps its own settings and sandbox container, so patches and
   files saved in the stock app aren't visible from it, and App Store updates don't overwrite it.
 - After the App Store updates MODALapp, the tool refuses the new version until it's ported.
-- Apart from `--cobalt-cores`, `--cobalt-filters` and `--param-b`, the app's editor is unchanged. It doesn't
-  know the Multi menu.
+- Apart from `--cobalt-cores`, `--cobalt-filters`, `--param-b` and `--multi`, the app's editor is unchanged.
 
 ## Flashing a built set
 
