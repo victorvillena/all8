@@ -29,6 +29,10 @@ Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported
                    Cores stop at 55, the editor would offer Cores the synth doesn't have.
   filter-*         (with --cobalt-filters) the same for filter Types 34-37, Cobalt's four filters: their
                    names in the Type lists and their response in the filter graph.
+  paramb-*         (with --param-b, needs --cobalt-cores) a Param B knob per oscillator, titled with the
+                   Core's Param B name, sent and received as NRPN 36:13 / 36:14 (Stellite's), and drawn in
+                   the waveform. The Core menus and waveforms move inwards to make room. Checked on
+                   hardware (2026-10-30).
 
 The copy gets its own bundle identifier and name, so it doesn't share preferences, its sandbox
 container or App Store updates with the stock app. It is signed ad hoc, without the App Store's
@@ -37,7 +41,7 @@ team entitlements.
 Usage:
   modalapp_patch_macos.py build [--app SRC.app] [--out DEST.app] [--name NAME]
                                 [--device-name TEXT | --set SET_DIR]
-                                [--cobalt-cores] [--cobalt-filters]
+                                [--cobalt-cores] [--cobalt-filters] [--param-b]
   modalapp_patch_macos.py check [--app SRC.app]
 """
 import argparse
@@ -111,8 +115,46 @@ def ldr_w_reg(rt, rn, rm): return 0xB8606800 | rm << 16 | rn << 5 | rt     # ldr
 def str_w_reg(rt, rn, rm): return 0xB8206800 | rm << 16 | rn << 5 | rt     # str wt, [xn, xm]
 def stp_pre(rt, rt2, imm): return 0xA9800000 | ((imm // 8) & 0x7F) << 15 | rt2 << 10 | SP << 5 | rt
 def ldp_post(rt, rt2, imm): return 0xA8C00000 | ((imm // 8) & 0x7F) << 15 | rt2 << 10 | SP << 5 | rt
+def stp(rt, rt2, imm): return 0xA9000000 | (imm // 8) << 15 | rt2 << 10 | SP << 5 | rt      # [sp, #imm]
+def ldp(rt, rt2, imm): return 0xA9400000 | (imm // 8) << 15 | rt2 << 10 | SP << 5 | rt
+def movz_x(rd, imm16, shift=0): return 0xD2800000 | shift // 16 << 21 | imm16 << 5 | rd
+def movk_x(rd, imm16, shift): return 0xF2800000 | shift // 16 << 21 | imm16 << 5 | rd
+def movz_w(rd, imm16): return 0x52800000 | imm16 << 5 | rd
+def movn_w(rd, imm16): return 0x12800000 | imm16 << 5 | rd
+def mov_w(rd, rm): return 0x2A0003E0 | rm << 16 | rd
+def ldrb(rt, rn, imm): return 0x39400000 | imm << 10 | rn << 5 | rt
+def strb(rt, rn, imm): return 0x39000000 | imm << 10 | rn << 5 | rt
+def ldur_x(rt, rn, imm): return 0xF8400000 | (imm & 0x1FF) << 12 | rn << 5 | rt
+def add_lsl3(rd, rn, rm): return 0x8B000C00 | rm << 16 | rn << 5 | rd     # add xd, xn, xm, lsl #3
+def cmp_imm(rn, imm12): return 0xF100001F | imm12 << 10 | rn << 5
+def cmp_reg_w(rn, rm): return 0x6B00001F | rm << 16 | rn << 5
+def lsr_w(rd, rn, shift): return 0x53007C00 | shift << 16 | rn << 5 | rd
+def and_w_7f(rd, rn): return 0x12001800 | rn << 5 | rd
+def fmov_d_x(dd, xn): return 0x9E670000 | xn << 5 | dd
+def fcvtzs_w(wd, dn): return 0x1E780000 | dn << 5 | wd
+def scvtf_d(dd, wn): return 0x1E620000 | wn << 5 | dd
+def blr(rn): return 0xD63F0000 | rn << 5
 RET = 0xD65F03C0
-HS = 2                                     # condition code: unsigned >=
+EQ, NE, HS, LO, HI = 0, 1, 2, 3, 8         # condition codes (HS/LO/HI unsigned)
+
+
+def fmov_d(dd, value):
+    """fmov dd, #value (the 8-bit floating-point immediates)"""
+    for imm in range(256):
+        b = imm >> 6 & 1
+        bits = (imm >> 7) << 63 | ((b ^ 1) << 10 | (0xFF if b else 0) << 2 | imm >> 4 & 3) << 52 | (imm & 15) << 48
+        if struct.unpack("<d", struct.pack("<Q", bits))[0] == value:
+            return 0x1E601000 | imm << 13 | dd
+    raise ValueError(f"fmov: {value} isn't an 8-bit immediate")
+
+
+def load_d(dd, value):
+    """dd = value, through x9"""
+    bits = struct.unpack("<Q", struct.pack("<d", value))[0]
+    if not bits:
+        return [fmov_d_x(dd, 31)]
+    words = [movz_x(9, bits >> 48, 48)] + [movk_x(9, bits >> s & 0xFFFF, s) for s in (32, 16, 0) if bits >> s & 0xFFFF]
+    return words + [fmov_d_x(dd, 9)]
 
 
 def branch(pc, target, link=False):
@@ -228,19 +270,23 @@ def set_name(set_dir):
 # Carbon renderer, 0x100DD02AC, which looks up a 56-entry table. The graph also has the Cobalt
 # renderer (mode 1, 0x100DD021C: the same buffer, Cobalt algorithm numbers, Param A and B). A stub in
 # front of the Carbon renderer hands Cores 56-95 to it as algorithms 0-39. The Carbon editor only sets
-# the graph's first parameter (Contour), so Param B reads 0.
-COBALT_CORES = [   # (name as Stellite's panel shows it, Param A name), from the Cobalt8 2.1 panel
-    ("VA Sweep", "Shape"), ("VA Crushed", "Shape"), ("Spread Saw", "Weight"), ("Spread Sqr", "Weight"),
-    ("Spread Tri", "Weight"), ("PWM", "Width"), ("PWM Dual", "Width"), ("PWM Tri Sqr", "Width"),
-    ("PWM Saw Erase", "Width"), ("PWM Tri Pinch", "Width"), ("H-Sync Saw", "Sync"), ("H-Sync Sqr", "Sync"),
-    ("H-Sync Tri", "Sync"), ("Fractal Saw", "Sync"), ("Fractal Sqr", "Sync"), ("Fractal Tri", "Sync"),
-    ("Reverse Saw", "Ratio"), ("Reverse Sqr", "Ratio"), ("Reverse Tri", "Ratio"), ("Wind Amp Sync", "Sync"),
-    ("Metal Saw", "Sync"), ("Metal Sqr", "Sync"), ("Metal Tri", "Sync"), ("RM Saw", "RM Coarse"),
-    ("RM Sqr", "RM Coarse"), ("RM Tri", "RM Coarse"), ("RM Tri Sqr", "RM Coarse"), ("RM Saw Sqr", "RM Coarse"),
-    ("RM Saw Tri", "RM Coarse"), ("FM Saw Squ", "FM Depth"), ("FM Squ Squ", "FM Depth"),
-    ("FM Tri Squ", "FM Depth"), ("Noise AM Saw", "AM Depth"), ("Noise AM Squ", "AM Depth"),
-    ("Noise AM Tri", "AM Depth"), ("Chaos Saw", "Ratio"), ("Chaos Sqr", "Ratio"), ("Chaos Tri", "Ratio"),
-    ("Fold Tri", "Fold"), ("Filt Noise", "Cutoff"),
+# the graph's first parameter (Contour), so without --param-b Param B reads 0.
+COBALT_CORES = [   # (name as Stellite's panel shows it, Param A name, Param B name), from the Cobalt8 2.1 panel
+    ("VA Sweep", "Shape", "Spread"), ("VA Crushed", "Shape", "Crush"), ("Spread Saw", "Weight", "Spread"),
+    ("Spread Sqr", "Weight", "Spread"), ("Spread Tri", "Weight", "Spread"), ("PWM", "Width", "Spread"),
+    ("PWM Dual", "Width", "Spread"), ("PWM Tri Sqr", "Width", "Asym"), ("PWM Saw Erase", "Width", "Asym"),
+    ("PWM Tri Pinch", "Width", "Asym"), ("H-Sync Saw", "Sync", "Sub"), ("H-Sync Sqr", "Sync", "Sub"),
+    ("H-Sync Tri", "Sync", "Sub"), ("Fractal Saw", "Sync", "Asym"), ("Fractal Sqr", "Sync", "Asym"),
+    ("Fractal Tri", "Sync", "Asym"), ("Reverse Saw", "Ratio", "Asym"), ("Reverse Sqr", "Ratio", "Asym"),
+    ("Reverse Tri", "Ratio", "Asym"), ("Wind Amp Sync", "Sync", "Wind Shape"), ("Metal Saw", "Sync", "Carrier"),
+    ("Metal Sqr", "Sync", "Carrier"), ("Metal Tri", "Sync", "Carrier"), ("RM Saw", "RM Coarse", "RM Fine"),
+    ("RM Sqr", "RM Coarse", "RM Fine"), ("RM Tri", "RM Coarse", "RM Fine"), ("RM Tri Sqr", "RM Coarse", "RM Fine"),
+    ("RM Saw Sqr", "RM Coarse", "RM Fine"), ("RM Saw Tri", "RM Coarse", "RM Fine"),
+    ("FM Saw Squ", "FM Depth", "Mod Freq"), ("FM Squ Squ", "FM Depth", "Mod Freq"),
+    ("FM Tri Squ", "FM Depth", "Mod Freq"), ("Noise AM Saw", "AM Depth", "Filter"),
+    ("Noise AM Squ", "AM Depth", "Filter"), ("Noise AM Tri", "AM Depth", "Filter"), ("Chaos Saw", "Ratio", "Rand"),
+    ("Chaos Sqr", "Ratio", "Rand"), ("Chaos Tri", "Ratio", "Rand"), ("Fold Tri", "Fold", "DC Offset"),
+    ("Filt Noise", "Cutoff", "Morph"),
 ]
 N_CARBON_CORES = 56
 NAME_TABLE = 0x102A7B200                   # the first copy: 56 Core names, then 56 Contour names
@@ -269,6 +315,78 @@ STRINGREF = 0x101141138
 FILTER_LIST_INIT = 0x10000B604
 CARBON_FILTER_RENDER = 0x100DBCA80         # sub sp, sp, #0x30 ; ...
 COBALT_FILTER_RENDER = 0x100DBC93C
+
+# Param B (--param-b). Stellite keeps each oscillator's Param B at patch +0x66 / +0x67 (parameter IDs
+# 0xB4 / 0xB7) and, from the build that adds it, sends and accepts it as NRPN 36:13 / 36:14 with the
+# value in CC 38 (carbon_cobalt.py, panel step 7). The app talks to the Carbon editor's sections in
+# firmware parameter IDs: a section sends an ID >= 0x80 by turning `B0 id value` into a CC 99/98/38/6
+# sequence with a copy of the firmware's ID -> NRPN switch (one per compile unit, 0x46 cases from 0x80),
+# and receives the raw CCs. A patch dump (`1D 02`) is fed to the sections through the patch offset -> ID
+# table and the same switch.
+#   - The Carbon patch table gets ID 0xB4 at +0x66 (+0x67 is already 0xB7), and two copies of the
+#     switch (the patch dump's and the oscillator section's) get cases 0xB4 / 0xB7: jump-table entries
+#     pointing at stubs that fill 36:13 / 36:14 and join the common tail.
+#   - The oscillator section (constructor 0x1009C4E8C, allocated with 0x298 bytes at 0x1009FA114) is
+#     allocated with 0x2B0: +0x298 / +0x2A0 hold the two Param B knobs (unique_ptr, the class of the
+#     Contour knob "Amount 1"), +0x2A8 / +0x2A9 the last CC 99 / CC 98 values. The allocation stub
+#     zeroes them; the end of the constructor makes the knobs as the stock code makes the Contour knob;
+#     the destructor deletes them.
+#   - Hooks: the slider listener (0x1009C7884) sends a Param B knob's value as NRPN; the MIDI handler
+#     (0x1009C95F4) tracks CC 99/98 and sets the knob on CC 38 of 36:13 / 36:14. The Carbon editor's MIDI
+#     router (0x100A01xxx; the other editors have their own) doesn't give the sections CC 99/98/6/38: it runs them through an NRPN
+#     detector and hands the few NRPNs it knows to their section as `B0 id value`. Stellite sends CC 38
+#     (value) before CC 6 (0), so that detector would report 0 anyway. The router's call that passes
+#     the raw CCs to one section (0x100A02010) is hooked to pass them to the oscillator section too
+#     (its stock handler has no case for them). The Contour label
+#     update (0x1009C8394, run when a Core changes) titles the knob with the Core's Param B name. Both
+#     knob paths put the value in the waveform graph's second parameter (0x100801EC4 with slot 1), which
+#     the Cobalt renderer reads as Param B.
+#   - Layout (resized 0x1009C6C98, a grid of (row, column, width, height) cells): the desktop grid has 40
+#     columns and 72 rows. The Core menus and waveforms move 4 columns inwards and the knobs go outside
+#     them. The small-screen grid (30 x 36, used on screens under 500 points) narrows them instead.
+PARAM_B_IDS = (0xB4, 0xB7)
+PARAM_B_NRPN = ((0x24, 13), (0x24, 14))
+CARBON_PATCH_IDS = 0x101B71E40             # Carbon device: patch offset -> ID, 128 bytes
+OSC_NRPN_SWITCH = 0x1009C8608
+NRPN_SWITCHES = {                          # copy: (jump table, adr base, default case, common tail)
+    0x100BFAE70: (0x100BFBB5C, 0x100BFAEAC, 0x100BFBB0C, 0x100BFBB20),   # patch dumps
+    OSC_NRPN_SWITCH: (0x1009C92F4, 0x1009C8644, 0x1009C92A4, 0x1009C92B8),
+}
+OSC_NEW = 0x1009FA118                      # bl operator new (x0 = 0x298)
+OSC_SIZE, OSC_KNOBS, OSC_NRPN = 0x2B0, 0x298, 0x2A8
+OPERATOR_NEW = 0x1019D5D1C
+OSC_CTOR_END = 0x1009C663C                 # bl 0x1016448a0: the Free button's last call, x1 = this + 0x100
+OSC_DTOR_BODY = 0x1009C6AC8                # bl 0x1009c6940 (x0 = this), from the destructor
+OSC_LISTENER = 0x1009C7884                 # stp x28, x27, [sp, #-0x20]!  (this, slider)
+OSC_MIDI_IN = 0x1009C95F4                  # sub sp, sp, #0x50             (this, MidiMessage &, _)
+OSC_LABELS = 0x1009C8394                   # sub sp, sp, #0x90             (this, osc)
+OSC_LAYOUT = (0x1009C72AC, 0x1009C77D4)    # bl 0x1000a1e9c (grid, bounds): small screen, desktop
+OSC_GRAPHS, OSC_CORE_MENUS = 0x188, 0x1E8  # unique_ptrs, osc 1 then osc 2
+OSC_SEND = 0x168                           # pointer passed to the NRPN sender
+ROUTER_NRPN = 0x100A02010                  # bl section_midi (x0 = a section's listener, x1 = the CC)
+ROUTER_EDITOR = 0xE0                       # [sp, #0xe0] in the router: the Carbon editor
+EDITOR_OSC = 0x280                         # editor + 0x280: the oscillator section (via osc_section)
+OSC_LISTENER_IFACE = 0x108                 # section + 0x108: what section_midi takes
+FN = {
+    "free_listener": 0x1016448A0, "dtor_body": 0x1009C6940, "make_knob": 0x1000A0CE4,
+    "knob_move": 0x1000A0D48, "knob_delete": 0x1000A0D90, "add_visible": 0x101646F88, "label": 0x1000A0DEC,
+    "string": 0x101144B14, "string_plus": 0x101148DE0, "string_free": 0x101141468, "set_text": 0x10166EA50,
+    "set_range": 0x1016DF9F8, "add_listener": 0x1016EAFC8, "add_mouse": 0x101658BBC, "value": 0x1016DFF20,
+    "menu_slider": 0x1000C0574, "midi_data": 0x10001C0E4, "graph_param": 0x100801EC4,
+    "send_nrpn": 0x1009FFAC4, "grid_add": 0x1000A1DF8, "grid_layout": 0x1000A1E9C,
+    "osc_section": 0x1009FE424, "section_midi": 0x10027AC50,
+}
+KNOB_SET_VALUE = 0x90                      # knob vtable: setValue(d0, this, notification)
+PARAM_B_CELLS = {                          # (row, column, width, height) of the knobs, osc 1 and 2
+    "small": ((9, 8, 4, 6), (9, 18, 4, 6)),
+    "desktop": ((14, 0, 8, 18), (14, 32, 8, 18)),
+}
+LAYOUT_MOVES = {                           # fmov d<n>, #old -> #new before a grid_add (column, width)
+    0x1009C6F44: (2, 1), 0x1009C6F48: (8, 7), 0x1009C6F70: (20, 22), 0x1009C6F74: (8, 7),    # small: menus
+    0x1009C6F9C: (2, 1), 0x1009C6FA0: (8, 7), 0x1009C6FC8: (20, 22), 0x1009C6FCC: (8, 7),    # small: graphs
+    0x1009C73AC: (4, 8), 0x1009C73D8: (28, 24),                                              # desktop: graphs
+    0x1009C7404: (4, 8), 0x1009C7430: (28, 24),                                              # desktop: menus
+}
 
 EDITOR_AT = TEXT_PAD[0] + 0x40             # after the device name
 
@@ -346,16 +464,178 @@ def filter_list_inits(data):
     return sites, names
 
 
-def editor_block(cores, filter_names):
-    """(bytes at EDITOR_AT, {stub name: address}) for the Cobalt Cores (cores=True) and/or filters
-    (filter_names = the Carbon filter names' addresses)"""
+def param_b_stubs(a, addr):
+    """The Param B stubs, assembled into a after the other editor stubs (addr has "paramb-table")."""
+    n_cores = N_CARBON_CORES + len(COBALT_CORES)
+    (msb, lsb), (msb2, lsb2) = PARAM_B_NRPN
+    assert msb == msb2 and lsb2 == lsb + 1
+
+    def enter():                                # frame 0x40: x19-x22 saved, locals at sp+0x30
+        a(stp_pre(29, 30, -0x40), stp(19, 20, 0x10), stp(21, 22, 0x20), add_imm(29, SP, 0))
+
+    def leave():
+        a(ldp(21, 22, 0x20), ldp(19, 20, 0x10), ldp_post(29, 30, 0x40), RET)
+
+    def call(name):
+        a.b(FN.get(name, name), link=True)
+
+    # ID -> NRPN switch cases (the switch's frame: [sp, #0x10] = {status, id, value}, [sp, #8] = out[12])
+    for sw, (_, _, _, tail) in NRPN_SWITCHES.items():
+        for pid, (m, l) in zip(PARAM_B_IDS, PARAM_B_NRPN):
+            addr[f"nrpn-{sw:x}-{pid:x}"] = a.pc
+            a(ldr_x(9, SP, 8), movz_w(8, m), strb(8, 9, 2), movz_w(8, l), strb(8, 9, 5), strb(31, 9, 8),
+              ldr_x(8, SP, 0x10), ldrb(8, 8, 2), strb(8, 9, 0xB))
+            a.b(tail)
+
+    # operator new for the oscillator section, with room for the new fields, zeroed
+    addr["osc-new"] = a.pc
+    a(stp_pre(29, 30, -0x10), add_imm(29, SP, 0), movz_x(0, OSC_SIZE)); call(OPERATOR_NEW)
+    a(str_x(31, 0, OSC_KNOBS), str_x(31, 0, OSC_KNOBS + 8), str_x(31, 0, OSC_NRPN), ldp_post(29, 30, 0x10), RET)
+
+    # end of the constructor (x0 = Free button, x1 = this + 0x100): its last call, then the two knobs,
+    # made like the Contour knob
+    addr["osc-ctor"] = a.pc
+    enter()
+    a(sub_imm(19, 1, 0x100)); call("free_listener")
+    for osc in (0, 1):
+        a(add_imm(20, 19, OSC_KNOBS + 8 * osc), add_imm(8, SP, 0x30)); call("make_knob")
+        a(mov(0, 20), add_imm(1, SP, 0x30)); call("knob_move")
+        a(add_imm(0, SP, 0x30)); call("knob_delete")
+        a(ldr_x(21, 20, 0), mov(0, 19), add_imm(1, 21, 0x18), movn_w(2, 0)); call("add_visible")
+        a(add_imm(0, 21, 0x18), fmov_d_x(0, 31), *load_d(1, 127.0), fmov_d(2, 1.0)); call("set_range")
+        a(add_imm(0, 21, 0x18), add_imm(1, 19, 0xF8)); call("add_listener")
+        a(ldr_x(8, 21, 0), ldr_x(8, 8, KNOB_SET_VALUE), mov(0, 21), fmov_d_x(0, 31), movz_w(1, 0), blr(8))
+        a(add_imm(0, 21, 0x18), mov(1, 19), movz_w(2, 1)); call("add_mouse")
+        a(mov(0, 19), movz_w(1, osc)); call("paramb-title")
+    leave()
+
+    # destructor: delete the knobs, then the stock body
+    addr["osc-dtor"] = a.pc
+    a(stp_pre(29, 30, -0x20), add_imm(29, SP, 0), str_x(19, SP, 0x10), mov(19, 0), add_imm(0, 19, OSC_KNOBS + 8))
+    call("knob_delete")
+    a(add_imm(0, 19, OSC_KNOBS)); call("knob_delete")
+    a(mov(0, 19), ldr_x(19, SP, 0x10), ldp_post(29, 30, 0x20)); a.b(FN["dtor_body"])
+
+    # title the knob of osc w1 with its Core's Param B name: table[Core] + table[96 + osc] (" 1" / " 2")
+    a.label("paramb-title")
+    enter()
+    a(mov(19, 0), mov_w(20, 1), add_imm(8, 19, OSC_KNOBS), ldr_x_idx(21, 8, 20), cmp_imm(21, 0))
+    a.b("title-done", EQ)
+    a(add_imm(8, 19, OSC_CORE_MENUS), add_lsl3(0, 8, 20)); call("menu_slider"); call("value")
+    a(fcvtzs_w(22, 0), movz_w(9, n_cores), cmp_reg_w(22, 9)); a.b("title-name", LO)
+    a(movz_w(22, 0))
+    a.label("title-name")
+    a.adr(9, addr["paramb-table"])
+    a(add_imm(10, 9, 4), ldrsw_idx(11, 10, 22), add_reg(1, 9, 11), add_imm(0, SP, 0x30)); call("string")
+    a.adr(9, addr["paramb-table"])
+    a(add_imm(10, 9, 4), add_imm_w(11, 20, n_cores), ldrsw_idx(11, 10, 11), add_reg(1, 9, 11),
+      add_imm(0, SP, 0x30), add_imm(8, SP, 0x38)); call("string_plus")
+    a(add_imm(0, 21, 0x1D0)); call("label")
+    a(add_imm(1, SP, 0x38), movz_w(2, 0)); call("set_text")
+    a(add_imm(0, SP, 0x38)); call("string_free")
+    a(add_imm(0, SP, 0x30)); call("string_free")
+    a.label("title-done")
+    leave()
+
+    # Contour label update (this, osc): the stock code, then the Param B title
+    a.label("labels-stock")
+    a(sub_imm(SP, SP, 0x90)); a.b(OSC_LABELS + 4)
+    addr["osc-labels"] = a.pc
+    enter()
+    a(mov(19, 0), mov_w(20, 1)); call("labels-stock")
+    a(cmp_imm_w(20, 1)); a.b("labels-done", HI)
+    a(mov(0, 19), mov_w(1, 20)); call("paramb-title")
+    a.label("labels-done")
+    leave()
+
+    # slider listener (this, slider): a Param B knob sends `B0 B4|B7 value` through the section's ID ->
+    # NRPN switch and sender; anything else goes to the stock listener
+    a.label("listener-stock")
+    a(stp_pre(28, 27, -0x20)); a.b(OSC_LISTENER + 4)
+    addr["osc-listener"] = a.pc
+    for osc in (0, 1):
+        a(ldr_x(9, 0, OSC_KNOBS + 8 * osc), add_imm(9, 9, 0x18), cmp_reg(1, 9)); a.b(f"send{osc}", EQ)
+    a.b("listener-stock")
+    a.label("send0")
+    a(movz_w(2, 0)); a.b("send")
+    a.label("send1")
+    a(movz_w(2, 1))
+    a.label("send")
+    enter()
+    a(mov(19, 0), mov_w(20, 2), mov(0, 1)); call("value")
+    a(fcvtzs_w(21, 0), and_w_7f(21, 21), movz_w(8, 0xB0), strb(8, SP, 0x30), movz_w(8, PARAM_B_IDS[0]),
+      cmp_imm_w(20, 0)); a.b("send-id", EQ)
+    a(movz_w(8, PARAM_B_IDS[1]))
+    a.label("send-id")
+    a(strb(8, SP, 0x31), strb(21, SP, 0x32), add_imm(0, SP, 0x30), add_imm(1, SP, 0x34))
+    call(OSC_NRPN_SWITCH)
+    a(ldr_x(0, 19, OSC_SEND), add_imm(1, SP, 0x34), movz_w(2, 1)); call("send_nrpn")
+    a.label("graph-b")                          # w20 = osc, w21 = value: the graph's Param B
+    a(add_imm(8, 19, OSC_GRAPHS), ldr_x_idx(0, 8, 20), scvtf_d(0, 21), movz_w(1, 0), movz_w(2, 1))
+    call("graph_param")
+    leave()
+
+    # MIDI from the synth (this, message, _): the stock handler, then NRPN 36:13 / 36:14 -> the knobs
+    a.label("midi-stock")
+    a(sub_imm(SP, SP, 0x50)); a.b(OSC_MIDI_IN + 4)
+    addr["osc-midi"] = a.pc
+    enter()
+    a(mov(19, 0), mov(20, 1)); call("midi-stock")
+    a(mov(0, 20)); call("midi_data")
+    a(ldrb(8, 0, 0), lsr_w(8, 8, 4), cmp_imm_w(8, 0xB)); a.b("midi-done", NE)
+    a(ldrb(9, 0, 1), ldrb(10, 0, 2), cmp_imm_w(9, 99)); a.b("cc98", NE)
+    a(strb(10, 19, OSC_NRPN)); a.b("midi-done")
+    a.label("cc98")
+    a(cmp_imm_w(9, 98)); a.b("cc38", NE)
+    a(strb(10, 19, OSC_NRPN + 1)); a.b("midi-done")
+    a.label("cc38")
+    a(cmp_imm_w(9, 38)); a.b("midi-done", NE)
+    a(ldrb(11, 19, OSC_NRPN), cmp_imm_w(11, msb)); a.b("midi-done", NE)
+    a(ldrb(11, 19, OSC_NRPN + 1), sub_imm_w(20, 11, lsb), cmp_imm_w(20, 1)); a.b("midi-done", HI)
+    a(mov_w(21, 10), add_imm(8, 19, OSC_KNOBS), ldr_x_idx(0, 8, 20), cmp_imm(0, 0)); a.b("midi-done", EQ)
+    a(ldr_x(8, 0, 0), ldr_x(8, 8, KNOB_SET_VALUE), scvtf_d(0, 21), movz_w(1, 0), blr(8))
+    a.b("graph-b")
+    a.label("midi-done")
+    leave()
+
+    # editor MIDI router: CC 99/98/6/38 go to the section they went to, then to the oscillator section
+    addr["router-nrpn"] = a.pc
+    a(ldr_x(9, SP, ROUTER_EDITOR), stp_pre(29, 30, -0x20), add_imm(29, SP, 0), stp(19, 9, 0x10), mov(19, 1))
+    call("section_midi")
+    a(ldr_x(8, SP, 0x18), add_imm(0, 8, EDITOR_OSC)); call("osc_section")
+    a(cmp_imm(0, 0)); a.b("router-done", EQ)
+    a(add_imm(0, 0, OSC_LISTENER_IFACE), mov(1, 19), movz_w(2, 3)); call("section_midi")
+    a.label("router-done")
+    a(ldr_x(19, SP, 0x10), ldp_post(29, 30, 0x20), RET)
+
+    # layout: the knobs' cells, then the stock layout call (x0 = grid, x1/x2 = bounds; this at x29 - 0xF0)
+    for kind in ("small", "desktop"):
+        addr[f"layout-{kind}"] = a.pc
+        a(stp_pre(29, 30, -0x40), stp(19, 20, 0x10), stp(21, 22, 0x20), ldur_x(19, 29, -0xF0),
+          add_imm(29, SP, 0), mov(20, 0), mov(21, 1), mov(22, 2))
+        for osc, cell in enumerate(PARAM_B_CELLS[kind]):
+            a(ldr_x(1, 19, OSC_KNOBS + 8 * osc), cmp_imm(1, 0)); a.b(f"cell-{kind}{osc}", EQ)
+            a(add_imm(1, 1, 0x18), mov(0, 20))
+            for d, v in enumerate(cell):
+                a(*load_d(d, float(v)))
+            call("grid_add")
+            a.label(f"cell-{kind}{osc}")
+        a(mov(0, 20), mov(1, 21), mov(2, 22)); call("grid_layout")
+        leave()
+
+
+def editor_block(cores, filter_names, param_b=False):
+    """(bytes at EDITOR_AT, {stub name: address}) for the Cobalt Cores (cores=True), filters
+    (filter_names = the Carbon filter names' addresses) and Param B"""
     # Data: per list a u32 count and the i32 offsets of its strings from the count, then new strings
     lists = {}
     if cores:
-        lists["core"] = [n for n, _ in COBALT_CORES]
-        lists["contour"] = [p for _, p in COBALT_CORES]
+        lists["core"] = [c[0] for c in COBALT_CORES]
+        lists["contour"] = [c[1] for c in COBALT_CORES]
     if filter_names:
         lists["filter"] = filter_names + COBALT_FILTERS
+    if param_b:                                 # the Param B knob's title per Core (no list stub)
+        lists["paramb"] = ["Param B"] * N_CARBON_CORES + [c[2] for c in COBALT_CORES] + [" 1", " 2"]
     tables = 16 + sum(4 + 4 * len(v) for v in lists.values())
     strings, where = b"", {}
     for s in (s for v in lists.values() for s in v if isinstance(s, str)):
@@ -371,7 +651,7 @@ def editor_block(cores, filter_names):
     data += bytes(-len(data) % 16)
 
     a = Asm(EDITOR_AT + len(data))
-    for kind in lists:                          # x0 = this, x1 = &{const char **, size}
+    for kind in (k for k in lists if k != "paramb"):   # x0 = this, x1 = &{const char **, size}
         addr[kind + "-list"] = a.pc
         if kind == "filter":                    # replaces the whole variadic constructor
             a.adr(1, addr["empty"])
@@ -410,16 +690,62 @@ def editor_block(cores, filter_names):
         a(sub_imm(SP, SP, 0x30)); a.b(CARBON_FILTER_RENDER + 4)
         a.label("cobalt-filter")
         a(sub_imm_w(1, 1, N_CARBON_FILTERS)); a.b(COBALT_FILTER_RENDER)
+    if param_b:
+        param_b_stubs(a, addr)
     block = data + a.code()
     if EDITOR_AT + len(block) > TEXT_PAD[1]:
         sys.exit("the editor stubs don't fit in __TEXT's padding")
     return block, addr
 
 
-def editor_patches(data, cores, filters):
+def param_b_patches(data, addr):
+    def word(w):
+        return struct.pack("<I", w)
+
+    def bl(pc, target):
+        return word(branch(pc, target, link=True))
+
+    off = CARBON_PATCH_IDS + 0x66
+    patches = [Patch("paramb-patch", off, b"\0", bytes([PARAM_B_IDS[0]]),
+                     "patch dumps: +0x66 is ID 0xB4 (Param B 1)")]
+    for sw, (table, base, default, _) in NRPN_SWITCHES.items():
+        for pid in PARAM_B_IDS:
+            entry = table + 4 * (pid - 0x80)
+            patches.append(Patch("paramb-nrpn", entry, struct.pack("<i", default - base),
+                                 struct.pack("<i", addr[f"nrpn-{sw:x}-{pid:x}"] - base),
+                                 "ID -> NRPN switches: 0xB4 / 0xB7 -> 36:13 / 36:14"))
+    patches += [
+        Patch("paramb-alloc", OSC_NEW - 4, word(movz_x(0, 0x298)) + bl(OSC_NEW, OPERATOR_NEW),
+              word(movz_x(0, 0x298)) + bl(OSC_NEW, addr["osc-new"]),
+              f"oscillator section: 0x298 -> 0x{OSC_SIZE:X} bytes"),
+        Patch("paramb-ctor", OSC_CTOR_END, bl(OSC_CTOR_END, FN["free_listener"]), bl(OSC_CTOR_END, addr["osc-ctor"]),
+              "oscillator section: make the Param B knobs"),
+        Patch("paramb-dtor", OSC_DTOR_BODY, bl(OSC_DTOR_BODY, FN["dtor_body"]), bl(OSC_DTOR_BODY, addr["osc-dtor"]),
+              "oscillator section: delete them"),
+        Patch("paramb-send", OSC_LISTENER, word(stp_pre(28, 27, -0x20)), word(branch(OSC_LISTENER, addr["osc-listener"])),
+              "knob -> NRPN 36:13 / 36:14"),
+        Patch("paramb-receive", OSC_MIDI_IN, word(sub_imm(SP, SP, 0x50)), word(branch(OSC_MIDI_IN, addr["osc-midi"])),
+              "NRPN 36:13 / 36:14 -> knob and waveform"),
+        Patch("paramb-router", ROUTER_NRPN, bl(ROUTER_NRPN, FN["section_midi"]), bl(ROUTER_NRPN, addr["router-nrpn"]),
+              "editor MIDI router: CC 99/98/6/38 also to the oscillator section"),
+        Patch("paramb-title", OSC_LABELS, word(sub_imm(SP, SP, 0x90)), word(branch(OSC_LABELS, addr["osc-labels"])),
+              "knob title: the Core's Param B name"),
+    ]
+    for site, kind in zip(OSC_LAYOUT, ("small", "desktop")):
+        patches.append(Patch("paramb-layout", site, bl(site, FN["grid_layout"]), bl(site, addr[f"layout-{kind}"]),
+                             "layout: the knobs beside the waveforms"))
+    for site, (old, new) in LAYOUT_MOVES.items():
+        rd = text_word(data, site) & 31
+        patches.append(Patch("paramb-layout", site, word(fmov_d(rd, old)), word(fmov_d(rd, new)),
+                             "layout: the knobs beside the waveforms"))
+    return patches
+
+
+def editor_patches(data, cores, filters, param_b=False):
     filter_sites, filter_names = filter_list_inits(data) if filters else ([], None)
-    block, addr = editor_block(cores, filter_names)
-    what = " and ".join(w for w, on in (("Cobalt Core", cores), ("Cobalt filter", filters)) if on)
+    block, addr = editor_block(cores, filter_names, param_b)
+    what = " and ".join(w for w, on in (("Cobalt Core", cores), ("Cobalt filter", filters), ("Param B", param_b))
+                        if on)
     patches = [Patch("editor-block", EDITOR_AT, bytes(len(block)), block,
                      f"{what} names and stubs (__TEXT padding)")]
     if cores:
@@ -439,6 +765,8 @@ def editor_patches(data, cores, filters):
                           struct.pack("<I", branch(pc, addr["filter-list"], link=True)),
                           f"filter Type lists: 34 -> {N_CARBON_FILTERS + len(COBALT_FILTERS)} entries")
                     for pc in filter_sites]
+    if param_b:
+        patches += param_b_patches(data, addr)
     return patches
 
 
@@ -491,7 +819,7 @@ def cmd_check(args):
         data = thin_arm64(app, os.path.join(tmp, "MODALapp"))
     print(f"{app}: MODALapp {info['CFBundleShortVersionString']} ({info['CFBundleVersion']}), stock arm64 build")
     groups = {}
-    for p in PATCHES + name_patches("NAME") + editor_patches(data, True, True):
+    for p in PATCHES + name_patches("NAME") + editor_patches(data, True, True, True):
         groups.setdefault(p.name, []).append(p)
     for name, ps in groups.items():
         states = sorted({patch_state(data, p) for p in ps})
@@ -505,6 +833,8 @@ def cmd_build(args):
     name = args.name
     if not name or "/" in name or ":" in name:
         sys.exit("--name: give a non-empty name without '/' or ':'")
+    if args.param_b and not args.cobalt_cores:
+        sys.exit("--param-b needs --cobalt-cores (Param B only does something on the Cobalt Cores)")
     device_name = set_name(args.set) if args.set else args.device_name
     out = args.out or os.path.join(DEFAULT_OUT, name + ".app")
     if os.path.abspath(out) == os.path.abspath(app):
@@ -521,7 +851,7 @@ def cmd_build(args):
         exe_tmp = os.path.join(tmp, "MODALapp")
         data = thin_arm64(app, exe_tmp)
         patches = PATCHES + (name_patches(check_name(device_name)) if device_name is not None else []) \
-            + (editor_patches(data, args.cobalt_cores, args.cobalt_filters)
+            + (editor_patches(data, args.cobalt_cores, args.cobalt_filters, args.param_b)
                if args.cobalt_cores or args.cobalt_filters else [])
         shown = set()
         for p in patches:
@@ -575,6 +905,9 @@ def main():
                    help="Carbon editor: Cores 56-95 are the Cobalt oscillators (Stellite)")
     b.add_argument("--cobalt-filters", action="store_true",
                    help="Carbon editor: filter Types 34-37 are the Cobalt filters (Stellite)")
+    b.add_argument("--param-b", action="store_true",
+                   help="Carbon editor: a Param B knob per oscillator (Stellite with Param B over NRPN; "
+                        "needs --cobalt-cores)")
     c = sub.add_parser("check", help="verify the stock app and show the patch sites")
     c.add_argument("--app", help="stock MODALapp bundle (default: the one in /Applications)")
     args = ap.parse_args()

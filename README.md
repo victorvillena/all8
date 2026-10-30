@@ -132,6 +132,9 @@ python3 tools/carbon_cobalt.py filters    # Type number of each Cobalt filter
   the patch). On a Cobalt Core it is titled with the algorithm's name for it (Spread, Sub, Asym, …).
   Shortcut: hold **Patch** and turn **Level1** / **Level2** to change Osc1 / Osc2 Param B, the same way
   Patch+XMod sets Free Run.
+- Param B goes out and comes in over MIDI (USB and DIN) as NRPN 36:13 (Osc1) / 36:14 (Osc2), value in CC 38,
+  numbers Carbon 1.1 doesn't use. A connected editor gets it like the other parameters, so the patched app's
+  `--param-b` knobs follow the panel.
 - Level, XMod, XCore, Drift, the mod matrix and the filters work on Cobalt Cores as on Carbon's. Contour
   modulation reaches Param A; Param B has no mod destination.
 - The oscillator waveform display uses Cobalt's own preview renderer. It redraws when Core or Contour
@@ -241,8 +244,8 @@ python3 tools/modalapp_patch_macos.py build --set stellite/
 # ...or under any name
 python3 tools/modalapp_patch_macos.py build --device-name "STELLITE 8"
 
-# For Stellite: its name, and the Cobalt oscillators and filters in the Carbon editor
-python3 tools/modalapp_patch_macos.py build --set stellite/ --cobalt-cores --cobalt-filters
+# For Stellite: its name, and the Cobalt oscillators, filters and Param B in the Carbon editor
+python3 tools/modalapp_patch_macos.py build --set stellite/ --cobalt-cores --cobalt-filters --param-b
 
 # Elsewhere, under another name, or replacing an earlier copy
 python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stellite.app" --name "MODALapp Stellite" --force
@@ -256,11 +259,17 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stelli
   manual links and firmware update menus still point at Carbon8.
 - `--cobalt-cores` makes the Carbon editor follow Stellite's Cores 56–95 (Cobalt's 40 oscillators): the Core
   name, the Contour knob's label (Cobalt's Param A name, such as `Shape 1`) and the waveform, which the app draws
-  with its own Cobalt renderer. Checked on hardware (2026-10-30). Param B isn't shown yet, so the waveform is
-  drawn with Param B at 0. Only use it for firmwares that have these Cores: the editor offers Cores up to 95.
+  with its own Cobalt renderer. Checked on hardware (2026-10-30). Without `--param-b` the waveform is drawn with
+  Param B at 0. Only use it for firmwares that have these Cores: the editor offers Cores up to 95.
 - `--cobalt-filters` does the same for Stellite's filter Types 34–37 (Reso LP, Balanced LP, Balanced HP, Balanced
   Phase): the Type name and the filter graph, drawn by the app's Cobalt filter graph with Cutoff, Resonance and
   Warp. Checked on hardware (2026-10-30). The editor then offers Types up to 37.
+- `--param-b` (needs `--cobalt-cores`) adds a Param B knob to each oscillator, titled with the Core's Param B
+  name (`Spread 1`; `Param B 1` on a Carbon Core). The knob sends NRPN 36:13 / 36:14 and follows the synth's
+  Param B, from the panel and from patch loads, and the waveform is drawn with it. The waveforms and Core menus
+  move inwards to make room, so the section is a bit tighter. It needs a Stellite build with Param B over
+  NRPN (`carbon_cobalt.py` from 2026-10-30); with an older one the knobs neither send nor follow anything.
+  Checked on hardware (2026-10-30).
 
 - The stock app is found in `/Applications` by its bundle identifier, or given with `--app`. The tool checks it
   by version and by the SHA-256 of its arm64 code.
@@ -268,8 +277,8 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stelli
   (`com.modalelectronics-wt.modalapp.custom`). It keeps its own settings and sandbox container, so patches and
   files saved in the stock app aren't visible from it, and App Store updates don't overwrite it.
 - After the App Store updates MODALapp, the tool refuses the new version until it's ported.
-- Apart from `--cobalt-cores` and `--cobalt-filters`, the app's editor is unchanged. It doesn't know Param B or
-  the Multi menu.
+- Apart from `--cobalt-cores`, `--cobalt-filters` and `--param-b`, the app's editor is unchanged. It doesn't
+  know the Multi menu.
 
 ## Flashing a built set
 

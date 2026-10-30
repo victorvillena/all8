@@ -28,7 +28,9 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           Filter Type clamp raised to 37.
   panel   Core range 0-95 with Cobalt's names; "Param B" entries in the Osc1/Osc2 menus; IDs
           0xB4/0xB7 handled like an ordinary 0-127 parameter everywhere the panel switches on IDs;
-          Patch+Level1 / Patch+Level2 turn Param B of Osc1 / Osc2.
+          Patch+Level1 / Patch+Level2 turn Param B of Osc1 / Osc2. Param B goes out and comes in over
+          MIDI as NRPN 36:13 / 36:14 (value in CC 38), and is among the parameters sent to a connected
+          editor.
           Filter Type range 0-37 with Cobalt's names; the filter graph draws types 34-37 with
           Cobalt's own curve renderers.
 
@@ -94,6 +96,7 @@ N_CORES = N_CARBON_CORES + len(COBALT_NAMES)
 MAX_CORE = N_CORES - 1                     # 95
 ID_PARAM_B = (0xB4, 0xB7)                  # osc 1, osc 2
 OFF_PARAM_B = (0x66, 0x67)
+NRPN_PARAM_B = ((0x24, 13), (0x24, 14))    # (MSB, LSB) on MIDI out and in; unused by Carbon 1.1
 PREVIEW_MAGIC = 0xC0BA1709                 # master: preview scratch RAM has been cleared
 
 N_CARBON_FILTERS = 34
@@ -801,6 +804,19 @@ class CarbonPanel:
     GRAPH = 0x4242B4                       # filter graph: cmp r3,#0x21 ; bhi GRAPH_DEFAULT ; tbh (r3 = type)
     GRAPH_DEFAULT = 0x42430C               # cache the inputs and draw the buffer as it is
     GRAPH_DONE = 0x4244BC                  # after a renderer call: ldrb.w r2,[sl,#0x18] ; ldrb.w r3,[sl,#0x33] ; b
+    # MIDI out (USB and DIN) of IDs >= 0x80: 0x424A68(msg {status, id, value}, out[12]) fills a
+    # CC 99/98/6/38 sequence and returns 1, or returns 0 for IDs without an NRPN. It starts
+    # push {r4,r5} ; ldrb r3,[r0,#1], and all its cases end at NRPN_OUT_FILL with r4 = MSB, r2 = LSB,
+    # r3 = data MSB.
+    NRPN_OUT = 0x424A68
+    NRPN_OUT_FILL = 0x424B0C
+    # MIDI in: 0x4248F8(nrpn[12] as above, out {_, id, value}) returns 1 with the ID, or 0. It starts
+    # ldrb r3,[r0,#2] ; subs r3,#0x20 (switch on the MSB).
+    NRPN_IN = 0x4248F8
+    # one byte per ID: 1 = also send it over USB while an editor holds the session (0x200074EA set),
+    # from the knobs and encoder (0x42542C), the queue to the master (0x425654) and values coming back
+    # from the master (0x428FF4). Without it the editor hears nothing of that parameter.
+    EDITOR_IDS = 0x44568C
 
     # multi (tools/glue/multi_panel.c)
     MULTI_RAM = 0x2001FF00                 # glue .bss: above the record copy, below the old _sbrk limit
@@ -1199,7 +1215,54 @@ def patch_panel(panel, cobalt_panel, multi=True):
     syms["graph_stub"] = emit(s.assemble(), 16)
     put(img, P.GRAPH, thumb.enc_b_w(P.GRAPH, syms["graph_stub"]))
 
-    # 7. multi: the Seq menu becomes the Multi menu, and the Seq texts say Multi
+    # 7. MIDI: Param B goes out and comes in as NRPN 36:13 / 36:14 (value in CC 38), so editors see it
+    for pid in ID_PARAM_B:
+        check(img[P.EDITOR_IDS + pid - BASE] == 0, f"editor ID table: ID {pid:#x}")
+        img[P.EDITOR_IDS + pid - BASE] = 1
+    expect(img, P.NRPN_OUT, "30b44378", "NRPN out")
+    s = Asm((at + 15) & ~15)
+    s.ldrb("r3", "r0", 1)
+    for pid, (_, lsb) in zip(ID_PARAM_B, NRPN_PARAM_B):
+        s.cmp("r3", pid)
+        s.bcond("eq", f"out{lsb}")
+    s.push(["r4", "r5"])
+    s.b(P.NRPN_OUT + 4)
+    for (msb, lsb) in NRPN_PARAM_B:
+        s.label(f"out{lsb}")
+        s.push(["r4", "r5"])
+        s.movs("r4", msb)
+        s.movs("r2", lsb)
+        s.movs("r3", 0)
+        s.b(P.NRPN_OUT_FILL)
+    syms["nrpn_out"] = emit(s.assemble(), 16)
+    put(img, P.NRPN_OUT, thumb.enc_b_w(P.NRPN_OUT, syms["nrpn_out"]))
+    expect(img, P.NRPN_IN, "8378203b", "NRPN in")
+    s = Asm((at + 15) & ~15)
+    s.ldrb("r3", "r0", 2)
+    s.cmp("r3", NRPN_PARAM_B[0][0])
+    s.bcond("ne", "stock")
+    s.ldrb("r3", "r0", 5)
+    for pid, (_, lsb) in zip(ID_PARAM_B, NRPN_PARAM_B):
+        s.cmp("r3", lsb)
+        s.bcond("eq", f"in{pid:x}")
+    s.label("stock")
+    s.ldrb("r3", "r0", 2)
+    s.h(0x3B20)                                               # subs r3,#0x20
+    s.b(P.NRPN_IN + 4)
+    for pid in ID_PARAM_B:
+        s.label(f"in{pid:x}")
+        s.movs("r3", pid)
+        s.b("found")
+    s.label("found")
+    s.strb("r3", "r1", 1)
+    s.ldrb("r3", "r0", 0xB)
+    s.strb("r3", "r1", 2)
+    s.movs("r0", 1)
+    s.bx("lr")
+    syms["nrpn_in"] = emit(s.assemble(), 16)
+    put(img, P.NRPN_IN, thumb.enc_b_w(P.NRPN_IN, syms["nrpn_in"]))
+
+    # 8. multi: the Seq menu becomes the Multi menu, and the Seq texts say Multi
     if multi:
         items = list(struct.unpack_from("<4H", img, P.SEQ_MENU - BASE))
         check(items == [186, 184, 187, 167], "Seq menu")

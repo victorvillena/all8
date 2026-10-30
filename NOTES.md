@@ -498,6 +498,18 @@ everything else to setter(id = cc, val). Whole patches go through the slave's ow
   handler 0x42CDD0 (updates +0x66/+0x67 and sends 0xB4/0xB7 through 0x42542C and 0x425EE4 exactly as a Core
   edit does). Knob handler in unicorn: Patch+Level1/2 update +0x66/+0x67 (clamped 0–127), send 0xB4/0xB7 and
   set 0x200074D2; without Patch, Level1/2, Glide and Drift behave exactly as stock.
+- MIDI (`carbon_cobalt.py` panel step 7, checked on hardware 2026-10-30): MIDI out 0x42542C(ch, id, val, flags)
+  sends IDs < 0x80 as CC id. IDs ≥ 0x80 go through 0x424A68(msg, out[12]), a `tbh` on ID − 0x80 (0x47 cases)
+  that fills CC 99/98/6/38 (r4 = MSB, r2 = LSB, r3 = data MSB, value in CC 38; common tail 0x424B0C) or returns
+  0. It sends them in the order 99, 98, 38, 6. MIDI in (USB 0x429724, DIN 0x4297F4) collects the CCs and on
+  CC 6 calls 0x428E0C → 0x4248F8(nrpn, out), the reverse map (switch on MSB 0x20–0x24), then setter 0x426D2C
+  and `B0 id val` to the master. Neither knew 0xB4/0xB7. The tool hooks both entries: out 0xB4/0xB7 → 36:13
+  / 36:14, in 36:13 / 36:14 → 0xB4 / 0xB7. Stock Carbon 1.1 uses MSB 36 LSB 0–3 and 5–12.
+- While an editor holds the session (0x200074EA set), the panel also sends a parameter over USB only if its
+  byte in 0x44568C (one per ID, 0–0xC6) is 1. That table is read by MIDI out (0x42542C), the queue to the
+  master (0x425654), values coming back from the master (0x4290CC; the forward comes before that handler's
+  own ID cases) and a loop over the patch's IDs at 0x428D34 (probably the CC/NRPN dump at session start). 0xB4/0xB7 were 0, so the app never heard Param
+  B change on the panel; the tool sets them to 1.
 
 ## Argon8 wavetables (slave 3.2)
 
@@ -995,6 +1007,32 @@ It puts the new name, followed by a copy of "CA8", in the zero padding at the en
 - The tool replaces each `bl 0x10000B604` with a stub that builds the list from the same 34 names (read from the
   call's arguments) plus Cobalt's four. It also puts a stub in front of 0x100DBCA80 that tail-calls 0x100DBC93C
   with Type − 34 for Types ≥ 34.
+
+**Carbon editor: Param B** (`--param-b`, checked on hardware 2026-10-30):
+- The app talks to the Carbon editor's sections in firmware parameter IDs. A section sends an ID ≥ 0x80 by
+  turning `B0 id value` into CC 99/98/38/6 with a copy of the firmware's ID → NRPN switch (one copy per compile
+  unit: 0x100BFAE70 for patch dumps, 0x1009C8608 in the oscillator section, …; jump tables of 0x47 entries).
+  A patch dump (`1D 02`) is decoded by 0x100BFAA00 through the offset → ID table 0x101B71E40 (+0x66 was 0,
+  +0x67 0xB7) and that switch, and the resulting CCs go to the device's listeners (0x100ACE740).
+- Each editor has its own MIDI router (Carbon's in 0x100A01xxx; 0x1001F1EA0 is another editor's). It sends
+  each ordinary CC to its sections by a per-CC bit mask, but CC 99/98/6/38 go only to one section (the call at
+  0x100A02010) and to a JUCE NRPN detector (editor + 0x430). Completed NRPNs it knows (36:0 Drift, 36:9 Free
+  Run, …) go to their section as `B0 id value`. That detector completes on CC 6, and the firmware sends CC 6
+  (0) after CC 38 (value), so it would report 0 for these 36:x values; it isn't used for Param B.
+- The oscillator section (0x1009C4E8C, allocated with 0x298 bytes at 0x1009FA114, editor + 0x280) is
+  allocated with 0x2B0: +0x298 / +0x2A0 are the Param B knobs (the Contour knob's class: `make_unique`
+  0x1000A0CE4, setValue at vtable +0x90, title Label at +0x1D0), +0x2A8 / +0x2A9 the last CC 99 / 98.
+  Stubs: the end of the constructor makes the knobs; the destructor deletes them; the slider listener
+  (0x1009C7884) sends them through the section's switch (patched for 0xB4/0xB7) and 0x1009FFAC4; the router's
+  call at 0x100A02010 also hands CC 99/98/6/38 to the oscillator section, whose MIDI handler (0x1009C95F4) then
+  tracks 99/98 and sets the knob on CC 38 of 36:13 / 36:14; the Contour label update (0x1009C8394) titles the
+  knob. Both directions put the value in the graph's second parameter, 0x100801EC4(value, graph, 0, slot 1),
+  which the Cobalt renderer reads as Param B.
+- Layout (resized 0x1009C6C98): components are placed on a grid with 0x1000A1DF8(row, column, width, height,
+  grid, component). The desktop grid is 40 columns × 72 rows; the small-screen grid (screen side ≤ 500
+  points, flag +0xFBD of the settings object) is 30 × 36. On the desktop the Core menus and waveforms move 4
+  columns inwards and the knobs take columns 0–8 and 32–40, rows 14–32. On small screens the waveforms narrow
+  to 7 columns and the knobs (4 × 6) go beside them.
 
 ## Feature differences (first pass: panel UI strings unique to each model)
 
