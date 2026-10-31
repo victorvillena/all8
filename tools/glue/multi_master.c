@@ -11,7 +11,8 @@
  *
  * A multi is stored in the flash slot of the sequence with the same number (0x49C000 + n * 0x1000,
  * the first 12 bytes of the slot), written by the stock "save sequence" code through the image
- * builder hook below. Slots without the magic load as the default multi.
+ * builder hook below. Loading a slot without the magic (a stock sequence or an empty slot) does
+ * nothing; the master only resends the current fields, so the panel's Load Seq isn't left blocked.
  *
  * "Multi" turns the multi on and off; the other fields can be set while it is off and take effect
  * when it is turned on. Loading a multi turns it on, loading any patch turns it off. Turning it off
@@ -494,10 +495,11 @@ void multi_load_cmd(int n)
     if (n >= N_SLOTS)
         n = N_SLOTS - 1;
     const struct multi *m = (const struct multi *)(ma_seq_flash + n * SLOT_SIZE);
-    if (valid(m))
-        copy(&cur, m, sizeof cur);
-    else
-        set_defaults();
+    if (!valid(m)) {                /* a stock sequence, or an empty slot: refused */
+        send_fields();              /* ends with Multi, which clears the panel's load pending flag */
+        return;
+    }
+    copy(&cur, m, sizeof cur);
     ma_cur_seq = n;
     wait_eeprom();
     ma_eeprom_read(0x11942 + n * 16, name, 16);

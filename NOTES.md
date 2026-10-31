@@ -848,8 +848,10 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   No stock master, slave or panel code uses them, and they lie above the ID switches' range (≤ 0xC6), so no
   MIDI CC maps to them. The panel keeps their values at 0x2001FF00.
 - A multi is the first 12 bytes of its sequence slot: "MLT1", Patch A, Patch B (u16 each), mode, split note,
-  split velocity, FX part (0 in multis saved before FX existed). Anything else loads as the default multi
-  (A 0, B 1, Stack, C4, 64, FX A).
+  split velocity, FX part (0 in multis saved before FX existed). Loading anything else (a stock sequence,
+  an empty slot) is refused: the master changes nothing and only resends the current fields, whose last
+  value (Multi) clears the panel's load pending flag. Init Seq sets the default multi (A 0, B 1, Stack,
+  C4, 64, FX A); Save Seq then writes it with the magic.
 - Multi on/off (0xD9): the other fields only store their value while the multi is off. On runs the same
   activation as a multi load (both parts with stock apply). Off packs the edited part with its own FX
   (multi_pack), runs stock apply on it and sends it to both slaves (0x42F8D4 flags 3) and the panel. A
