@@ -24,11 +24,12 @@
  * arpeggiator follow the edit buffer, so they come from the part being edited.
  *
  * The FX run on the master, on the mix of both slaves, and are computed from the edit buffer's FX
- * bytes (FX Clock Sync +0x29, FX Mode and the three FX +0x3A-+0x4F). "FX" picks the part whose FX
- * are heard: the edit buffer's FX bytes always hold that part's FX, whichever part is being edited,
- * so the panel's FX menu shows and edits the FX that are heard. Each part's own FX bytes stay in
- * its part_buf; capture() copies the edit buffer's FX there before they are replaced, and
- * multi_pack puts the edited part's own FX back when the patch is saved.
+ * bytes (FX Clock Sync +0x29, FX Mode and the three FX +0x3A-+0x4F). So is Patch Gain (+0x39), the
+ * master's gain on that mix (the slaves ignore it), and it is handled as one of the FX bytes. "FX"
+ * picks the part whose FX are heard: the edit buffer's FX bytes always hold that part's FX,
+ * whichever part is being edited, so the panel's FX menu shows and edits the FX that are heard. Each
+ * part's own FX bytes stay in its part_buf; capture() copies the edit buffer's FX there before they
+ * are replaced, and multi_pack puts the edited part's own FX back when the patch is saved.
  *
  * Switching Part, or changing a part's patch, must not cut the sound. Stock patch apply releases
  * every voice and resets the FX, so those changes use soft_apply instead: it runs the setters only
@@ -125,13 +126,14 @@ struct multi {
     u8 fx;                                  /* part whose FX are heard (0 in multis saved before FX) */
 };
 
-/* the patch's FX bytes in the order patch apply sets them, and their parameter IDs */
-#define N_FX 23
+/* the patch's FX bytes (with Patch Gain, +0x39) in the order patch apply sets them, and their
+ * parameter IDs */
+#define N_FX 24
 #define MOD_SLOTS 0x68                      /* 8 mod slots of 3 bytes: source, destination, depth */
-static const u8 fx_off[N_FX] = { 0x29, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44,
-                                 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F };
-static const u8 fx_id[N_FX] = { 0x37, 0x29, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
-                                0x8A, 0x8B, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91, 0x92, 0x93, 0x94 };
+static const u8 fx_off[N_FX] = { 0x29, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43,
+                                 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F };
+static const u8 fx_id[N_FX] = { 0x37, 0x77, 0x29, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
+                                0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91, 0x92, 0x93, 0x94 };
 
 static struct multi cur;
 static u8 active, focus, alt_next, loading, a_hi, a_lo, b_hi, b_lo;
@@ -313,7 +315,7 @@ void multi_pack(u8 *out)
 
 static int is_fx(int off)
 {
-    return off == 0x29 || (off >= 0x3A && off <= 0x4F);
+    return off == 0x29 || (off >= 0x39 && off <= 0x4F);
 }
 
 /* patch apply without its voice release, FX reset and arp release: only changed bytes, FX untouched */

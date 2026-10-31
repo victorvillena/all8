@@ -175,9 +175,11 @@ python3 tools/carbon_cobalt.py build --no-multi firmwares/carbon firmwares/cobal
 - **Part** (A/B) chooses which part you edit: the screen shows that part's patch, and knob and menu edits
   change only that part. Save a part's edits with Save Patch while it is selected.
 - **FX** (A/B) chooses whose effects you hear. The FX run once, on the mix of both parts, so one patch's
-  FX settings apply to the whole multi. The FX menu always shows and edits the FX you hear, whichever
-  part is selected. FX edits belong to the FX part's patch: select that part to save them with Save Patch.
-  Saving the other part keeps its own FX. The FX choice is stored in the multi; older multis load with A.
+  FX settings apply to the whole multi. Patch Gain is a gain on that mix as well, so it also comes from
+  the FX part. The FX menu and Patch Gain always show and edit the values you hear, whichever part is
+  selected. FX and Patch Gain edits belong to the FX part's patch: select that part to save them with Save
+  Patch. Saving the other part keeps its own FX and Patch Gain. The FX choice is stored in the multi;
+  older multis load with A.
 - Load Seq, Save Seq and Init Seq become **Load Multi**, **Save Multi** and **Init Multi** (multis 0–98, stored
   in the sequence slots). Old sequences load as the default multi (patches 000 and 001, Stack).
 - Loading a multi turns Multi on. Loading any patch turns it off and returns to the normal 8-voice mode.

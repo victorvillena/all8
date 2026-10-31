@@ -872,7 +872,11 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   the other, blended by Voice Width +0x5E), then runs the three FX slots (types 0x20400705–707, one state
   object per type) and drives the codec over SSC. The FX state is computed from the edit buffer's FX bytes
   by the setter (type 0x43CF48(slot, type), parameters 0x426B54(slot, n), FX Mode 0x41D4F4).
-- FX part: the edit buffer's FX bytes (+0x29, +0x3A–+0x4F) always hold the FX part's FX. They are re-run the
+- Patch Gain (+0x39, ID 0x77) is a master gain on the mix: its setter case (0x43171C) stores the byte and
+  calls 0x4280B4, which computes the float at 0x204008CC from it, the voice mode (0x20403384) and
+  0x2040E517 (clamped to 0–9.5). The slave setter ignores ID 0x77 (default case). So in a multi it can only
+  come from one part; the glue handles it as an FX byte, so it follows the FX part.
+- FX part: the edit buffer's FX bytes (+0x29, +0x39 Patch Gain, +0x3A–+0x4F) always hold the FX part's FX. They are re-run the
   way patch apply does: FX reset 0x426B24, then setter 0x43014C(id, val, 1) in offset order. The glue
   copies the edit buffer's FX to the FX part's buffer before replacing them. The save-patch pack
   (literal 0x43E6BC → multi_pack) puts the edited part's own FX back. The patch dumps that send the edit
@@ -921,14 +925,15 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   shows nothing for them.
 - Checked in emulation (unicorn, `uv run --with unicorn`): multi load, note routing in all four modes, edit
   masking per part, part switch, patch change, leaving the multi, boot, the slot 99 guard, the FX part
-  (running FX type, FX edits, part switches, save with each part's own FX, panel values); on the panel the
+  (running FX type, FX edits, part switches, save with each part's own FX, panel values; Patch Gain and the
+  master gain it sets, 2026-10-31); on the panel the
   encoder, value text, item draw, values from the master (no echo), stock records through the
   trampolines and Multi on/off (master: fields stored while off, on, off with the edited part and its own
   FX on both slaves, the 0xD9 reports, Arp Status kept by on and off; panel: Play press and release, Shift+Play press and release with
   0x20000208 = 1 and 2, button 20 + Play, Patch+Play, encoder, value text, value from the master, the
   Play LED through the stock refresh and stock LED writes). **Not yet tried on hardware.**
 - Limits: each part plays 4-voice poly, and the patches' Voice Mode (and polychain voices 8–15) are ignored
-  while a multi is active. Master-level settings other than the FX (arp, Voice Width, …) follow the edit
+  while a multi is active. Master-level settings other than the FX and Patch Gain (arp, Voice Width, …) follow the edit
   buffer, so they come from the part chosen by Part. The sequencer engine is still there without a menu; at boot it is initialised instead of loaded.
   Part edits live in RAM until saved with Save Patch.
 
