@@ -48,8 +48,8 @@ Multi (replaces the sequencer; leave it out with --no-multi). Details in NOTES.m
           repointed.
   panel   tools/glue/multi_panel.c: eight new records in the Seq menu; hooks on the encoder, the
           value text, the parameter setter and the LED setter; Seq strings renamed to Multi; Play
-          turns the multi on or off and its LED shows it; Shift+Play does nothing. A connected editor
-          gets and sets the multi settings as NRPN 37:0-37:9 (link IDs 0xD0-0xD9, value in CC 38).
+          turns the multi on or off and its LED shows it; Record (Shift+Play on the 8M) switches Part
+          between A and B; Shift+Play does nothing elsewhere. A connected editor gets and sets the multi settings as NRPN 37:0-37:9 (link IDs 0xD0-0xD9, value in CC 38).
 
 Usage:
   carbon_cobalt.py build [--no-multi] <Carbon8 1.1 syx dir> <Cobalt8 2.1 syx dir> <out dir>
@@ -863,9 +863,14 @@ class CarbonPanel:
     # replaces it with bl mp_play ; b PRESS_DONE
     PLAY_PRESS = 0x432C08
     PRESS_DONE = 0x432C34
-    # the same case with Shift held: on panels where 0x20000208 is 2 it toggles seq Record (ID 0x48)
-    # here (ldr r3,=0x20000208 ; ldrb r3,[r3]); the tool branches to PRESS_DONE instead
-    SHIFT_PLAY_PRESS = 0x4331CC
+    # the same case with Shift held: on panels where 0x20000208 is 2 (no Record button: 8M) it toggles
+    # seq Record (ID 0x48) here, after that test (ldr r7,=seq Record ; ldr r3,=setter); the tool
+    # replaces it with bl mp_record ; b PRESS_DONE. Elsewhere Shift+Play still does nothing.
+    SHIFT_PLAY_PRESS = 0x4331D6
+    # case 22 (Record; it does nothing where 0x20000208 is 2): with no Shift, Patch or button 20 held it
+    # toggles seq Record here (ldr r7,=seq Record ; ldr r3,=setter); the tool puts bl mp_record ;
+    # b PRESS_DONE there
+    RECORD_PRESS = 0x432F6A
     # button release handler 0x433674, case 21 (Play): with Shift held (and the stock guards passed)
     # it toggles seq lane 2's Status here (ldr r3,=0x2000016C ; ldrb r2,[r3,#1]); the tool branches
     # to RELEASE_DONE instead
@@ -999,13 +1004,15 @@ def patch_panel(panel, cobalt_panel, multi=True):
         syms["multi_glue"] = gsyms
         check(u32(img, P.DUMP_LAST_CALL) == P.EXTERNS["mp_dump_stock"], "editor dump literal")
         struct.pack_into("<I", img, P.DUMP_LAST_CALL - BASE, gsyms["mp_dump"] | 1)
-        expect(img, P.PLAY_PRESS, "744b1b78002b", "Play press")
-        s = Asm(P.PLAY_PRESS)
-        s.bl(gsyms["mp_play"])
-        s.b(P.PRESS_DONE)
-        put(img, P.PLAY_PRESS, s.assemble())
-        for addr, done, old, what in ((P.SHIFT_PLAY_PRESS, P.PRESS_DONE, "6e4b1b78", "Shift+Play press"),
-                                      (P.SHIFT_PLAY_RELEASE, P.RELEASE_DONE, "814b5a78", "Shift+Play release"),
+        for addr, old, func, what in ((P.PLAY_PRESS, "744b1b78002b", "mp_play", "Play press"),
+                                      (P.RECORD_PRESS, "594f4d4b", "mp_record", "Record press"),
+                                      (P.SHIFT_PLAY_PRESS, "774f6e4b", "mp_record", "Shift+Play press")):
+            expect(img, addr, old, what)
+            s = Asm(addr)
+            s.bl(gsyms[func])
+            s.b(P.PRESS_DONE)
+            put(img, addr, s.assemble())
+        for addr, done, old, what in ((P.SHIFT_PLAY_RELEASE, P.RELEASE_DONE, "814b5a78", "Shift+Play release"),
                                       (P.LINKED_SEQ_PENDING, P.LINKED_SEQ_DONE, "97f85f30", "Linked Sequence")):
             expect(img, addr, old, what)
             s = Asm(addr)

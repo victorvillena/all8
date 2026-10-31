@@ -6,7 +6,9 @@
  * encoder on one of them updates mp_vals and queues the new value for the master. The master answers a
  * multi load with the same IDs, which arrive through the panel's parameter setter, and reports Multi off
  * when a patch load ends the multi. Pressing Play turns the multi on or off (mp_play, called from Play's
- * press case in place of the sequencer start/stop), and the Play LED shows it (mp_led).
+ * press case in place of the sequencer start/stop), and the Play LED shows it (mp_led). Record (its own
+ * button, or Shift+Play on panels without one) switches Part between A and B (mp_record, called in place
+ * of the sequencer's Record on/off).
  *
  * A connected editor (MODALapp) sees the same values as NRPN 37:0-37:9 (link IDs 0xD0-0xD9, value in
  * CC 38): the panel sends them when they change here or arrive from the master, and after its answer to
@@ -26,6 +28,7 @@
  *   mp_init      runs once at reset, before main()
  *   mp_led       0x4163E4 LED setter (led, mode): the Play LED follows Multi
  *   mp_play      Play pressed (without Shift, or button 20, held)
+ *   mp_record    Record pressed (without Shift, Patch or button 20 held), or Shift+Play where that is Record
  *   mp_dump      the last call of the answer to the editor's state request (0x4211C8)
  */
 #include <stdint.h>
@@ -237,9 +240,19 @@ void mp_led(int led, int mode)
     mp_orig_led(led, mode);
 }
 
-void mp_play(void)
+static void flip(int v)
 {
-    set(V_ON, !mp_vals[V_ON]);
+    set(v, !mp_vals[v]);
     if ((u16)(mp_cur_record - FIRST_RECORD) < N_RECORDS)
         mp_redraw(mp_cur_record);
+}
+
+void mp_play(void)
+{
+    flip(V_ON);
+}
+
+void mp_record(void)
+{
+    flip(V_PART);
 }

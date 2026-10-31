@@ -885,9 +885,16 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   start/stop at 0x432C08 for a plain press, or Patch+Play when [0x20000208] != 2; the tool puts
   `bl mp_play ; b 0x432C34` there. mp_play flips Multi and queues 0xD9. Play with button 20 held (UI+8;
   Arp Status on) and Patch+Play when [0x20000208] == 2 (0x433432) keep their stock code.
-- Shift+Play does nothing. On press, with Shift held and [0x20000208] == 2, case 21 turns seq Record on or
-  off (setter 0x426D2C(0x48, 0 or 127), shown with 0x42012C); the tool puts `b 0x432C34` at 0x4331CC, right
-  after the Shift test. On release (0x433674, case 21 at 0x4336C6), with Shift held, [0x20000208] != 2,
+- Record switches Part. Case 22 (Record) returns at once when [0x20000208] == 2. Otherwise, with button 20
+  held it sets ID 0x47 (0x433400), with Patch held it goes to 0x433432, with Shift held it does nothing, and
+  else it turns seq Record on or off at 0x432F6A (setter 0x426D2C(0x48, 0 or 127), then 0x42542C and a popup).
+  On press, with Shift held and [0x20000208] == 2, case 21 does the same seq Record toggle at 0x4331D6.
+  The tool puts `bl mp_record ; b 0x432C34` at both. mp_record flips Part and queues 0xD0. Shift+Play with
+  [0x20000208] != 2 still ends at the stock test before 0x4331D6, doing nothing. So [0x20000208] == 2 is
+  the 8M, which has no Record button and uses Shift+Play for Record. The
+  release of Record (case 22 at 0x433B5C) is untouched: with button 20 held it clears ID 0x47, with Shift
+  it toggles seq lane 3's Status, as before.
+- Shift+Play's release: on release (0x433674, case 21 at 0x4336C6), with Shift held, [0x20000208] != 2,
   button 20 not held, [0x200050B1] == 0 and [0x2000CBA8+0x84] != 0xFE, it toggles seq lane 2's Status
   (0x2000016C+1 into ID 0x44, records 169–172) and shows record 170; the tool puts `b 0x43373E` at
   0x4336EE. [0x20000208] is 1 in .data and selects one of two button maps in 0x432AC4 (0x4434A0 /
@@ -930,7 +937,8 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   encoder, value text, item draw, values from the master (no echo), stock records through the
   trampolines and Multi on/off (master: fields stored while off, on, off with the edited part and its own
   FX on both slaves, the 0xD9 reports, Arp Status kept by on and off; panel: Play press and release, Shift+Play press and release with
-  0x20000208 = 1 and 2, button 20 + Play, Patch+Play, encoder, value text, value from the master, the
+  0x20000208 = 1 and 2, button 20 + Play, Patch+Play, Record (with 0x20000208 = 1 and 2, and with Shift,
+  Patch or button 20 held) and Shift+Play switching Part (2026-10-31), encoder, value text, value from the master, the
   Play LED through the stock refresh and stock LED writes). **Not yet tried on hardware.**
 - Limits: each part plays 4-voice poly, and the patches' Voice Mode (and polychain voices 8–15) are ignored
   while a multi is active. Master-level settings other than the FX and Patch Gain (arp, Voice Width, …) follow the edit

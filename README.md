@@ -167,13 +167,15 @@ python3 tools/carbon_cobalt.py build --no-multi firmwares/carbon firmwares/cobal
 - The sequencer menu becomes the **Multi** menu: Multi, Part, Patch A, Patch B, Mode, Split Note, Split Velo,
   FX. Patch A/B show the patch number and the start of its name.
 - **Multi** (Off/On) turns the multi on or off; **Play** does the same from anywhere, and its LED is lit
-  while the multi is on (Play no longer runs the sequencer, and Shift+Play does nothing). The other
+  while the multi is on (Play no longer runs the sequencer). The other
   settings can be changed while it is off and take effect when it is turned on. Turning it off keeps the
   selected part's patch (with your edits and its own FX) as the current patch on all 8 voices; this
   restarts the sound. Turning the multi on or off doesn't change the arpeggiator's status (Load Multi
   still takes it from the patch).
 - **Part** (A/B) chooses which part you edit: the screen shows that part's patch, and knob and menu edits
-  change only that part. Save a part's edits with Save Patch while it is selected.
+  change only that part. Save a part's edits with Save Patch while it is selected. **Record** (Shift+Play
+  on the 8M, which has no Record button) switches between A and B from anywhere. On the 8 and 8X,
+  Shift+Play does nothing.
 - **FX** (A/B) chooses whose effects you hear. The FX run once, on the mix of both parts, so one patch's
   FX settings apply to the whole multi. Patch Gain is a gain on that mix as well, so it also comes from
   the FX part. The FX menu and Patch Gain always show and edit the values you hear, whichever part is
