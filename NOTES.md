@@ -177,7 +177,7 @@ field: `min` is the bit position. The ID → offset mapping comes from each mast
 | +0B | Osc Mode (0x15, 0–112) | LFO3 Depth (0x0D) | LFO3 Depth (0x0D) |
 | +0C–+16 | AEG ADSR, FEG ADSR, Osc2 Tune/Fine, AEG Amount | = | = |
 | +17–+19 | Filter Morph / Cutoff / Reso (0x21–0x23) | = | Warp / Cutoff / Reso |
-| +1A–+26 | LFO1 Rate/Depth/Shape, FEG Amt, Octave, MEG ADSR, LFO2 Rate/Depth/Shape, MEG Amt | = (shape max 108) | = (shape max 126) |
+| +1A–+26 | LFO1 Rate, Depth, FEG Amt, LFO1 Shape (+1D), Octave, MEG ADSR, LFO2 Rate, Depth, MEG Amt, LFO2 Shape (+26) | = (shape max 108) | = (shape max 126) |
 | +27 | LFO1 Sync (0x34) | LFO1/2/3 Sync, bits 0/1/2 (0x34) | same as Cobalt |
 | +28 | LFO2 Sync (0x36) | LFO3 Mode (0x36, 0–84) | LFO1/2/3 Mode, 2 bits each at bits 0/2/4 (0x36) |
 | +29 | FX Clock Sync (0x37) | = | = |
@@ -1000,7 +1000,7 @@ It puts the new name, followed by a copy of "CA8", in the zero padding at the en
 (0x102A6A9B0–0x102A6C000), and rewrites the six instructions from 0x100C2A348:
 `str x9 (+0x08)`, `adrp/add x10, name`, `str x10 (+0x18)`, `add x10, #len+1`, `str x10 (+0x10)`.
 
-**Carbon editor: Core names, Contour labels, waveform** (`--cobalt-cores`, checked on hardware 2026-10-30):
+**Carbon editor: Core names, Contour labels, waveform** (`cobalt-cores`, checked on hardware 2026-10-30):
 - A header holds `static const char *[]` lists: 56 Core names, then 56 Contour knob names, then the XCore modes,
   LFO shapes and so on (first copy at 0x102A7B200). Each of the 258 compile units that include it builds its
   own `juce::StringArray` from them at startup: `mov w8, #0x1c0 ; mov x2, x8 ; adrp/add x1, table ;
@@ -1022,7 +1022,7 @@ It puts the new name, followed by a copy of "CA8", in the zero padding at the en
   names or Param A names. It puts a stub in front of 0x100DD02AC that renders Cores ≥ 56 by setting
   +0x5380 to Core − 56, calling 0x100DD021C and restoring it.
 
-**Carbon editor: filter Types** (`--cobalt-filters`, checked on hardware 2026-10-30):
+**Carbon editor: filter Types** (`cobalt-filters`, checked on hardware 2026-10-30):
 - Each of the same 258 compile units builds three filter Type lists at startup with variadic StringArray
   constructors (x1 = StringRef of the first name, x2–x7 and the stack for the rest): Argon's (`bl 0x10000B334`),
   Cobalt's (`bl 0x10000B3AC`: Reso LP, Balanced LP, Balanced HP, Balanced Phase, then the SVF/ladder types) and
@@ -1040,7 +1040,7 @@ It puts the new name, followed by a copy of "CA8", in the zero padding at the en
   call's arguments) plus Cobalt's four. It also puts a stub in front of 0x100DBCA80 that tail-calls 0x100DBC93C
   with Type − 34 for Types ≥ 34.
 
-**Carbon editor: Param B** (`--param-b`, checked on hardware 2026-10-30):
+**Carbon editor: Param B** (`param-b`, checked on hardware 2026-10-30):
 - The app talks to the Carbon editor's sections in firmware parameter IDs. A section sends an ID ≥ 0x80 by
   turning `B0 id value` into CC 99/98/38/6 with a copy of the firmware's ID → NRPN switch (one copy per compile
   unit: 0x100BFAE70 for patch dumps, 0x1009C8608 in the oscillator section, …; jump tables of 0x47 entries).
@@ -1066,7 +1066,7 @@ It puts the new name, followed by a copy of "CA8", in the zero padding at the en
   columns inwards and the knobs take columns 0–8 and 32–40, rows 14–32. On small screens the waveforms narrow
   to 7 columns and the knobs (4 × 6) go beside them.
 
-**Carbon editor: Multi panel** (`--multi`, checked offline only, 2026-10-30):
+**Carbon editor: Multi panel** (`multi`, checked offline only, 2026-10-30):
 - The editor (CarbonSection, constructor 0x1009F5C70, vtable 0x102AFB7F0) has a desktop grid of 60 × 48. Row 40,
   48 × 20, is shared by the Preset Manager (+0x300, 0x1009D4278), FX (+0x2C0), Sequencer (+0x2F8), Live (+0x2E8)
   and Settings (+0x308) panels, picked by the header buttons +0x378–+0x3A0 (Preset Manager, Modulation, FX,
@@ -1094,6 +1094,71 @@ It puts the new name, followed by a copy of "CA8", in the zero padding at the en
   0x1B58 zero-filled bytes at the end of __DATA (after __common at 0x102BFE4A8). The tool inserts a 0x4000-byte
   r-x segment `__MULTI` before __LINKEDIT (VM 0x102C00000, LINKEDIT moves up by 0x4000 in memory and in the
   file, with every linkedit offset) and puts the glue's globals at 0x102BFF000. codesign re-signs it.
+
+**Patch files and their model** (`cobalt-import`, checked offline only, 2026-10-31):
+- A patch file is one patch dump, 137 bytes: `F0 00 21 07 <model> 02 <bank> <slot> <128-byte record> F7`. Byte 4 is
+  the model (0x18 Argon8, 0x19 Cobalt8, 0x1D Carbon8), so it names the synth a file was made for. Bank/slot are
+  where it was stored (n / 100, n % 100). No name inside: the app takes it from the file name.
+- Carbon import: CarbonPresetSection::selectFilesForImport's FileChooser callback (std::function vtable
+  0x102AFB1A0, call operator 0x1009F02DC → 0x1009F0B48) collects the `*.syx` files into section + 0x5B8, then
+  0x1009DACFC asks for confirmation. Per file, 0x1009E1388 checks the size (0x89), reads the whole file into
+  `x29 − 0xA1` (`blr` [vtable +0x20] at 0x1009E156C), and requires F0 (0x1009E1574) and F7, the Modal ID
+  (0x10001C164), model 0x1D (0x1009E15B4, "' is not a CARBON SysEx message.") and type 02 ("' is not a CARBON
+  patch."). The name must be valid (0x10016C2B0); then bytes 1–135 are queued to be sent (0x10015ED40,
+  section + 0x518). The same function has the sequence and FX variants. It's the Carbon editor's only 137-byte
+  read (`mov w2, #0x89`; the others belong to the other models' sections). The shared code at 0x100169278 with
+  "' contains <model> … and cannot be imported as an Element patch." (model names 0x10016B5E0) is the
+  Element-family path; Carbon doesn't use it.
+- Cobalt 2.1 slave Mix (0x439D40): m = Mix · (1/127), Mix ≥ 126 → 1.0; the voice is `o1 + m·(o2 − o1)`.
+- Carbon 1.1 slave Level (0x41F3FC): Level · (1/127) (0x41F214) plus mod, × 255, linear interpolation in the
+  256-float curve 0x452298 (≈ cubic: index 128 ≈ 0.12); values ≥ 1.0 give 0.99006 (0x41F20C).
+- Conversion: hook 0x1009E1574 → stub → glue `cobalt_import` (tools/glue/app_import.c) at the end of __TEXT's
+  padding. Model → 0x1D; Alg +0x31/+0x32 → Core 56 + Alg (Alg clamped to 39); Param B +0x09/+0x0A →
+  +0x66/+0x67; Mix → Level1/Level2 = the Levels whose gains are closest to min(1, 2(1 − m)) and min(1, 2m) of
+  full (so Mix 63/64 → 127/127, Mix 0 → 127/0, Mix 108 → 84/127); XMod +0x08 = XCore +0x65 = 0. The rest below.
+- How the mappings were found: value names from each panel's value-to-text routine (Cobalt 0x41C888, Carbon
+  0x41BB4C, `(record index, value, out)`), mod destination names from 0x41C180 / 0x41B420 and source names
+  from 0x41BFF4 / 0x41B294 (`(value, out)`), all run in unicorn with `.data` copied as the reset handler does.
+  LFO waveforms and rates from the slaves' LFO code, also run in unicorn.
+- **Filter** (Cobalt record 15, Carbon 16): Cobalt 0–3 Reso LP, Balanced LP/HP/Phase → Stellite 34–37; 4–5
+  SVF LP/BP/HP, SVF LP/Notch/HP → 0–1; 6–30 the 25 L modes → 8–32 (same names, same order). Morph and Warp are
+  ID 0x21 at +0x17 on both. **Cutoff Scaling**: Cobalt 0 Legacy, 1 Relative, 2 Bipolar; Carbon 0 Relative,
+  1 Bipolar → 0, 0, 1 (see also "Cobalt filters on Carbon": Carbon s behaves like Cobalt s + 1).
+- **LFO patch bytes** (offset → ID tables, Cobalt master 0x453FEC, Carbon 0x452EE8; they differ only at +0x64
+  /+0x65): Rate +0x1A / +0x23 / +0x60, Depth +0x1B / +0x24 / +0x0B, Shape +0x1D / +0x26 / +0x61 (IDs 0x27,
+  0x32, 0x15), Sync bits 0/1/2 of +0x27 (both). Cobalt Mode: LFO1 +0x2A (ID 0x38), LFO2 +0x2B (0x39), LFO3
+  +0x28 (0x36), each 0–41 Retrig, 42–83 Free, 84 Sngl. Carbon: +0x28 (ID 0x36) packs the three Modes at bits
+  0/2/4 (0 Retrig, 1 Free, 2 Sngl; the panel's text routine takes the whole byte), and the same IDs 0x38/0x39
+  at +0x2A/+0x2B are LFO1/2 **Transform**, with LFO3 Transform at +0x64 (ID 0x0C). Transform shows value − 63;
+  the slave keeps value / 127 (setter 0x42A20E, LFO state +0xCC).
+- **LFO rate**: both slaves' rate setters (Cobalt 0x4116BC, Carbon 0x41A5BC, `(value, lfo)`) store the same
+  Hz for every value (0.0001 Hz at 0 … 18 Hz at 127) at voice entry +0. Both start voices at 1 Hz with
+  increment 1/48000 and advance 128 × increment per 128-sample block (Cobalt 128 samples per block, Carbon
+  64 values of 2 × increment at stride 2). With Sync on, both panels name the same 20 divisions over the same
+  value ranges (4 Bar at 0 … 1/64 at 114). So Rate and Sync are copied unchanged.
+- **LFO shape**: Cobalt's slave (0x41153C) turns Shape into one of 7 waveforms, 18 values each (0–17 … 90–107,
+  108), stored at LFO state +0x81 (0x2040D044 + 0x90·lfo); generator 0x412E8C switches to `fn(out, state, _)`:
+  0 sine 0x4118D4, 1 triangle 0x411AB8, 2 square 0x41249C, 3 ramp up 0x4120C0, 4 ramp down 0x4122A4, 5 S&H
+  with a short exponential slew 0x411C10, 6 S&H gliding linearly to each new value 0x411E48 (random seed at
+  state +0x7C, LCG multiplier 0xB5F99). Carbon's (0x41A768) takes Shape / 9 (clamped 14) → state +0xD5
+  (0x2042EA84 + 0xE4·lfo), so the 9 values of a Shape sound the same; generator 0x41DBE0 switches over 15
+  `fn(out, state, _, voices)` (Sine-Saw 0x41B35C … S+H Slewed 0x41D17C; seed at +0xD0). Rendered at Transform
+  63, Sine-Saw/Sine PW are a sine, the three Tri shapes a triangle, the Ramp> and Ramp< shapes plain ramps, Sqr
+  Leaky a square (Sqr PWM the same square inverted), S+H Ramped plain steps and S+H Slewed a linear glide. Best
+  fits (64 points per cycle): sine → Sine-Saw within 0.03, triangle → Tri Vari within 0.023, square → Sqr
+  Leaky, ramps → Ramp> / Ramp< Shaped within 0.01 except 1–2 samples at the jump (half a sample later on
+  Carbon). The S&H pair is matched by kind (their random sequences differ): Cobalt 5 → S+H Ramped, Cobalt 6 →
+  S+H Slewed. The converter writes the middle of each Carbon range (4, 22, 58, 67, 94, 121, 126).
+- **Mod matrix**: sources are the same on both (0 LFO1, 1 LFO2, 2 LFO3, 3 MEG, 4 Note, 5 Velo, 6 Expr, 7 AftT,
+  8–11 JS X+/X−/Y+/Y−). Destinations: 0–1 Osc1/2 A = Contour, 5–15 Osc1/2 Pitch and LFO1–3 Rate/Shape/Depth are
+  the same; Carbon inserts LFO1–3 Transform at 16–18, so Cobalt 16–54 (Filter Cutoff, Reso, Morph, FEG/AEG/MEG
+  ADSR + Amount, Voice Glide, Global Pitch, FX Amount, FX1–3 A–F) are Carbon 19–57. Cobalt 2 Osc Mix, 3/4 Osc1/2
+  B have no Carbon equivalent (Carbon 2–4 are XMod, Osc1/2 Level). Depth is 63 = 0 on both. The converter:
+  Mix → Osc2 Level, plus (same source, Osc1 Level, 126 − depth) in the first free slot; Param B slots cleared
+  to (7F, 7F, 3F).
+- Not converted: LFO Shape modulation steps through 7 waveforms on Cobalt and 15 on Carbon, so a mod slot on a
+  Shape destination sweeps different shapes. The S&H waveforms are matched by kind only. Mix modulation needs
+  a free slot to keep both directions. Allowed source/destination pairs (Argon has a table) weren't compared.
 
 ## Feature differences (first pass: panel UI strings unique to each model)
 

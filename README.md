@@ -134,7 +134,7 @@ python3 tools/carbon_cobalt.py filters    # Type number of each Cobalt filter
   Patch+XMod sets Free Run.
 - Param B goes out and comes in over MIDI (USB and DIN) as NRPN 36:13 (Osc1) / 36:14 (Osc2), value in CC 38,
   numbers Carbon 1.1 doesn't use. A connected editor gets it like the other parameters, so the patched app's
-  `--param-b` knobs follow the panel.
+  `param-b` knobs follow the panel.
 - Level, XMod, XCore, Drift, the mod matrix and the filters work on Cobalt Cores as on Carbon's. Contour
   modulation reaches Param A; Param B has no mod destination.
 - The oscillator waveform display uses Cobalt's own preview renderer. It redraws when Core or Contour
@@ -191,7 +191,7 @@ python3 tools/carbon_cobalt.py build --no-multi firmwares/carbon firmwares/cobal
   multi load, and when it connects. NRPNs 37:x it sends set them. Numbers Carbon 1.1 doesn't use. They go out
   the way the panel answers the app's state request, so other software on that port sees them too. The app
   sending them to the synth is checked on hardware (2026-10-30); the synth sending them, in emulation only. The
-  patched app's `--multi` panel uses them.
+  patched app's Multi panel (`multi`) uses them.
 
 All three components are patched. The tool needs the stock Carbon8 1.1 set and the stock Cobalt8 2.1 set
 (the Cobalt algorithms, previews, filter engine, filter curves and names are copied from it) and checks both by SHA-256. It uses only
@@ -241,20 +241,18 @@ copy of the app that accepts Carbon firmware on all three variants. The stock ap
 # Check that the installed app is the known version (MODALapp 3.0, build 51)
 python3 tools/modalapp_patch_macos.py check
 
-# Write ~/Applications/MODALapp Custom.app
-python3 tools/modalapp_patch_macos.py build
-
-# Show the synth under the name on a set's boot screen (here STELLITE8) instead of CARBON8
+# For Stellite: ~/Applications/MODALapp Custom.app, showing the synth under the name on the set's boot
+# screen (here STELLITE8), with every feature below
 python3 tools/modalapp_patch_macos.py build --set stellite/
 
-# ...or under any name
+# ...or under any name (without either, the app says CARBON8)
 python3 tools/modalapp_patch_macos.py build --device-name "STELLITE 8"
 
-# For Stellite: its name, and the Cobalt oscillators, filters and Param B in the Carbon editor
-python3 tools/modalapp_patch_macos.py build --set stellite/ --cobalt-cores --cobalt-filters --param-b
+# Leave features out with --no-<feature>, e.g. for an older Stellite without the multi over NRPN
+python3 tools/modalapp_patch_macos.py build --set stellite/ --no-multi
 
-# ...and the Multi panel in place of the Sequencer
-python3 tools/modalapp_patch_macos.py build --set stellite/ --cobalt-cores --cobalt-filters --param-b --multi
+# Only the 8M/8X fix, for stock Carbon 1.1 crossflashed to an Argon8M or Cobalt8X
+python3 tools/modalapp_patch_macos.py build --no-cobalt-cores --no-cobalt-filters --no-multi
 
 # Elsewhere, under another name, or replacing an earlier copy
 python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stellite.app" --name "MODALapp Stellite" --force
@@ -266,20 +264,24 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stelli
   directly (printable ASCII, up to 32 characters). Without either, the app says CARBON8.
 - Only the displayed name changes. The app still finds the synth by its USB port name (CARBON8), and its
   manual links and firmware update menus still point at Carbon8.
-- `--cobalt-cores` makes the Carbon editor follow Stellite's Cores 56–95 (Cobalt's 40 oscillators): the Core
+- The features below are all built in unless turned off with `--no-<feature>` (`build -h` lists them), so the
+  command stays the same as features are added. Turning off one that others need turns those off too, with a
+  note (`--no-cobalt-cores` also leaves out `param-b` and `cobalt-import`). They are for Stellite: on a
+  firmware without them, the editor offers controls the synth doesn't have.
+- `cobalt-cores` makes the Carbon editor follow Stellite's Cores 56–95 (Cobalt's 40 oscillators): the Core
   name, the Contour knob's label (Cobalt's Param A name, such as `Shape 1`) and the waveform, which the app draws
-  with its own Cobalt renderer. Checked on hardware (2026-10-30). Without `--param-b` the waveform is drawn with
-  Param B at 0. Only use it for firmwares that have these Cores: the editor offers Cores up to 95.
-- `--cobalt-filters` does the same for Stellite's filter Types 34–37 (Reso LP, Balanced LP, Balanced HP, Balanced
+  with its own Cobalt renderer. Checked on hardware (2026-10-30). Without `param-b` the waveform is drawn with
+  Param B at 0. The editor offers Cores up to 95.
+- `cobalt-filters` does the same for Stellite's filter Types 34–37 (Reso LP, Balanced LP, Balanced HP, Balanced
   Phase): the Type name and the filter graph, drawn by the app's Cobalt filter graph with Cutoff, Resonance and
   Warp. Checked on hardware (2026-10-30). The editor then offers Types up to 37.
-- `--param-b` (needs `--cobalt-cores`) adds a Param B knob to each oscillator, titled with the Core's Param B
+- `param-b` (needs `cobalt-cores`) adds a Param B knob to each oscillator, titled with the Core's Param B
   name (`Spread 1`; `Param B 1` on a Carbon Core). The knob sends NRPN 36:13 / 36:14 and follows the synth's
   Param B, from the panel and from patch loads, and the waveform is drawn with it. The waveforms and Core menus
   move inwards to make room, so the section is a bit tighter. It needs a Stellite build with Param B over
   NRPN (`carbon_cobalt.py` from 2026-10-30); with an older one the knobs neither send nor follow anything.
   Checked on hardware (2026-10-30).
-- `--multi` turns the Carbon editor's Sequencer panel into a Multi panel for Stellite's multi mode: one menu
+- `multi` turns the Carbon editor's Sequencer panel into a Multi panel for Stellite's multi mode: one menu
   each for Multi (Off/On), Part, Patch A, Patch B (000–499), Mode, Split Note, Split Velo and FX, as on the
   synth's Multi menu. The menus send NRPN 37:0–37:9 and follow the synth's values (panel edits, multi loads,
   and the state it sends on connecting). It needs a Stellite set built by a `carbon_cobalt.py` that sends the multi
@@ -297,6 +299,34 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stelli
   The glue (`tools/glue/app_multi.c`, compiled as `app_multi.json`) needs more room than the end of `__TEXT`
   has, so the tool adds a code segment to the copy. Checked offline only (2026-10-30): the copy is signed,
   launches, and the glue's links are checked by disassembly; not yet tried with the synth.
+- `cobalt-import` (needs `cobalt-cores`) lets the Preset Manager's Import (and Import Bank from Folder)
+  take Cobalt8 patch files (`F0 00 21 07 19 02 …`, 137 bytes) and converts each one to Stellite's format
+  before it goes to the synth:
+  - the model byte becomes Carbon's (`0x19` → `0x1D`);
+  - Osc1/Osc2 Alg 0–39 become Cores 56–95, the same oscillators;
+  - Param B moves from Cobalt's +0x09/+0x0A to Stellite's +0x66/+0x67;
+  - Mix becomes the two oscillator Levels. Cobalt crossfades between the oscillators, Carbon adds them at their
+    own Levels, so the louder oscillator gets full Level and the other keeps Cobalt's ratio to it, through
+    Carbon's Level curve. A centred Mix gives both full Level; Mix 0 gives Osc1 alone. XMod and XCore are set to
+    0 (a plain sum);
+  - the filter Type is renumbered (Reso LP and the Balanced types are Stellite's 34–37; SVF and the 25 L modes
+    are Carbon's own). Morph is Warp, the same byte. Cutoff Scaling Legacy becomes Relative;
+  - LFOs: Rate (free and synced) and Sync already mean the same on both. Each Cobalt waveform (sine, triangle,
+    square, ramp up, ramp down and its two S&H) becomes the Carbon Shape that draws the same waveform at
+    Transform 0 (Sine-Saw, Tri Vari, Sqr Leaky, Ramp> Shaped, Ramp< Shaped, S+H Ramped, S+H Slewed), and every
+    Transform is set to 0. The Modes (Retrig/Free/Sngl) move into Carbon's packed Mode byte;
+  - mod matrix: the destinations from Filter Cutoff on move up 3 places (Carbon has the three LFO Transforms
+    before them). Osc Mix becomes Osc2 Level, plus Osc1 Level with the opposite depth in a free slot when there
+    is one, so the modulation still shifts the balance. Osc1/Osc2 B slots are cleared: Param B has no mod
+    destination on Stellite.
+
+  Carbon files import as before; Argon files are still refused. The converter is C glue
+  (`tools/glue/app_import.c`, compiled as `app_import.json`). The value mappings were read from the Cobalt 2.1
+  and Carbon 1.1 firmwares (see NOTES.md, "Patch files and their model"). Checked offline only (2026-10-31): in
+  an emulator the glue matches the tool's Python version of the conversion (`convert_cobalt_patch`) on the
+  sample patches in `patches/` and 2,000 random ones, and the converted values name the same filter, Cutoff
+  Scaling, LFO Modes and mod sources and destinations in Carbon's panel code as the originals do in Cobalt's.
+  Not yet tried with the synth.
 
 - The stock app is found in `/Applications` by its bundle identifier, or given with `--app`. The tool checks it
   by version and by the SHA-256 of its arm64 code.
@@ -304,7 +334,7 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Stelli
   (`com.modalelectronics-wt.modalapp.custom`). It keeps its own settings and sandbox container, so patches and
   files saved in the stock app aren't visible from it, and App Store updates don't overwrite it.
 - After the App Store updates MODALapp, the tool refuses the new version until it's ported.
-- Apart from `--cobalt-cores`, `--cobalt-filters`, `--param-b` and `--multi`, the app's editor is unchanged.
+- Apart from these features, the app's editor is unchanged.
 
 ## Flashing a built set
 

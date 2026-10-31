@@ -34,7 +34,8 @@ GLUES = {                          # source -> CPU flags
     "cobalt_glue.c": M7_FPU,       # Carbon slave (Cortex-M7, float DSP code)
     "multi_master.c": M4_SOFT,     # Carbon master (Cortex-M7), integer code only
     "multi_panel.c": M4_SOFT,      # Carbon panel (Cortex-M4)
-    "app_multi.c": APP_ARM64,      # MODALapp's Carbon editor (modalapp_patch_macos.py --multi)
+    "app_multi.c": APP_ARM64,      # MODALapp's Carbon editor (modalapp_patch_macos.py, feature multi)
+    "app_import.c": APP_ARM64,     # MODALapp's Carbon Preset Manager (feature cobalt-import)
 }
 
 

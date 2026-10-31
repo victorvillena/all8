@@ -23,20 +23,30 @@ Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported
                    at the end of __TEXT. The port name the app looks for, the short name and the
                    lower-case name used in manual URLs stay CARBON8 / CA8 / carbon8. Checked on hardware
                    (2026-10-30).
-  cobalt-*         (with --cobalt-cores) the Carbon editor knows Cores 56-95 as Cobalt's 40 oscillators:
+  cobalt-*         (feature cobalt-cores) the Carbon editor knows Cores 56-95 as Cobalt's 40 oscillators:
                    their names in the Core lists, their Param A names on the Contour knobs, and their
                    waveforms, drawn by the app's own Cobalt renderer. For Stellite; with a firmware whose
                    Cores stop at 55, the editor would offer Cores the synth doesn't have.
-  filter-*         (with --cobalt-filters) the same for filter Types 34-37, Cobalt's four filters: their
+  filter-*         (feature cobalt-filters) the same for filter Types 34-37, Cobalt's four filters: their
                    names in the Type lists and their response in the filter graph.
-  paramb-*         (with --param-b, needs --cobalt-cores) a Param B knob per oscillator, titled with the
+  paramb-*         (feature param-b, needs cobalt-cores) a Param B knob per oscillator, titled with the
                    Core's Param B name, sent and received as NRPN 36:13 / 36:14 (Stellite's), and drawn in
                    the waveform. The Core menus and waveforms move inwards to make room. Checked on
                    hardware (2026-10-30).
-  multi-*          (with --multi) the Sequencer panel becomes Stellite's Multi panel: a menu for each multi
+  multi-*          (feature multi) the Sequencer panel becomes Stellite's Multi panel: a menu for each multi
                    setting, sent and received as NRPN 37:0-37:9. The glue (glue/app_multi.c) goes in a new
                    segment before __LINKEDIT. "Sequencer" / "Seq" labels say Multi, the Linked Seq menu is
                    gone, and the Preset Manager's multi list has no Seq Bank button or Export / Import.
+  import-*         (feature cobalt-import, needs cobalt-cores) the Preset Manager imports Cobalt8 patch
+                   files, converted by the glue (glue/app_import.c): the model byte becomes Carbon's, the
+                   Algs become Cores 56-95, Param B moves to Stellite's +0x66/+0x67, Mix becomes the two
+                   oscillator Levels (a centred Mix gives both full Level), and the filter Type, Cutoff
+                   Scaling, LFO Shapes and Modes (Transform 0) and mod destinations are renumbered. Carbon
+                   files import as before.
+
+Every feature is built in unless it's turned off with --no-<feature>. Turning one off also turns off
+the features that need it. The features are for Stellite; a firmware without Cores 56-95, filter Types
+34-37, Param B or the multi over NRPN gets editor controls the synth doesn't have.
 
 The copy gets its own bundle identifier and name, so it doesn't share preferences, its sandbox
 container or App Store updates with the stock app. It is signed ad hoc, without the App Store's
@@ -45,7 +55,8 @@ team entitlements.
 Usage:
   modalapp_patch_macos.py build [--app SRC.app] [--out DEST.app] [--name NAME]
                                 [--device-name TEXT | --set SET_DIR]
-                                [--cobalt-cores] [--cobalt-filters] [--param-b] [--multi]
+                                [--no-cobalt-cores] [--no-cobalt-filters] [--no-param-b]
+                                [--no-multi] [--no-cobalt-import]
   modalapp_patch_macos.py check [--app SRC.app]
 """
 import argparse
@@ -139,6 +150,7 @@ def fmov_d_x(dd, xn): return 0x9E670000 | xn << 5 | dd
 def fcvtzs_w(wd, dn): return 0x1E780000 | dn << 5 | wd
 def scvtf_d(dd, wn): return 0x1E620000 | wn << 5 | dd
 def blr(rn): return 0xD63F0000 | rn << 5
+def ldurb(rt, rn, imm): return 0x38400000 | (imm & 0x1FF) << 12 | rn << 5 | rt
 RET = 0xD65F03C0
 EQ, NE, HS, LO, HI = 0, 1, 2, 3, 8         # condition codes (HS/LO/HI unsigned)
 
@@ -260,7 +272,7 @@ def set_name(set_dir):
     return name + suffix
 
 
-# Cobalt Cores (--cobalt-cores). The Carbon editor names Core values with two lists of 56: the Core
+# Cobalt Cores (feature cobalt-cores). The Carbon editor names Core values with two lists of 56: the Core
 # names and the name of the Contour knob for each Core ("Sync Amount", ...). Both come from one
 # `static const char *[112]` in a header, so each of the 258 compile units that include it builds its
 # own juce::StringArray pair at startup:
@@ -275,7 +287,7 @@ def set_name(set_dir):
 # Carbon renderer, 0x100DD02AC, which looks up a 56-entry table. The graph also has the Cobalt
 # renderer (mode 1, 0x100DD021C: the same buffer, Cobalt algorithm numbers, Param A and B). A stub in
 # front of the Carbon renderer hands Cores 56-95 to it as algorithms 0-39. The Carbon editor only sets
-# the graph's first parameter (Contour), so without --param-b Param B reads 0.
+# the graph's first parameter (Contour), so without param-b Param B reads 0.
 COBALT_CORES = [   # (name as Stellite's panel shows it, Param A name, Param B name), from the Cobalt8 2.1 panel
     ("VA Sweep", "Shape", "Spread"), ("VA Crushed", "Shape", "Crush"), ("Spread Saw", "Weight", "Spread"),
     ("Spread Sqr", "Weight", "Spread"), ("Spread Tri", "Weight", "Spread"), ("PWM", "Width", "Spread"),
@@ -302,7 +314,7 @@ CARBON_RENDER = 0x100DD02AC                # sub sp, sp, #0x30 ; ...
 COBALT_RENDER = 0x100DD021C
 GRAPH_CORE = 0x5380
 
-# Cobalt filters (--cobalt-filters). Each of the same 258 compile units builds the Carbon filter Type
+# Cobalt filters (feature cobalt-filters). Each of the same 258 compile units builds the Carbon filter Type
 # list with a variadic StringArray constructor: x1 = StringRef "SVF LP/BP/HP", x2-x7 and 27 stack
 # arguments the other names, `bl 0x10000B604`. The filter section (constructor 0x10098000C) takes the
 # Type slider's items and range from it (0x100981150). Each of those calls is replaced by a stub that
@@ -321,7 +333,7 @@ FILTER_LIST_INIT = 0x10000B604
 CARBON_FILTER_RENDER = 0x100DBCA80         # sub sp, sp, #0x30 ; ...
 COBALT_FILTER_RENDER = 0x100DBC93C
 
-# Param B (--param-b). Stellite keeps each oscillator's Param B at patch +0x66 / +0x67 (parameter IDs
+# Param B (feature param-b). Stellite keeps each oscillator's Param B at patch +0x66 / +0x67 (parameter IDs
 # 0xB4 / 0xB7) and, from the build that adds it, sends and accepts it as NRPN 36:13 / 36:14 with the
 # value in CC 38 (carbon_cobalt.py, panel step 7). The app talks to the Carbon editor's sections in
 # firmware parameter IDs: a section sends an ID >= 0x80 by turning `B0 id value` into a CC 99/98/38/6
@@ -471,7 +483,7 @@ def filter_list_inits(data):
 
 def router_stub(a, addr, osc, multi_midi):
     """The editor MIDI router's call for CC 99/98/6/38: the section it went to, then the oscillator
-    section (Param B) and multi_midi(editor, message) (--multi)"""
+    section (Param B) and multi_midi(editor, message) (multi)"""
     addr["router-nrpn"] = a.pc
     a(ldr_x(9, SP, ROUTER_EDITOR), stp_pre(29, 30, -0x20), add_imm(29, SP, 0), stp(19, 9, 0x10), mov(19, 1))
     a.b(FN["section_midi"], link=True)
@@ -707,7 +719,7 @@ def editor_block(cores, filter_names, param_b=False, multi_midi=None):
     if param_b:
         param_b_stubs(a, addr, multi_midi)
     block = data + a.code()
-    if EDITOR_AT + len(block) > TEXT_PAD[1]:
+    if EDITOR_AT + len(block) > IMPORT_AT:
         sys.exit("the editor stubs don't fit in __TEXT's padding")
     return block, addr
 
@@ -784,7 +796,138 @@ def editor_patches(data, cores, filters, param_b=False, multi_midi=None):
     return patches
 
 
-# Multi (--multi). Stellite replaces the sequencer with a 2-part multi and exchanges its settings
+# Cobalt patch import (feature cobalt-import). The Carbon Preset Manager imports a patch file (Import, or
+# Import Bank from Folder) in 0x1009E1388: it reads the whole file into a 137-byte stack buffer at
+# x29 - 0xA1 (`blr` at 0x1009E156C), then requires F0 ... F7, the Modal ID, model 0x1D ("is not a
+# CARBON SysEx message") and type 02 ("is not a CARBON patch"), and sends bytes 1-135 on. It is the
+# Carbon editor's only 137-byte read. The first check, `ldurb w8, [x29, #-0xa1]` at 0x1009E1574, becomes
+# a call to a stub that passes the buffer to the glue (glue/app_import.c, cobalt_import), then does that
+# load. The glue turns a Cobalt8 patch dump (F0 00 21 07 19 02 <bank> <slot> <128 bytes> F7) into
+# Stellite's format in place and leaves anything else alone, so Carbon files import as before and Argon
+# files are still refused. What it converts (convert_cobalt_patch below does the same, for checking):
+#   - Model byte 0x19 -> 0x1D.
+#   - Osc1/2 Alg (+0x31/+0x32, 0-39) -> Core 56-95 (Stellite's Cobalt Cores, same order).
+#   - Osc1/2 Param B (+0x09/+0x0A) -> +0x66/+0x67, where Stellite keeps it.
+#   - Mix (+0x08): Cobalt crossfades o1 + m * (o2 - o1), m = Mix / 127 (126 and 127 -> 1; Cobalt 2.1
+#     slave 0x439D40). Carbon sums o1 * g(Level1) + o2 * g(Level2). The louder oscillator gets full
+#     Level and the other keeps Cobalt's ratio to it: relative gains min(1, 2(1 - m)) and min(1, 2m),
+#     so a centred Mix gives both full Level. XMod (+0x08 on Carbon) and XCore (+0x65) are set to 0,
+#     a plain sum.
+#   - Filter Type (+0x33) renumbered: Cobalt 0-3 -> 34-37, 4-5 -> 0-1, 6-30 -> 8-32. Morph and Warp are
+#     the same byte (+0x17). Cutoff Scaling (+0x63) Legacy/Relative/Bipolar -> Relative/Bipolar.
+#   - LFOs: Rate and Sync are the same on both. Shape: Cobalt's 7 waveforms -> the Carbon Shapes that
+#     render the same waveform at Transform 0. Mode: Cobalt's three bytes (+0x2A, +0x2B, +0x28) ->
+#     Carbon's packed +0x28; Transform (+0x2A, +0x2B, +0x64 on Carbon) 63, which is 0.
+#   - Mod matrix: destinations 16-54 move up 3 (Carbon has LFO1-3 Transform at 16-18); Mix -> Osc2
+#     Level, plus Osc1 Level with the opposite depth in a free slot; Param B slots are cleared.
+IMPORT_SITE = 0x1009E1574                  # ldurb w8, [x29, #-0xa1]: the buffer's first byte
+IMPORT_BUF = -0xA1                         # the 137-byte buffer, from x29
+IMPORT_AT = TEXT_PAD[1] - 0x600            # the end of __TEXT's padding, after the editor block
+COBALT_MODEL, CARBON_MODEL = 0x19, 0x1D
+N_COBALT_ALGS = 40
+# Carbon 1.1 slave: an oscillator's gain is the curve 0x452298 (256 floats) at Level / 127 * 255,
+# interpolated; Level 127 (1.0) is clamped to 0.99006. Gain x 10000 for Level 0-127:
+LEVEL_GAIN = [
+    0, 0, 8, 9, 10, 12, 13, 15, 17, 19, 21, 23, 26, 29, 32, 35, 39, 43, 47, 52, 57, 63, 69, 76, 83, 91,
+    99, 108, 117, 128, 139, 150, 163, 176, 191, 206, 222, 239, 257, 277, 297, 319, 342, 366, 391, 418,
+    447, 476, 508, 540, 575, 611, 649, 688, 729, 773, 818, 864, 913, 964, 1017, 1072, 1129, 1188, 1250,
+    1314, 1380, 1448, 1518, 1591, 1667, 1744, 1824, 1907, 1992, 2079, 2170, 2262, 2357, 2455, 2555,
+    2658, 2763, 2871, 2981, 3095, 3210, 3328, 3449, 3572, 3698, 3827, 3957, 4091, 4227, 4365, 4506,
+    4649, 4795, 4942, 5093, 5245, 5400, 5557, 5717, 5878, 6042, 6208, 6376, 6546, 6718, 6891, 7067,
+    7245, 7424, 7605, 7788, 7973, 8159, 8347, 8536, 8727, 8919, 9113, 9308, 9504, 9702, 9901,
+]
+# Carbon LFO Shape (value / 9 picks one of 15) for each Cobalt waveform (value / 18 picks one of 7):
+# sine, triangle, square, ramp up, ramp down, S&H, S&H glide -> Sine-Saw, Tri Vari, Sqr Leaky, Ramp>
+# Shaped, Ramp< Shaped, S+H Ramped, S+H Slewed, at the middle of their ranges
+LFO_SHAPES = [4, 22, 58, 67, 94, 121, 126]
+TRANSFORM_ZERO = 63
+MOD_SLOTS, EMPTY_SLOT = 0x68, (0x7F, 0x7F, 63)
+
+
+def mix_levels():
+    """(Level1, Level2) for each Cobalt Mix value"""
+    def level(rel):                             # the Level whose gain is closest to rel x full
+        return min(range(128), key=lambda n: (abs(LEVEL_GAIN[n] - rel * LEVEL_GAIN[127]), n))
+    out = []
+    for mix in range(128):
+        m = 1.0 if mix >= 126 else mix / 127
+        out.append((level(min(1.0, 2 * (1 - m))), level(min(1.0, 2 * m))))
+    return out
+
+
+def convert_cobalt_patch(dump):
+    """What the glue does to a 137-byte patch dump, in Python (for checking the glue against)"""
+    d = bytearray(dump)
+    if len(d) != 137 or d[:4] != b"\xF0\x00\x21\x07" or d[4] != COBALT_MODEL or d[5] != 2 or d[136] != 0xF7:
+        return d
+    rec = d[8:136]
+    d[4] = CARBON_MODEL
+    for off in (0x31, 0x32):
+        rec[off] = N_CARBON_CORES + min(rec[off], N_COBALT_ALGS - 1)
+    rec[0x66], rec[0x67] = rec[0x09], rec[0x0A]
+    rec[0x09], rec[0x0A] = mix_levels()[rec[0x08] & 0x7F]
+    rec[0x08] = rec[0x65] = 0
+    t = min(rec[0x33], 30)
+    rec[0x33] = 34 + t if t < 4 else t - 4 if t < 6 else t + 2
+    rec[0x63] = 1 if rec[0x63] >= 2 else 0
+    def mode(v): return 0 if v < 42 else 1 if v < 84 else 2
+    rec[0x28] = mode(rec[0x2A]) | mode(rec[0x2B]) << 2 | mode(rec[0x28]) << 4
+    rec[0x2A] = rec[0x2B] = rec[0x64] = TRANSFORM_ZERO
+    for off in (0x1D, 0x26, 0x61):
+        rec[off] = LFO_SHAPES[min(rec[off] // 18, 6)]
+    slots = [list(rec[MOD_SLOTS + 3 * i:MOD_SLOTS + 3 * i + 3]) for i in range(8)]
+    def empty(s): return s[0] == 0x7F or s[1] == 0x7F
+    mix = []
+    for s in slots:
+        if empty(s):
+            continue
+        if s[1] == 2:                           # Osc Mix -> Osc2 Level (+ Osc1 Level below)
+            s[1] = 4
+            mix.append(s)
+        elif s[1] in (3, 4) or s[1] > 54:       # Osc1/2 B: no destination on Stellite
+            s[:] = EMPTY_SLOT
+        elif s[1] > 15:
+            s[1] += 3
+    for m in mix:
+        free = next((s for s in slots if empty(s)), None)
+        if free is not None:
+            free[:] = [m[0], 3, max(0, 126 - m[2])]
+    rec[MOD_SLOTS:MOD_SLOTS + 24] = bytes(b for s in slots for b in s)
+    d[8:136] = rec
+    return d
+
+
+def import_block():
+    """(bytes at IMPORT_AT, stub address): the Mix -> Level tables, the glue, then the stub. The stub is
+    called in place of the load at IMPORT_SITE, with the caller's x29. The glue may use the
+    caller-saved registers: none is live after the read's blr."""
+    arm64_obj, glue = load_app_glue("app_import")
+    levels = mix_levels()
+    tables = bytes(l1 for l1, _ in levels) + bytes(l2 for _, l2 in levels)
+    text, addr = arm64_obj.link_object(glue, IMPORT_AT + len(tables), {"import_levels": IMPORT_AT})
+    text += bytes(-len(text) % 4)
+    a = Asm(IMPORT_AT + len(tables) + len(text))
+    stub = a.pc
+    a(sub_imm(0, 29, -IMPORT_BUF), stp_pre(29, 30, -0x10), add_imm(29, SP, 0))
+    a.b(addr["cobalt_import"], link=True)
+    a(ldp_post(29, 30, 0x10), ldurb(8, 29, IMPORT_BUF), RET)
+    block = tables + text + a.code()
+    if IMPORT_AT + len(block) > TEXT_PAD[1]:
+        sys.exit("the import glue doesn't fit in __TEXT's padding")
+    return block, stub
+
+
+def import_patches():
+    block, stub = import_block()
+    return [
+        Patch("import-block", IMPORT_AT, bytes(len(block)), block, "Cobalt patch converter (__TEXT padding)"),
+        Patch("import-hook", IMPORT_SITE, struct.pack("<I", ldurb(8, 29, IMPORT_BUF)),
+              struct.pack("<I", branch(IMPORT_SITE, stub, link=True)),
+              "Preset Manager import: Cobalt8 patch files converted to Carbon/Stellite"),
+    ]
+
+
+# Multi (feature multi). Stellite replaces the sequencer with a 2-part multi and exchanges its settings
 # with editors as NRPN 37:0-37:9 (carbon_cobalt.py). The Carbon editor's Sequencer panel (a
 # SequencerSubTab at editor + 0x2F8, created by the make_unique 0x100726454 that all editors share)
 # gets a Multi page on top of it: tools/glue/app_multi.c, linked into a new code segment that the tool
@@ -1001,12 +1144,40 @@ def cmd_check(args):
     seg = {"multi_midi": 0}
     seg.update({n: 0 for n in ("multi_subtab_new", "multi_attach", "multi-label", "preset-popup", "router-nrpn",
                                *SUBTAB_SLOTS.values())})
-    for p in PATCHES + name_patches("NAME") + editor_patches(data, True, True, True) + multi_patches(seg, False):
+    for p in (PATCHES + name_patches("NAME") + editor_patches(data, True, True, True) + import_patches()
+              + multi_patches(seg, False)):
         groups.setdefault(p.name, []).append(p)
     for name, ps in groups.items():
         states = sorted({patch_state(data, p) for p in ps})
         where = f"0x{ps[0].addr:X}" + (f" +{len(ps) - 1}" if len(ps) > 1 else "")
         print(f"  {name:16} {where:16} {'/'.join(states):8} {ps[0].what}")
+
+
+# The build's features, all on unless turned off with --no-<name>: (name, help, features it needs).
+# A feature comes after the ones it needs.
+FEATURES = [
+    ("cobalt-cores", "Carbon editor: Cores 56-95 are the Cobalt oscillators", ()),
+    ("cobalt-filters", "Carbon editor: filter Types 34-37 are the Cobalt filters", ()),
+    ("param-b", "Carbon editor: a Param B knob per oscillator (Stellite with Param B over NRPN)", ("cobalt-cores",)),
+    ("multi", "Carbon editor: the Sequencer panel becomes Stellite's Multi panel (Stellite with the multi "
+              "over NRPN)", ()),
+    ("cobalt-import", "Carbon Preset Manager: import Cobalt8 patch files, converted to Stellite's format",
+     ("cobalt-cores",)),
+]
+
+
+def features(args):
+    """The features to build: all but those turned off, and those that need one that is off"""
+    on = set()
+    for name, _, needs in FEATURES:
+        if getattr(args, "no_" + name.replace("-", "_")):
+            continue
+        off = [n for n in needs if n not in on]
+        if off:
+            print(f"note: no {name}: it needs {', '.join(off)}", file=sys.stderr)
+            continue
+        on.add(name)
+    return on
 
 
 def cmd_build(args):
@@ -1015,10 +1186,9 @@ def cmd_build(args):
     name = args.name
     if not name or "/" in name or ":" in name:
         sys.exit("--name: give a non-empty name without '/' or ':'")
-    if args.param_b and not args.cobalt_cores:
-        sys.exit("--param-b needs --cobalt-cores (Param B only does something on the Cobalt Cores)")
-    if args.multi and args.device_name is None and args.set is None:
-        print("note: --multi is for Stellite; give its name with --set or --device-name", file=sys.stderr)
+    feats = features(args)
+    if "multi" in feats and args.device_name is None and args.set is None:
+        print("note: the Multi panel is for Stellite; give its name with --set or --device-name", file=sys.stderr)
     device_name = set_name(args.set) if args.set else args.device_name
     out = args.out or os.path.join(DEFAULT_OUT, name + ".app")
     if os.path.abspath(out) == os.path.abspath(app):
@@ -1036,18 +1206,19 @@ def cmd_build(args):
         data = thin_arm64(app, exe_tmp)
         multi = []
         multi_midi = None
-        if args.multi:
+        if "multi" in feats:
             # the segment goes in before __LINKEDIT: nothing below it moves, so the other patches'
             # file offsets (VMA - 0x100000000) still hold
             seg_vm, seg_off = add_segment(data, MULTI_SEG, MULTI_SEG_SIZE)
-            block, addr = multi_block(seg_vm, router=not args.param_b)
+            block, addr = multi_block(seg_vm, router="param-b" not in feats)
             data[seg_off:seg_off + len(block)] = block
             print(f"  multi-segment: {MULTI_SEG} at 0x{seg_vm:X} ({len(block)} bytes of glue and stubs)")
-            multi = multi_patches(addr, router=not args.param_b)
+            multi = multi_patches(addr, router="param-b" not in feats)
             multi_midi = addr["multi_midi"]
         patches = PATCHES + (name_patches(check_name(device_name)) if device_name is not None else []) \
-            + (editor_patches(data, args.cobalt_cores, args.cobalt_filters, args.param_b, multi_midi)
-               if args.cobalt_cores or args.cobalt_filters else []) + multi
+            + (editor_patches(data, "cobalt-cores" in feats, "cobalt-filters" in feats, "param-b" in feats, multi_midi)
+               if feats & {"cobalt-cores", "cobalt-filters"} else []) \
+            + (import_patches() if "cobalt-import" in feats else []) + multi
         shown = set()
         for p in patches:
             if patch_state(data, p) != "stock":
@@ -1096,16 +1267,9 @@ def main():
     n = b.add_mutually_exclusive_group()
     n.add_argument("--device-name", help="name the app shows for a Carbon-based synth (default: CARBON8)")
     n.add_argument("--set", help="take that name from a Carbon-based set's boot screen (boot_screen.py)")
-    b.add_argument("--cobalt-cores", action="store_true",
-                   help="Carbon editor: Cores 56-95 are the Cobalt oscillators (Stellite)")
-    b.add_argument("--cobalt-filters", action="store_true",
-                   help="Carbon editor: filter Types 34-37 are the Cobalt filters (Stellite)")
-    b.add_argument("--param-b", action="store_true",
-                   help="Carbon editor: a Param B knob per oscillator (Stellite with Param B over NRPN; "
-                        "needs --cobalt-cores)")
-    b.add_argument("--multi", action="store_true",
-                   help="Carbon editor: the Sequencer panel becomes Stellite's Multi panel (Stellite with "
-                        "the multi over NRPN)")
+    for feat, what, needs in FEATURES:
+        b.add_argument("--no-" + feat, action="store_true",
+                       help=f"leave out {feat}: {what}" + (f" (needs {', '.join(needs)})" if needs else ""))
     c = sub.add_parser("check", help="verify the stock app and show the patch sites")
     c.add_argument("--app", help="stock MODALapp bundle (default: the one in /Applications)")
     args = ap.parse_args()
