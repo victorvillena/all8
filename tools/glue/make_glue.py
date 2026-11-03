@@ -34,7 +34,7 @@ GLUES = {                          # source -> CPU flags
     "cobalt_glue.c": M7_FPU,       # Carbon slave (Cortex-M7, float DSP code)
     "argon_glue.c": M7_FPU,        # Carbon slave: Argon wavetable oscillators
     "multi_master.c": M4_SOFT,     # Carbon master (Cortex-M7), integer code only
-    "argon_master.c": M4_SOFT,     # Carbon master: Argon oscillator types
+    "argon_master.c": M7_FPU,      # Carbon master: Argon oscillator types (WavMod previews: float)
     "multi_panel.c": M4_SOFT,      # Carbon panel (Cortex-M4)
     "argon_panel.c": M4_SOFT,      # Carbon panel: Argon oscillator types
     "app_multi.c": APP_ARM64,      # MODALapp's Carbon editor (modalapp_patch_macos.py, feature multi)

@@ -9,11 +9,18 @@
  *                stored byte and the slaves keep them
  *   am_preview   the 128-point wave the panel draws, for types 96..131: Argon's own preview table
  *                (Argon8 3.2 panel 0x44AAA8, 36 banks x 5 waves), crossfaded by Contour as Argon's
- *                panel does (wave c = Contour >> 5, weight (Contour & 31) / 32). WavMod isn't shown.
+ *                panel does (wave c = Contour >> 5, weight (Contour & 31) / 32). With a WavMod
+ *                (Param B * 33 >> 7, as on the slave) both waves first go through Argon's panel WavMod
+ *                (am_wavmod, copied from the Argon8 panel 0x418AA0) on floats, converted as that panel
+ *                does: (63 - point) / 31.5 - 1 in, (x + 1) * 0.5 * 63 out (truncated).
+ *   am_tan       the newlib tan the copied WavMod calls (soft double in r0:r1), only from Simplify
+ *                (modes 9 and 10) with the cutoffs 3200 and 1600 Hz: tan(fc * pi / 44100), the same
+ *                bits as newlib's.
  */
 #include <stdint.h>
 
 typedef uint8_t u8;
+typedef uint64_t u64;
 
 #define ID_XCORE    0xC6
 #define ID_HI1      0xDA
@@ -25,6 +32,36 @@ extern volatile u8 am_edit[128];                          /* 0x2043B9E4 */
 extern void am_orig_cc_in(int port, u8 *msg);
 extern void am_cc_send(int ch, int id, int val, int flags); /* 0x42AF48 */
 extern const u8 am_waves[N_BANKS][5][128];
+extern void am_wavmod(float *buf, int len, int mode);    /* Argon8 panel 0x418AA0, copied */
+extern float am_points[128];                             /* free RAM */
+
+u64 am_tan(u64 x)
+{
+    if (x == 0x3FCD2DD69613F104ull)                       /* 3200 * pi / 44100 */
+        return 0x3FCDB1FAAA8E2F02ull;
+    if (x == 0x3FBD2DD69613F104ull)                       /* 1600 * pi / 44100 */
+        return 0x3FBD4E5B083A8890ull;
+    return x;                                             /* not called with anything else */
+}
+
+static inline float fma(float a, float b, float c)        /* c + a * b, one rounding (vfma, as Argon) */
+{
+    __asm__("vfma.f32 %0, %1, %2" : "+t"(c) : "t"(a), "t"(b));
+    return c;
+}
+
+__attribute__((noinline)) static void wavmod_wave(u8 *out, const u8 *in, int mode)
+{
+    float *f = am_points;
+    for (int i = 0; i < 128; i++)
+        f[i] = fma((float)(63 - in[i]), 1.0f / 31.5f, -1.0f);
+    am_wavmod(f, 128, mode);
+    for (int i = 0; i < 128; i++) {
+        float y = (f[i] + 1.0f) * 0.5f * 63.0f;
+        unsigned u = y >= 63.0f ? 63 : y > 0.0f ? (unsigned)y : 0;
+        out[i] = (u8)(63 - u);
+    }
+}
 
 int am_full_type(int osc, int low)
 {
@@ -57,6 +94,14 @@ void am_preview(u8 *out, int type, int osc)
     int ct = am_edit[6 + (osc & 1)] & 0x7F;
     int c = ct >> 5, f = ct & 31;
     const u8 *a = am_waves[bank][c], *b = am_waves[bank][c + 1 < 5 ? c + 1 : 4];
+    int mode = (am_edit[0x66 + (osc & 1)] & 0x7F) * 33 >> 7;
+    u8 wa[128], wb[128];
+    if (mode) {
+        wavmod_wave(wa, a, mode);
+        wavmod_wave(wb, b, mode);
+        a = wa;
+        b = wb;
+    }
     for (int i = 0; i < 128; i++)
         out[i] = (u8)((a[i] * (32 - f) + b[i] * f + 16) >> 5);
 }

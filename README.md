@@ -133,14 +133,15 @@ python3 tools/iron.py filters    # Type number of each Cobalt filter
 - A new **Param B** entry follows Contour in the Osc1 and Osc2 menus (patch bytes +0x66/+0x67, saved with
   the patch). On a Cobalt Core it is titled with the algorithm's name for it (Spread, Sub, Asym, …).
   Shortcut: hold **Patch** and turn **Contour1** / **Contour2** to change Osc1 / Osc2 Param B, the same way
-  Patch+XMod sets Free Run.
+  Patch+XMod sets Free Run. Like Contour (and like Param B on the Cobalt8), turning it shows the oscillator's
+  waveform changing, titled `1 - Spread`, `2 - WavMod`, … (`1 - Param B` on a Carbon Core); in the menu it
+  shows the value, as Contour does.
 - Param B goes out and comes in over MIDI (USB and DIN) as NRPN 36:13 (Osc1) / 36:14 (Osc2), value in CC 38,
   numbers Carbon 1.1 doesn't use. A connected editor gets it like the other parameters, so the patched app's
   `param-b` knobs follow the panel.
 - Level, XMod, XCore, Drift, the mod matrix and the filters work on Cobalt Cores as on Carbon's. Contour
   modulation reaches Param A; Param B has no mod destination.
-- The oscillator waveform display uses Cobalt's own preview renderer. It redraws when Core or Contour
-  changes, not when only Param B changes.
+- The oscillator waveform display uses Cobalt's own preview renderer, with Param A and Param B.
 - Param B can't be recorded into the sequencer's parameter lanes and isn't touched by Randomise Patch.
 - Stock patches load unchanged (they hold 0 in +0x66/+0x67).
 - **Argon wavetables** (2026-11-03, checked in emulation only, not yet on hardware): types 96–131 are
@@ -149,8 +150,8 @@ python3 tools/iron.py filters    # Type number of each Cobalt filter
   Argon's WavMod, shown by name (Off, Derez 1, … Sign Sub; the 33 values are spread over 0–127). The tables
   are built by Argon's own code, so they are Argon's; they're played at Carbon's 96 kHz with Argon's
   octave mip selection. Changing the bank or WavMod rebuilds them, with an estimated 25 ms of silence on that
-  oscillator. The waveform display shows the bank's waves without the WavMod (as Argon's panel table has
-  them). Types 132–135 are kept for Argon's PWM and noise oscillators, not ported yet. Argon's OscMod modes
+  oscillator. The waveform display shows the bank's waves with the WavMod applied, computed by Argon's own
+  panel code (copied into the master). Types 132–135 are kept for Argon's PWM and noise oscillators, not ported yet. Argon's OscMod modes
   and Spread aren't ported either.
 - **Types above 127.** Patches keep bit 7 of each oscillator's type in XCore's byte (+0x65 bit 4 = Osc1,
   bit 5 = Osc2), so saved patches and SysEx dumps stay 7-bit; stock patches have those bits clear. Over MIDI,

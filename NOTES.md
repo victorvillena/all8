@@ -455,7 +455,10 @@ everything else to setter(id = cc, val). Whole patches go through the slave's ow
   sequencer lanes.
 - The oscillator waveform shown on the panel is computed by the **master** (0x42DAE4, from Core, Contour and
   per-Core tables 0x4806A4/0x452E08 of 56 entries) and sent as `F0 00 21 07 1D 7A <osc> <128 × 0–63> F7`
-  (0x42AA28). The panel requests it with CC 0xC0 (value 1/2 = osc). Cobalt's master has its own 40
+  (0x42AA28). The panel requests it with CC 0xC0 (value 1/2 = osc, 0 = stop; stored at 0x20420557). While
+  one is requested, the audio-block code (0x42910A) counts blocks in 0x20420558 and every 11th sets 0x20420559,
+  and the main loop (0x444078) then rebuilds and resends the preview, so the display follows any parameter the
+  renderer reads (Param B included) without a change notification. Cobalt's master has its own 40
   renderers `preview(out, A, B)` (switch 0x42D41C, code 0x423C18–0x427808, leaf functions). They are copied
   with their tables (traced over all A/B values: 0x44D4E4, 0x453CE8, 0x46D2CC–0x46F008, 0x470804–0x4710CC,
   0x4730CC–0x4736D0), constant `.data` 0x204001B0–0x20400AB4 (LMA 0x4741E4) and 0.3 KB of scratch RAM
@@ -474,6 +477,20 @@ everything else to setter(id = cc, val). Whole patches go through the slave's ow
   0x20000678, one of 0x20001FFC (record 204 + 4), counts `movw #0x109` at 0x41B134/0x42020E.
 - Menus are `.data` halfword lists of record indices, 60-byte slots, 0xFFFF-terminated (Osc1 0x44BA8C,
   Osc2 0x44BAC8, list at 0x44BA14 + 0x3C·n). New records 265/266 "Param B" (grp 1/2) go after Contour.
+- Record bytes: +0 enabled, +2 ID (u16), +5 max, **+6 display type when shown by a knob** (0x42012C finds the
+  record by ID), **+7 display type when edited in the menu** (encoder 0x42CDD0; 0xFF = use +6), +8 osc / group,
+  +9 name. Display types (switch in 0x424574): 3 value (0x421428), 4 oscillator wave (0x41D5EC), 5 envelope,
+  6 filter graph (0x424260), 7 0x41E130. Contour and Core are `04 03`: the wave from a knob, the value from the
+  menu; Cobalt's Param A and Param B records are `04 03` too. The Param B records were `03 FF` (the value
+  only) until 2026-11-03 and are now `04 03`.
+- Wave screen 0x41D5EC draws the 128 bytes at 0x200077F8 + osc·0x80 (the master's last preview for that
+  osc). Osc 2 for records 3 / 10 (0x41D5FA) and 4 / 12 (0x41D60E); the value comes from an ID switch
+  (0x41D624, one of the 20 below); the title (0x41D8B6) is `"%d - %s"` (0x44675C) with the Contour name for
+  2/3, the record name for 9/10, else the name alone. Record change 0x41F1FC(new): leaving a wave record
+  (2, 3, 4, 9, 10, 12: mask 0x587 on record − 2, at 0x41F6F6) for a non-wave one sends B0 C0 00; entering
+  2 / 9 sends B0 C0 01, 3 / 10 / 4 / 12 B0 C0 02 (0x41F450–0x41F46E), unless already current. The tool hooks
+  all three: records 265/266 count as wave records, ask for osc 1 / osc 2, draw osc 2's wave for 266, and are
+  titled `"%d - <B name>"` with the same names as the value screen's title hook below.
 - Value-to-text 0x41BB4C(record index, value, out): Core names (records 9/10) from 17-byte table 0x4478FC with
   a clamp at 0x41BD6E; extended to 96 names. The title for Contour (records 2/3) comes from 13-byte table
   0x445254 indexed by Core (literals 0x41E12C, 0x422554); extended with Cobalt's Param A names (Cobalt panel
@@ -496,6 +513,12 @@ everything else to setter(id = cc, val). Whole patches go through the slave's ow
   as the Level cases do (their shift layer is Core); stock has no Patch+Contour case. The tool replaces those
   two instructions with a `b.w` to a stub. If UI+0xD is set, the stub loads +0x66/+0x67, sets 0x200074D2, max 127, ID 0xB4/0xB7 → 0x435EA4. Otherwise it redoes the two
   loads and returns. The mod-destination table 0x444364 has 127 (none) for 0xB4/0xB7, as for Free Run.
+- Wave screen checked in unicorn (2026-11-03, scratchpad `test_wave.py`, both builds): record changes among
+  Tune1, Contour1/2, Core1, Warp and Param B 1/2 send the stock requests (Param B 1 like Contour1, 2 like
+  Contour2, B0 C0 00 on leaving for a non-wave record, nothing when staying); Patch+Contour1/2 through the knob
+  handler select record 265/266 with display type 4 and send B0 C0 01/02; the draw picks osc 2 only for 266
+  and titles `1 - Param B` (Carbon Core), `2 - Spread` (Cobalt), `2 - WavMod` with the WavMod name as value.
+  Not checked end to end: the panel ↔ master preview loop with a Param B change (on hardware).
 - Checked: boot copy, menus, names, title hook, and encoder edits of records 265/266 through the encoder
   handler 0x42CDD0 (updates +0x66/+0x67 and sends 0xB4/0xB7 through 0x42542C and 0x425EE4 exactly as a Core
   edit does). Knob handler in unicorn: Patch+Contour1/2 update +0x66/+0x67 (clamped 0–127), send 0xB4/0xB7 and
@@ -579,7 +602,7 @@ panel is padded to whole flash pages (see the hang report below). The wave displ
   (pool word 0x41F348). Each byte is 0–62 with 31 = zero; it is drawn as `63 - b`, so positive is up. The draw
   routine crossfades entry `c` and `c + 1` with `c = Wave >> 5` and weight `(Wave & 31) / 32`. One path first
   converts the 128 points to floats (`(63 - b) / 31.5 - 1`, RAM 0x2000E434 + slot·0x200) and runs them through
-  0x418AA1 (probably a WavMod preview).
+  0x418AA1, the WavMod (`wavmod(pts, 128, mode)`, ported to Iron's master: see "Argon oscillators on Carbon").
   - Factory entries for banks 0x18 and 0x1A–0x1F match the slave samples as `round((s / 32767 + 1) * 31)` at
     every 8th sample (±1). Entries for **0x19 and 0x20–0x23 don't match their slave waves or any other slave
     data**, so the stock display already differs from the sound there. The slave renderer copies those banks
@@ -804,6 +827,20 @@ bits 0–3 to 5 and keeps bits 4–5. Core clamps → 127. Preview hook: the typ
 96–131 use Argon's panel preview table (0x44AAA8, 23 KB copied), crossfaded `(a·(32−f) + b·f + 16) >> 5`
 with c = Contour >> 5. That table uses the master's byte convention (31 = zero, 0–63). Checked: Carbon/Cobalt
 previews unchanged, all 360 Argon cases correct, the ID paths in both builds.
+- WavMod on the preview (2026-11-03): with Param B's WavMod (`B·33 >> 7`) ≠ 0, both crossfaded waves first go
+  through Argon's panel WavMod `wavmod(float *pts, 128, mode)` (Argon panel 0x418AA0, code 0x4176E8–0x418D8C:
+  it and its 23 mode functions, reached through code pointers in its literal pools; 51 literal words, the same
+  set by a value scan as by recursive descent). Points in as `(63 − b)·(1/31.5) − 1` (one `vfma`) and out as
+  `trunc((x + 1)·0.5·63)`, clamped 0–63, b = 63 − that: the Argon panel's draw code 0x41F138–0x41F2F6. Data: a
+  1024-float half sine 0x446518 and sine 0x451600, scratch 0x2000B92C (one copy of the points) → master RAM
+  0x2045300C, points 0x20453210. It calls libgcc's f2d/dmul/ddiv/d2f through literals; Carbon's master has that
+  whole span (Argon 0x43BE64–0x43C85A) byte for byte at 0x446078, so the literals point there. Its one libm call
+  (0x4391A4, newlib **tan**, soft double) is only from Simplify (modes 9/10, `tan(fc·π/44100)` with fc 3200 /
+  1600, the one-pole coefficient); the glue's `am_tan` returns newlib's exact results for those two arguments
+  (checked: math.tan gives the same bits). The glue is now built for the M7 FPU (`argon_master.c`). Flash:
+  +14 KB (master free space after multi: 14 KB). Checked in unicorn against the Argon panel's own WavMod run on
+  its image: 36 banks × 32 modes × 2 (osc, Contour) = 2304 previews equal, both builds; the WavMod is
+  stateless between calls; B < 4 (WavMod 0) leaves the plain wave.
 
 **Panel** (`tools/glue/argon_panel.c`). The panel keeps the full type in its patch copy +0x31/+0x32.
 - Send queue 0x425EE4 (`send(id, value)`: a per-ID byte array 0x20006B18 and an ID list, flushed by 0x425654 as

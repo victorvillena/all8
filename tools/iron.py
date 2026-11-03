@@ -40,10 +40,12 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           readable through the parameter getter; patch loads apply +0x66 like any other byte.
           Filter Type clamp raised to 37.
           Argon (tools/glue/argon_master.c): IDs 0xDA / 0xDB set the type bits in +0x65 and go on
-          to the slaves; XCore edits keep them; previews of types 96-131 come from Argon's panel table.
+          to the slaves; XCore edits keep them; previews of types 96-131 come from Argon's panel table,
+          through Argon's panel WavMod (copied) when Param B sets one.
   panel   Type range 0-131 with Cobalt's and Argon's names; "Param B" entries in the Osc1/Osc2 menus; IDs
           0xB4/0xB7 handled like an ordinary 0-127 parameter everywhere the panel switches on IDs;
-          Patch+Contour1 / Patch+Contour2 turn Param B of Osc1 / Osc2. Param B goes out and comes in over
+          Patch+Contour1 / Patch+Contour2 turn Param B of Osc1 / Osc2, showing the waveform as Contour
+          does. Param B goes out and comes in over
           MIDI as NRPN 36:13 / 36:14 (value in CC 38), and is among the parameters sent to a connected
           editor.
           Filter Type range 0-37 with Cobalt's names; the filter graph draws types 34-37 with
@@ -666,6 +668,8 @@ class CarbonMaster:
     XCORE_CLAMP = 0x430642                 # cmp r6,#5 ; it ge ; movge r6,#5 (XCore, ID 0xC6, +0x65)
     CC_IN = (0x44027C, "38b50c46")         # parameter from the panel (msg): push {r3-r5,lr} ; mov r4,r1
     CC_SEND = 0x42AF48                     # send(ch, id, val, flags) to the slave / panel links
+    DOUBLE_SPAN = 0x446078                 # libgcc soft-double helpers (Argon panel 0x43BE64, same bytes)
+    WAVMOD_RAM = 0x20453000                # Argon WavMod scratch and points (free, below MULTI_RAM)
 
     # multi (tools/glue/multi_master.c)
     MULTI_RAM = 0x20454000                 # glue .bss (free RAM, above the preview scratch)
@@ -769,18 +773,59 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     waves_at = (at + 0xF) & ~0xF
     put(img, waves_at, waves)
     at = (waves_at + len(waves) + 0xF) & ~0xF
+    # Argon's panel WavMod for the previews: its code, tables and scratch RAM; the soft-double helpers it
+    # calls are already in the master, its tan is the glue's
+    A = ArgonPanel
+    lo, hi = A.DOUBLE_SPAN
+    double_at = M.DOUBLE_SPAN
+    check(get(img, double_at, hi - lo) == get(argon_panel, lo, hi - lo), "master soft-double helpers")
+    lo, hi = A.WAVMOD_CODE
+    wavmod_at = place(at, lo)
+    wm_moved = [(lo, hi, wavmod_at)]
+    put(img, wavmod_at, get(argon_panel, lo, hi - lo))
+    at = wavmod_at + hi - lo
+    for lo, hi in A.WAVMOD_TABLES:
+        at = place(at, lo)
+        wm_moved.append((lo, hi, at))
+        put(img, at, get(argon_panel, lo, hi - lo))
+        at += hi - lo
+    lo, hi = A.WAVMOD_RAM
+    wm_moved.append((lo, hi, place(M.WAVMOD_RAM, lo)))
+    points = (place(M.WAVMOD_RAM, lo) + hi - lo + 0xF) & ~0xF
+    check(points + 4 * 128 <= M.MULTI_RAM, "master RAM (Argon WavMod)")
+    tan_literals = []
+    lo, hi = A.WAVMOD_CODE
+    n = 0
+    for a in range(lo, hi, 4):
+        v = u32(argon_panel, a)
+        r = next((new + v - l for l, h, new in wm_moved if l <= v < h), None)
+        if v in A.DOUBLE_HELPERS:
+            r = double_at + v - A.DOUBLE_SPAN[0]
+        elif v == A.TAN:
+            r = 0
+            tan_literals.append(wavmod_at + a - lo)
+        if r is not None:
+            struct.pack_into("<I", img, wavmod_at + a - lo - BASE, r)
+            n += 1
+    check(n == A.WAVMOD_LITERALS and len(tan_literals) == 1, f"Argon WavMod literal count {n}")
+    at = (at + 0xF) & ~0xF
+
     cc_in_tramp = at
     at += 8
     glue = load_glue("argon_master")
-    externs = {"am_edit": M.EDIT, "am_cc_send": M.CC_SEND | 1, "am_waves": waves_at, "am_orig_cc_in": cc_in_tramp | 1}
+    externs = {"am_edit": M.EDIT, "am_cc_send": M.CC_SEND | 1, "am_waves": waves_at, "am_orig_cc_in": cc_in_tramp | 1,
+               "am_wavmod": (wavmod_at + A.WAVMOD - A.WAVMOD_CODE[0]) | 1, "am_points": points}
     text, asyms = thumb.link_object(glue, at, 0, externs)
     check(glue["sections"][".bss"][2] == 0, "Argon master glue has no RAM")
     put(img, at, text)
+    for a in tan_literals:
+        struct.pack_into("<I", img, a - BASE, asyms["am_tan"] | 1)
     at = (at + len(text) + 0xF) & ~0xF
     check(at <= M.FREE_END, "master free flash (Argon)")
     func, first = M.CC_IN
     hook(img, func, first, asyms["am_cc_in"], cc_in_tramp, hooked)
-    syms.update(argon_glue=asyms, argon_waves=waves_at)
+    syms.update(argon_glue=asyms, argon_waves=waves_at, argon_wavmod=wavmod_at + A.WAVMOD - A.WAVMOD_CODE[0],
+                argon_points=points)
 
     # stubs
     stub_at = M.STUB_AT
@@ -970,6 +1015,17 @@ class CobaltPanel:
 class ArgonPanel:
     PREVIEWS = 0x44AAA8                    # 36 banks x 5 waves x 128 points (0-62, 31 = zero): the wave display
     NAME_BLOCK = (0x449ED8, 0x44A020 - 0x449ED8)   # bank name strings
+    # the wave display's WavMod: wavmod(float *pts, int len, int mode) on the 128 points of each wave
+    WAVMOD = 0x418AA0
+    WAVMOD_CODE = (0x4176E8, 0x418D8C)     # it and the 23 mode functions it reaches through its literals
+    WAVMOD_TABLES = ((0x446518, 0x447518), (0x451600, 0x452600))   # 1024 floats each: half sine, sine
+    WAVMOD_RAM = (0x2000B92C, 0x2000BB2C)  # scratch copy of the points (len <= 128)
+    WAVMOD_LITERALS = 51                   # literal words pointing into the above, at the helpers or tan
+    # libgcc soft-double helpers the code calls through literals (f2d 0x43C124, dmul 0x43C1CC, ddiv 0x43C420,
+    # d2f 0x43C7BC), in a span the Carbon master has byte for byte at DOUBLE_HELPERS
+    DOUBLE_SPAN = (0x43BE64, 0x43C85A)
+    DOUBLE_HELPERS = (0x43C125, 0x43C1CD, 0x43C421, 0x43C7BD)
+    TAN = 0x4391A5                         # newlib tan (Simplify only): replaced by the glue's am_tan
 
 
 class CarbonPanel:
@@ -1017,6 +1073,27 @@ class CarbonPanel:
                                            # cmp r3,#0 ; beq.w Contour (else the shift layer: Core)
     CONTOUR_IDS = (0x10, 0x11)
     KNOB_SET = 0x435EA4
+    # wave screen: records of display type 4 (Contour, Core) draw the 128-point wave the master sends.
+    # Record change 0x41F1FC (r4 = new record, [r5] = current one): stock wave records are 2, 3, 4, 9, 10,
+    # 12 (mask 0x587 on record - 2). Leaving them for another record sends B0 C0 00 (stop); entering 2 / 9
+    # sends B0 C0 01 (osc 1's wave), 3 / 10 / 4 / 12 B0 C0 02.
+    WAVE_LEAVE = 0x41F6F6                  # subs r3,#2 ; uxth r3,r3 (r3 = current record), then the mask
+    WAVE_STOP = 0x41F71E                   # send B0 C0 00
+    WAVE_KEEP = 0x41F440                   # both wave records: go on to the new record's cases
+    WAVE_NONE = 0x41F436                   # the current record is no wave record
+    WAVE_ENTER = 0x41F468                  # bic r3,r4,#8 ; cmp r3,#4 ; beq.w WAVE_OSC2
+    WAVE_OSC2 = 0x41F686                   # unless current: send B0 C0 02
+    WAVE_OSC1 = 0x41FDA6                   # send B0 C0 01
+    WAVE_ENTERED = 0x41F472
+    # wave screen draw 0x41D5EC (r2 = record, r3 = patch, r0 = 0): osc 2 for 3 / 10 here, 4 / 12 below
+    WAVE_DRAW_OSC = 0x41D60E               # bic r1,r2,#8 ; cmp r1,#4 ; beq.w WAVE_DRAW_OSC2
+    WAVE_DRAW_OSC2 = 0x41D7B6              # [sp+0xc] = type +0x32, [sp+8] = 1
+    WAVE_DRAW_OSC1 = 0x41D618              # str r0,[sp,#8]
+    WAVE_TITLE = 0x41D8B6                  # subs r3,r1,#2 ; cmp r3,#1 ; bls.w (r1 = record): the title of
+    WAVE_TITLE_NEXT = 0x41D8BE             # Contour is "%d - <Contour name>", of Core "%d - Core", others
+    WAVE_TITLE_DONE = 0x41D8D8             # the record name; the text goes to sp+0x24, r7 points at it
+    TITLE_FORMAT = 0x44675C                # "%d - %s"
+    SPRINTF = 0x43AE31
     # filter Type (record 16, ID 0x2A, patch +0x33)
     TYPE_RECORD = 16
     TYPE_NAMES = 0x41BD00                  # value-to-text: cmp r1,#0x21 ; bhi.w TYPE_NAMES_DEFAULT ; tbh
@@ -1194,7 +1271,7 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     recs[t + 5] = MAX_FILTER
     new_index = {}
     for osc, (pid, off) in enumerate(zip(ID_PARAM_B, OFF_PARAM_B), 1):
-        rec = bytes([1, 0, pid, 0, 0, 127, 3, 0xFF, osc]) + b"Param B".ljust(23, b"\0")
+        rec = bytes([1, 0, pid, 0, 0, 127, 4, 3, osc]) + b"Param B".ljust(23, b"\0")   # display type 4: wave
         new_index[osc] = len(recs) // 32
         recs += rec
     if multi:
@@ -1440,6 +1517,115 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
         stub_at = emit(s.assemble(), 16)
         put(img, a, thumb.enc_b_w(a, stub_at))
         syms[f"contour_knob_{pid:x}"] = stub_at
+
+    # 5b. Param B shows the oscillator's wave, as Contour does (and as Param B does on Cobalt): its records
+    # have display type 4 (set above), they ask the master for the wave like Contour1 / Contour2, the wave
+    # screen draws osc 2's wave for Param B 2, and the title is "1 - <Param B name>"
+    b1, b2 = new_index[1], new_index[2]
+    cmp_rr = lambda rn, rm: 0x4280 | thumb.reg(rm) << 3 | thumb.reg(rn)   # cmp rn, rm (low registers)
+    expect(img, P.WAVE_LEAVE, "023b9bb2", "wave record mask")
+    expect(img, P.WAVE_LEAVE + 4, "0a2b", "wave record mask")
+    expect(img, P.WAVE_LEAVE + 10, "40f28752", "wave record mask")             # movw r2,#0x587
+    s = Asm((at + 15) & ~15)
+    for rec in (b1, b2):                                  # current record (r3)
+        s.movw("r2", rec)
+        s.h(cmp_rr("r3", "r2"))
+        s.bcond("eq", "current")
+    s.h(0x3B02, 0xB29B)                                   # subs r3,#2 ; uxth r3,r3
+    s.cmp("r3", 10)
+    s.bcond("hi", P.WAVE_NONE)
+    s.movw("r2", 0x587)
+    s.h(0xFA22, 0xF303, 0x07D9)                           # lsr.w r3,r2,r3 ; lsls r1,r3,#31
+    s.bcond("pl", P.WAVE_NONE)
+    s.label("current")
+    for rec in (b1, b2):                                  # new record (r4)
+        s.movw("r2", rec)
+        s.h(cmp_rr("r4", "r2"))
+        s.bcond("eq", "keep")
+    s.h(0x1EA3, 0xB29B)                                   # subs r3,r4,#2 ; uxth r3,r3
+    s.cmp("r3", 10)
+    s.bcond("hi", P.WAVE_STOP)
+    s.movw("r2", 0x587)
+    s.h(0x40DA, 0x07D3)                                   # lsrs r2,r3 ; lsls r3,r2,#31
+    s.bcond("mi", "keep")
+    s.b(P.WAVE_STOP)
+    s.label("keep")
+    s.b(P.WAVE_KEEP)
+    stub_at = emit(s.assemble(), 16)
+    put(img, P.WAVE_LEAVE, thumb.enc_b_w(P.WAVE_LEAVE, stub_at))
+    syms["wave_leave"] = stub_at
+
+    expect(img, P.WAVE_ENTER, "24f00803042b", "wave request")
+    check(thumb.decode_branch(*struct.unpack_from("<HH", img, P.WAVE_ENTER + 6 - BASE), P.WAVE_ENTER + 6)
+          == P.WAVE_OSC2, "wave request: osc 2")
+    expect(img, P.WAVE_OSC1, "b027c0260122", "wave request: osc 1")          # movs r7,#0xb0 ; movs r6,#0xc0 ; movs r2,#1
+    s = Asm((at + 15) & ~15)
+    s.movw("r2", b1)
+    s.h(cmp_rr("r4", "r2"))
+    s.bcond("eq", "osc1")
+    s.movw("r2", b2)
+    s.h(cmp_rr("r4", "r2"))
+    s.bcond("eq", P.WAVE_OSC2)
+    s.h(0xF024, 0x0308)                                   # bic r3,r4,#8
+    s.cmp("r3", 4)
+    s.bcond("eq", P.WAVE_OSC2)
+    s.b(P.WAVE_ENTERED)
+    s.label("osc1")                                       # as Contour1: ask unless it is the current record
+    s.h(0x882B, cmp_rr("r3", "r4"))                       # ldrh r3,[r5] ; cmp r3,r4
+    s.bcond("eq", P.WAVE_ENTERED)
+    s.b(P.WAVE_OSC1)
+    stub_at = emit(s.assemble(), 16)
+    put(img, P.WAVE_ENTER, thumb.enc_b_w(P.WAVE_ENTER, stub_at))
+    syms["wave_enter"] = stub_at
+
+    expect(img, P.WAVE_DRAW_OSC, "22f008010429", "wave screen osc")
+    check(thumb.decode_branch(*struct.unpack_from("<HH", img, P.WAVE_DRAW_OSC + 6 - BASE), P.WAVE_DRAW_OSC + 6)
+          == P.WAVE_DRAW_OSC2, "wave screen osc 2")
+    expect(img, P.WAVE_DRAW_OSC2, "93f832100391", "wave screen osc 2")       # ldrb.w r1,[r3,#0x32] ; str r1,[sp,#0xc]
+    s = Asm((at + 15) & ~15)
+    s.movw("r1", b2)
+    s.h(cmp_rr("r2", "r1"))
+    s.bcond("eq", P.WAVE_DRAW_OSC2)
+    s.h(0xF022, 0x0108)                                   # bic r1,r2,#8
+    s.cmp("r1", 4)
+    s.bcond("eq", P.WAVE_DRAW_OSC2)
+    s.b(P.WAVE_DRAW_OSC1)
+    stub_at = emit(s.assemble(), 16)
+    put(img, P.WAVE_DRAW_OSC, thumb.enc_b_w(P.WAVE_DRAW_OSC, stub_at))
+    syms["wave_draw_osc"] = stub_at
+
+    expect(img, P.WAVE_TITLE, "8b1e012b", "wave screen title")
+    expect(img, P.TITLE_FORMAT, b"%d - %s\0".hex(), "wave screen title format")
+    s = Asm((at + 15) & ~15)
+    for rec in (b1, b2):
+        s.movw("r2", rec)
+        s.h(cmp_rr("r1", "r2"))
+        s.bcond("eq", "param_b")
+    s.h(0x1E8B, 0x2B01)                                   # subs r3,r1,#2 ; cmp r3,#1
+    s.bcond("ls", thumb.decode_branch(*struct.unpack_from("<HH", img, P.WAVE_TITLE + 4 - BASE), P.WAVE_TITLE + 4))
+    s.b(P.WAVE_TITLE_NEXT)
+    s.label("param_b")                                    # the same name as the parameter's own title
+    s.h(0x9B03)                                           # ldr r3,[sp,#0xc] (the osc's type)
+    s.cmp("r3", N_CARBON_CORES)
+    s.bcond("ge", "named")
+    s.mov32("r3", P.NEW_RECORDS)
+    s.h(0xEB03, 0x1341, 0x3309)                           # add.w r3,r3,r1,lsl #5 ; adds r3,#9 (record name)
+    s.b("print")
+    s.label("named")
+    s.h(0x3B00 | N_CARBON_CORES)                          # subs r3, #56
+    s.h(0xEB03, 0x0243)                                   # add.w r2, r3, r3, lsl #1    (3k)
+    s.h(0xEB03, 0x0282)                                   # add.w r2, r3, r2, lsl #2    (13k)
+    s.mov32("r3", syms["param_b_names"])
+    s.h(0x4413)                                           # add r3, r2
+    s.label("print")
+    s.h(0xAF09, 0x4638, 0x9A02, 0x3201)                   # add r7,sp,#0x24 ; mov r0,r7 ; ldr r2,[sp,#8] ; adds r2,#1
+    s.mov32("r1", P.TITLE_FORMAT)
+    s.mov32("r4", P.SPRINTF)
+    s.blx("r4")
+    s.b(P.WAVE_TITLE_DONE)
+    stub_at = emit(s.assemble(), 16)
+    put(img, P.WAVE_TITLE, thumb.enc_b_w(P.WAVE_TITLE, stub_at))
+    syms["wave_title"] = stub_at
 
     # 6. filter types 34-37: names, setter and knob range, graph
     K = CobaltPanel
