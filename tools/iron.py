@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
-"""Build a Carbon8 1.1 firmware set with the 40 Cobalt8 2.1 oscillator algorithms as extra Cores and
-the four Cobalt filters Carbon lacks as extra filter types.
+"""Build Iron: a Carbon8 1.1 firmware set with the 40 Cobalt8 2.1 oscillator algorithms and the
+36 Argon8 3.2 wavetable banks as extra oscillator types, and the four Cobalt filters Carbon lacks as
+extra filter types.
 
 Cores 0-55 stay Carbon's own. Cores 56-95 are Cobalt's algorithms in Cobalt's order (VA Sweep ...
 Filt Noise). Each oscillator's Contour drives the algorithm's Param A, and a new "Param B" per
 oscillator (patch +0x66 / +0x67, parameter IDs 0xB4 / 0xB7) drives Param B. Carbon's Level, XMod,
 XCore, Drift, mod matrix and filters apply to Cobalt cores as they do to Carbon's.
+
+Types 96-131 are Argon's wavetable banks 0-35 (VA ... Retro 2). Contour is Argon's Wave (it crossfades
+the bank's 5 waves) and Param B picks Argon's WavMod (0-127 over its 33 values, shown by name).
+Types 132-135 are reserved for Argon's PWM and noise oscillators. A type above 127 can't be one 7-bit
+patch byte: patches keep bit 7 of each oscillator's type in XCore's byte (+0x65 bit 4 = Osc1, bit 5 =
+Osc2), the panel sends it as IDs 0xDA / 0xDB before the type, and MIDI carries types above 127 as
+NRPN 36:15 / 36:16 (CC 6 = bit 7, CC 38 = bits 0-6; CC 62 / 63 still select 0-127).
 
 Filter types 0-33 stay Carbon's own. Types 34-37 are Cobalt's Reso LP, Balanced LP, Balanced HP and
 Balanced Phase (Cobalt types 0-3). Cutoff, Reso, Warp (Cobalt's Morph), their mod destinations, key
@@ -23,16 +31,25 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           two tables. Carbon's dispatch for types > 7 goes to the glue, which decimates each voice's
           96 kHz buffer to 48 kHz and runs the engine for types 34-37 (Carbon's own wrapper for the
           rest). The Type clamp goes up to 37.
-  master  Core clamps raised to 95; ID 0xB4 stores +0x66 (0xB7 already stores +0x67); both are
+          Argon (NOTES.md, "Argon oscillators on Carbon"): its bank renderer, WavMod and mip builder
+          (154 functions) are copied with their tables (250 KB) and 359 literal words relocated. The
+          glue (tools/glue/argon_glue.c) takes the builder's level outputs into a 12 KB-per-wave
+          layout, reads them at 96 kHz the way Argon does, and keeps the types' bit 7. The Core
+          loader, setter and render hooks above go through it.
+  master  Core clamps raised to 127; ID 0xB4 stores +0x66 (0xB7 already stores +0x67); both are
           readable through the parameter getter; patch loads apply +0x66 like any other byte.
           Filter Type clamp raised to 37.
-  panel   Core range 0-95 with Cobalt's names; "Param B" entries in the Osc1/Osc2 menus; IDs
+          Argon (tools/glue/argon_master.c): IDs 0xDA / 0xDB set the type bits in +0x65 and go on
+          to the slaves; XCore edits keep them; previews of types 96-131 come from Argon's panel table.
+  panel   Type range 0-131 with Cobalt's and Argon's names; "Param B" entries in the Osc1/Osc2 menus; IDs
           0xB4/0xB7 handled like an ordinary 0-127 parameter everywhere the panel switches on IDs;
           Patch+Level1 / Patch+Level2 turn Param B of Osc1 / Osc2. Param B goes out and comes in over
           MIDI as NRPN 36:13 / 36:14 (value in CC 38), and is among the parameters sent to a connected
           editor.
           Filter Type range 0-37 with Cobalt's names; the filter graph draws types 34-37 with
           Cobalt's own curve renderers.
+          Argon (tools/glue/argon_panel.c): the panel keeps 8-bit types; hooks on the queue to the
+          master, the setter, MIDI out and the value text convert them (see the glue).
 
 Multi (replaces the sequencer; leave it out with --no-multi). Details in NOTES.md, "Multi":
   A multi puts patch A on slave 1 (voices 0, 2, 4, 6) and patch B on slave 2 (voices 1, 3, 5, 7), with
@@ -52,9 +69,9 @@ Multi (replaces the sequencer; leave it out with --no-multi). Details in NOTES.m
           between A and B; Shift+Play does nothing elsewhere. A connected editor gets and sets the multi settings as NRPN 37:0-37:9 (link IDs 0xD0-0xD9, value in CC 38).
 
 Usage:
-  carbon_cobalt.py build [--no-multi] <Carbon8 1.1 syx dir> <Cobalt8 2.1 syx dir> <out dir>
-  carbon_cobalt.py cores
-  carbon_cobalt.py filters
+  iron.py build [--no-multi] <Carbon8 1.1 syx dir> <Cobalt8 2.1 syx dir> <Argon8 3.2 syx dir> <out dir>
+  iron.py cores
+  iron.py filters
 """
 import argparse
 import hashlib
@@ -80,8 +97,11 @@ SHA256 = {
     ("cobalt", "panel"): "2bf96abfc7114188416900ede3102a58eae56385d034258c68919a68040bce7a",
     ("cobalt", "master"): "916b66a848e74231465d85e16077d330ef28dc26decfa1f68a8be8ebaa88115f",
     ("cobalt", "slave"): "cebc71da42281624cdaeab2efb7a2eb1e05ca4f6349b48a0da8582ac5676b915",
+    ("argon", "panel"): "d0919b01df9e203b068e2d7576a7f1016552ea8c33d5e0585475ed03d56f7d4e",
+    ("argon", "master"): "c2c6e8f46ecc8d8b9a43017691eddbe8c07e4f4c006e0ed8b7b7926aa519f701",
+    ("argon", "slave"): "31bf0dd43de5c4b6d5087ca7164923fb10e00bfa9d8a419531978a7c412c7f16",
 }
-FILES = {"carbon": "Carbon8_{}_1-1.syx", "cobalt": "Cobalt8_{}_2-1.syx"}
+FILES = {"carbon": "Carbon8_{}_1-1.syx", "cobalt": "Cobalt8_{}_2-1.syx", "argon": "Argon8_{}_3-2.syx"}
 TARGET = {"panel": 0, "master": 1, "slave": 2}
 
 N_CARBON_CORES = 56
@@ -94,7 +114,26 @@ COBALT_NAMES = [
     "Chaos Tri", "Fold Tri", "Filt Noise",
 ]
 N_CORES = N_CARBON_CORES + len(COBALT_NAMES)
-MAX_CORE = N_CORES - 1                     # 95
+FIRST_ARGON = N_CORES                      # types 96-131: Argon banks 0-35
+N_ARGON_BANKS = 36
+# types 132-135 are reserved for Argon's PWM, Clocked Noise, Sine Noise and Square Noise (not ported yet)
+N_TYPES = FIRST_ARGON + N_ARGON_BANKS      # 132
+MAX_TYPE = N_TYPES - 1                     # 131
+ID_TYPE_HI = (0xDA, 0xDB)                  # osc 1 / osc 2 type bit 7 (value 0/1), sent before the type
+XCORE_HI_BITS = 0x30                       # patch +0x65 bits 4 / 5: osc 1 / osc 2 type bit 7
+NRPN_TYPE = ((0x24, 15), (0x24, 16))       # osc 1 / osc 2 type above 127 on MIDI: CC 6 = bit 7, CC 38 = bits 0-6
+ARGON_BANK_NAMES = [
+    "VA", "002 1", "002 2", "002 3", "002 4", "Retro", "Math", "Formant", "Terrain", "Peaks", "Complex 1",
+    "Complex 2", "Harmonic 1", "Harmonic 2", "Jumble", "Perc", "Reso 1", "Reso 2", "Sweep", "Fold 1", "Fold 2",
+    "Fold 3", "Min", "Chaos", "Chew", "Grit", "Gnar", "Wicked", "Transient", "Feedback", "FM Organ", "Metal",
+    "Fat", "Filter", "Vsync", "Retro 2",
+]
+ARGON_WAVMODS = [                          # Argon's WavMod values 0-32 (Param B 0-127 maps onto them)
+    "Off", "Derez 1", "Derez 2", "Derez 3", "Crush 1", "Crush 2", "Resample 1", "Resample 2", "Resample 3",
+    "Simplify 1", "Simplify 2", "Dual Rect 1", "Dual Rect 2", "Tri Fold", "Sine Fold", "Shaper 1", "Shaper 2",
+    "Shaper 3", "Cubic PS", "Scrunch PS", "SineReadPS", "Ror PS", "Rubber", "WinAmpSyn", "Reso Sync", "HalfRect",
+    "HalfRectInv", "Shaped RM", "Symm Signs", "Mirror", "Half Rev", "Digital Wrap", "Sign Sub",
+]
 ID_PARAM_B = (0xB4, 0xB7)                  # osc 1, osc 2
 OFF_PARAM_B = (0x66, 0x67)
 NRPN_PARAM_B = ((0x24, 13), (0x24, 14))    # (MSB, LSB) on MIDI out and in; unused by Carbon 1.1
@@ -218,6 +257,32 @@ class CarbonSlave:
     FILTER_UPPER = 0x423409                # Carbon's wrapper for types 8-33 (L modes, Adj Phaser)
     FILTER_DISPATCH = 0x42601C             # block function: type <= 7 ? 0x424CFD : ldr r3,=FILTER_UPPER
     TYPE_CLAMP = 0x42A500                  # cmp r1,#0x21 ; ldr ; it ge ; movge r4,#0x21
+    RELOAD = 0x20406F57                    # u8[2]: set by the Core setters, the main loop then calls
+                                           # set_core(patch +0x31 / +0x32, 1, osc) (0x425FD2, 0x426002)
+    # Argon oscillators
+    ARGON_AT = 0x4A8000                    # glue, then the copied Argon code and data
+    FLASH_END = 0x500000                   # 1 MB part (ATSAMV70Q20)
+    ARGON_RAM = (0x20431AB0, 0x20440000)   # builder scratch + 2 wave slots (above the stack top 0x20431AA8)
+    ARGON_BSS = (0x20445000, 0x2045F000)   # glue .bss: 8 wave slots (audio DMA buffer at 0x2045F000)
+
+
+class ArgonSlave:
+    """Addresses in the Argon8 3.2 slave: the bank renderer 0x419228, WavMod 0x414038 and mip builder
+    0x41AA48 with everything they call (traced by recursive descent: 154 functions in two spans)."""
+    CODE = ((0x412E40, 0x41AC10), (0x44A744, 0x44D210))
+    DATA = (0x457BEC, 0x49648C)            # their tables, the 60 stored waves, the FFT instance and tables
+    DATA_LMA, DATA_VMA = 0x4964CC, 0x20400000
+    BANK_1B = (0x204005E8, 0x20402DEC)     # .data: bank 0x1B's samples (never written), copied from the LMA
+    # RAM the code uses: builder spectrum, complex buffer, wave buffer, WavMod scratch, mode per osc
+    RAM = ((0x20403920, 0x20405920), (0x2040A17C, 0x2040C180), (0x2040C9C0, 0x2040D9C0),
+           (0x2040DA78, 0x2040EA78), (0x2040A0D4, 0x2040A0D8))
+    LEVEL_PTRS = (0x2040058C, 0x204005C0)  # .data level pointers, read only by the two replaced outputs
+    N_LITERALS = 359                       # literal words pointing into the above (checked)
+    NOT_LITERALS = (0x414074, 0x44BB8C)    # words in range by chance: a tbh table, an untraced pool
+    BUILDER = 0x41AA48                     # builder(len, osc, bank)
+    OUTPUTS = ((0x41AC00, 0x41A99D, "ar_level"), (0x41AC08, 0x41A8F5, "ar_fixed"))   # builder literals
+    CFFT, FFT_INST, NORM, MODE = 0x44AE3C, 0x49366C, 0x41A894, 0x2040A0D4
+    FIXED_FIRST, FIXED_REST = 0x41A988, 0x483D18
 
 
 def check(cond, what):
@@ -257,10 +322,19 @@ def cobalt_alg_addresses(cobalt):
     return [algs[i] for i in range(40)]
 
 
-def hook(img, func, first, target, tramp_at):
+def hook(img, func, first, target, tramp_at, hooked=None):
     """Send calls of the stock function at func to target (same arguments). The stock function's
     first instruction(s), `first` (4 bytes, position independent), move to a trampoline at tramp_at
-    that then continues the stock code. Returns the trampoline's (Thumb) address."""
+    that then continues the stock code. Returns the trampoline's (Thumb) address.
+    With `hooked` (a dict kept per image), a function hooked before is chained instead: calls go to
+    the new target, and the returned address is the previous one, which the new target calls on."""
+    if hooked is not None and func in hooked:
+        prev = hooked[func]
+        put(img, func, thumb.enc_b_w(func, target & ~1))
+        hooked[func] = target | 1
+        return prev
+    if hooked is not None:
+        hooked[func] = target | 1
     expect(img, func, first, f"hooked function {func:#x}")
     s = Asm(tramp_at)
     s.raw(bytes.fromhex(first))
@@ -285,8 +359,89 @@ def load_glue(name="cobalt_glue"):
     return obj
 
 
-def patch_slave(carbon, cobalt):
-    """Return (patched Carbon slave image, {name: address}) with the Cobalt algorithms as Cores 56-95."""
+def place(at, src_addr, align=16):
+    """The first address >= at with the same offset as src_addr modulo align."""
+    return at + ((src_addr - at) % align)
+
+
+def copy_argon_slave(img, argon):
+    """Copy Argon's wavetable code and data into free flash, link the Argon glue, and relocate.
+    Returns the glue's symbols (and a few more)."""
+    C, A = CarbonSlave, ArgonSlave
+    syms = {}
+    # where each Argon range goes
+    at = C.ARGON_AT + 0x1000                         # glue text first, at ARGON_AT
+    moved = []
+    for lo, hi in A.CODE + (A.DATA,):
+        new = place(at, lo)
+        moved.append((lo, hi, new))
+        put(img, new, get(argon, lo, hi - lo))
+        at = new + hi - lo
+    lo, hi = A.BANK_1B
+    new = place(at, lo)
+    put(img, new, get(argon, A.DATA_LMA + lo - A.DATA_VMA, hi - lo))
+    moved.append((lo, hi, new))
+    at = new + hi - lo
+    check(at <= C.FLASH_END, "slave flash (Argon)")
+    syms["argon_end"] = at
+
+    ram = C.ARGON_RAM[0]
+    for lo, hi in A.RAM:
+        new = place(ram, lo)
+        moved.append((lo, hi, new))
+        ram = new + hi - lo
+    tab_a = (ram + 15) & ~15
+    check(tab_a + 2 * 2 * (3 * 1024 + 6 * 512) <= C.ARGON_RAM[1], "slave RAM (Argon scratch)")
+
+    def relocate(v):
+        for lo, hi, new in moved:
+            if lo <= v < hi:
+                return new + v - lo
+        return None
+
+    # literal words of the copied code
+    n = 0
+    for (lo, hi), (_, _, new) in zip(A.CODE, moved):
+        for a in range(lo, hi, 4):
+            if a in A.NOT_LITERALS:
+                continue
+            v = u32(argon, a)
+            r = relocate(v)
+            if r is None and A.LEVEL_PTRS[0] <= v < A.LEVEL_PTRS[1]:
+                r = v                                    # only in the two outputs the glue replaces
+            if r is not None:
+                struct.pack_into("<I", img, new + a - lo - BASE, r)
+                n += 1
+    check(n == A.N_LITERALS, f"Argon literal count {n}")
+    # the FFT instance's two table pointers
+    inst = relocate(A.FFT_INST)
+    for off in (4, 8):
+        struct.pack_into("<I", img, inst + off - BASE, relocate(u32(argon, A.FFT_INST + off)))
+
+    glue = load_glue("argon_glue")
+    externs = {
+        "ca_core": C.CORE, "ca_core_dirty": C.CORE_DIRTY, "ca_patch": C.PATCH, "ca_reload": C.RELOAD,
+        "ca_mod_ctrl": C.MOD_CTRL, "ca_mod_a": C.MOD_A, "ca_mod_b": C.MOD_B, "ca_route": C.ROUTE,
+        "ca_contour_mod_on": C.CONTOUR_MOD_ON, "ca_unipolar": C.UNIPOLAR,
+        "ar_builder": relocate(A.BUILDER | 1), "ar_cfft": relocate(A.CFFT | 1), "ar_fft_inst": inst,
+        "ar_norm": relocate(A.NORM | 1), "ar_mode": relocate(A.MODE), "ar_fixed_first": relocate(A.FIXED_FIRST),
+        "ar_fixed_rest": relocate(A.FIXED_REST), "ar_tab_a": tab_a,
+    }
+    text, gsyms = thumb.link_object(glue, C.ARGON_AT, C.ARGON_BSS[0], externs)
+    check(len(text) <= 0x1000, "Argon glue size")
+    check(C.ARGON_BSS[0] + glue["sections"][".bss"][2] <= C.ARGON_BSS[1], "slave RAM (Argon glue)")
+    put(img, C.ARGON_AT, text)
+    # the builder's two level outputs -> the glue
+    for lit, old, name in A.OUTPUTS:
+        repoint(img, relocate(lit), relocate(old), gsyms[name] | 1, f"Argon builder output {lit:#x}")
+    syms.update(gsyms)
+    syms.update(externs)
+    return syms
+
+
+def patch_slave(carbon, cobalt, argon):
+    """Return (patched Carbon slave image, {name: address}) with the Cobalt algorithms as Cores 56-95
+    and the Argon oscillators as types 96-135."""
     C, K = CarbonSlave, CobaltSlave
     img = bytearray(carbon)
     check(len(img) == C.END - BASE, "Carbon slave size")
@@ -339,7 +494,11 @@ def patch_slave(carbon, cobalt):
     stub_at = (text_at + len(text) + 0xFF) & ~0xFF
     render = gsyms["cobalt_render"]
 
-    # 1. render dispatcher: Cores >= 56 go to cobalt_render(state=r4, out=r7, contour=r8, osc=r6)
+    asyms = copy_argon_slave(img, argon)
+    syms["argon"] = asyms
+
+    # 1. render dispatcher: Cores 56-95 go to cobalt_render(state=r4, out=r7, contour=r8, osc=r6),
+    # types 96-135 to argon_render (same arguments)
     expect(img, C.RENDER_HOOK, "744b754a", "render dispatcher")
     s = Asm(stub_at)
     s.mov32("r3", C.CORE)
@@ -350,11 +509,16 @@ def patch_slave(carbon, cobalt):
     s.mov32("r2", C.KIND_TABLE)
     s.b(C.RENDER_RESUME)
     s.label("cobalt")
+    s.cmp("r3", FIRST_ARGON)
     s.mov("r0", "r4")
     s.mov("r1", "r7")
     s.mov("r2", "r8")
     s.mov("r3", "r6")
+    s.bcond("ge", "argon")
     s.bl(render)
+    s.pop(["r4", "r5", "r6", "r7", "r8", "pc"])
+    s.label("argon")
+    s.bl(asyms["argon_render"])
     s.pop(["r4", "r5", "r6", "r7", "r8", "pc"])
     stub = s.assemble()
     put(img, stub_at, stub)
@@ -362,57 +526,53 @@ def patch_slave(carbon, cobalt):
     syms["stub_render"] = stub_at
     stub_at = (stub_at + len(stub) + 15) & ~15
 
-    # 2. Core loader: Cores 56-95 only store the Core (nothing to load), Carbon Cores unchanged
+    # 2. Core loader: ar_set_core adds the type's bit 7, stores types 56-135 itself (and builds the
+    # Argon tables), and returns the Core for Carbon's loader, or -1
     expect(img, C.SET_CORE, "37281c4ba8bf3720", "Core loader")
     s = Asm(stub_at)
-    s.cmp("r0", N_CARBON_CORES)
-    s.bcond("ge", "cobalt")
+    s.push(["r1", "r2", "r3", "lr"])
+    s.bl(asyms["ar_set_core"])
+    s.pop(["r1", "r2", "r3", "lr"])
+    s.cmp("r0", 0)
+    s.bcond("ge", "carbon")
+    s.bx("lr")
+    s.label("carbon")
     s.mov32("r3", C.KIND_TABLE)
     s.cmp("r0", 0x37)
     s.b(C.SET_CORE_RESUME)
-    s.label("cobalt")
-    s.cmp("r0", MAX_CORE)
-    s.bcond("le", "store")
-    s.movs("r0", MAX_CORE)
-    s.label("store")
-    s.mov32("r3", C.CORE)
-    s.str_lsl2("r0", "r3", "r2")
-    s.mov32("r3", C.CORE_DIRTY)
-    s.movs("r1", 1)
-    s.str_lsl2("r1", "r3", "r2")
-    s.bx("lr")
     stub = s.assemble()
     put(img, stub_at, stub)
     put(img, C.SET_CORE, thumb.enc_b_w(C.SET_CORE, stub_at))
     syms["stub_set_core"] = stub_at
     stub_at = (stub_at + len(stub) + 15) & ~15
 
-    # 3. setter: IDs 0xB4/0xB7 store Param B into the patch copy
+    # 3. setter: ar_setter handles Param B (0xB4/0xB7), the type bits (0xDA/0xDB) and XCore's (0xC6),
+    # and returns the value for the stock setter, or -1
     expect(img, C.SETTER, "03382de9f041", "slave setter")
     s = Asm(stub_at)
-    for pid, off in zip(ID_PARAM_B, OFF_PARAM_B):
-        s.cmp("r0", pid)
-        s.bcond("eq", f"b{off:x}")
+    s.push(["r0", "lr"])
+    s.bl(asyms["ar_setter"])
+    s.mov("r1", "r0")
+    s.pop(["r0", "lr"])
+    s.cmp("r1", 0)
+    s.bcond("ge", "stock")
+    s.bx("lr")
+    s.label("stock")
     s.h(0x3803)                                       # subs r0,#3
     s.push(["r4", "r5", "r6", "r7", "r8", "lr"])
     s.b(C.SETTER_RESUME)
-    for off in OFF_PARAM_B:
-        s.label(f"b{off:x}")
-        s.mov32("r3", C.PATCH)
-        s.strb("r1", "r3", off)
-        s.bx("lr")
     stub = s.assemble()
     put(img, stub_at, stub)
     put(img, C.SETTER, thumb.enc_b_w(C.SETTER, stub_at))
     syms["stub_setter"] = stub_at
     stub_at = (stub_at + len(stub) + 15) & ~15
 
-    # 4. Core clamps 55 -> 95
+    # 4. Core clamps 55 -> 127 (the setters store the type's low 7 bits)
     for a in C.CORE_CLAMPS:
         expect(img, a, "3729", "Core clamp")
         expect(img, a + 4, "a8bf3724", "Core clamp")
-        put(img, a, bytes([MAX_CORE, 0x29]))
-        put(img, a + 6, bytes([MAX_CORE, 0x24]))
+        put(img, a, bytes([0x7F, 0x29]))
+        put(img, a + 6, bytes([0x7F, 0x24]))
 
     # 5. patch load applies +0x66 through ID 0xB4 (+0x67 is already ID 0xB7)
     check(img[C.OFFSET_TO_ID + OFF_PARAM_B[0] - BASE] == 0 and img[C.OFFSET_TO_ID + OFF_PARAM_B[1] - BASE] == 0xB7,
@@ -503,6 +663,9 @@ class CarbonMaster:
     PREVIEW_SEND = 0x42DBD8                # builds and sends the 0x7A message from sp+0x88
     CORE_KIND = 0x4806A4
     TYPE_CLAMP = 0x430D9C                  # cmp r6,#0x21 ; it ge ; movge r6,#0x21 (filter Type, ID 0x2A)
+    XCORE_CLAMP = 0x430642                 # cmp r6,#5 ; it ge ; movge r6,#5 (XCore, ID 0xC6, +0x65)
+    CC_IN = (0x44027C, "38b50c46")         # parameter from the panel (msg): push {r3-r5,lr} ; mov r4,r1
+    CC_SEND = 0x42AF48                     # send(ch, id, val, flags) to the slave / panel links
 
     # multi (tools/glue/multi_master.c)
     MULTI_RAM = 0x20454000                 # glue .bss (free RAM, above the preview scratch)
@@ -551,11 +714,12 @@ def cobalt_preview_addresses(cobalt_master):
     return fns
 
 
-def patch_master(master, cobalt_master, multi=True):
+def patch_master(master, cobalt_master, argon_panel, multi=True):
     M, K = CarbonMaster, CobaltMaster
     img = bytearray(master)
     check(len(img) == M.END - BASE, "Carbon master size")
     syms = {}
+    hooked = {}
 
     # Cobalt preview renderers: code, tables, constant .data, scratch RAM
     at = M.PREVIEW_AT
@@ -600,6 +764,24 @@ def patch_master(master, cobalt_master, multi=True):
     put(img, table_at, struct.pack("<40I", *(f + code_delta for f in cobalt_preview_addresses(cobalt_master))))
     syms.update(preview_table=table_at, preview_ram=M.RAM_AT, preview_magic=magic_at, preview_end=at)
 
+    # Argon: its panel's preview table (36 banks x 5 waves x 128 points) and the glue
+    waves = get(argon_panel, ArgonPanel.PREVIEWS, N_ARGON_BANKS * 5 * 128)
+    waves_at = (at + 0xF) & ~0xF
+    put(img, waves_at, waves)
+    at = (waves_at + len(waves) + 0xF) & ~0xF
+    cc_in_tramp = at
+    at += 8
+    glue = load_glue("argon_master")
+    externs = {"am_edit": M.EDIT, "am_cc_send": M.CC_SEND | 1, "am_waves": waves_at, "am_orig_cc_in": cc_in_tramp | 1}
+    text, asyms = thumb.link_object(glue, at, 0, externs)
+    check(glue["sections"][".bss"][2] == 0, "Argon master glue has no RAM")
+    put(img, at, text)
+    at = (at + len(text) + 0xF) & ~0xF
+    check(at <= M.FREE_END, "master free flash (Argon)")
+    func, first = M.CC_IN
+    hook(img, func, first, asyms["am_cc_in"], cc_in_tramp, hooked)
+    syms.update(argon_glue=asyms, argon_waves=waves_at)
+
     # stubs
     stub_at = M.STUB_AT
 
@@ -618,9 +800,16 @@ def patch_master(master, cobalt_master, multi=True):
     syms["stub_setter_b1"] = stub_at
     stub_at = (stub_at + len(stub) + 15) & ~15
 
-    # 2. oscillator preview: Cores >= 56 use Cobalt's renderer with Param A (Contour) and Param B
+    # 2. oscillator preview: the type gets its bit 7 from +0x65; Cores 56-95 use Cobalt's renderer with
+    # Param A (Contour) and Param B, types 96-131 Argon's preview table
     expect(img, M.PREVIEW_HOOK, "6c4b53f82560", "master preview generator")
     s = Asm(stub_at)
+    s.mov("r0", "r4")
+    s.mov("r1", "r5")
+    s.bl(asyms["am_full_type"])
+    s.mov("r5", "r0")
+    s.cmp("r5", FIRST_ARGON)
+    s.bcond("ge", "argon")
     s.cmp("r5", N_CARBON_CORES)
     s.bcond("ge", "cobalt")
     s.mov32("r3", M.CORE_KIND)
@@ -653,6 +842,12 @@ def patch_master(master, cobalt_master, multi=True):
     s.ldr_lsl2("r3", "r3", "r5")
     s.blx("r3")
     s.b(M.PREVIEW_SEND)
+    s.label("argon")
+    s.h(0xA822)                                       # add r0, sp, #0x88
+    s.mov("r1", "r5")
+    s.mov("r2", "r4")
+    s.bl(asyms["am_preview"])
+    s.b(M.PREVIEW_SEND)
     stub = s.assemble()
     put(img, stub_at, stub)
     put(img, M.PREVIEW_HOOK, thumb.enc_b_w(M.PREVIEW_HOOK, stub_at))
@@ -660,11 +855,27 @@ def patch_master(master, cobalt_master, multi=True):
     stub_at = (stub_at + len(stub) + 15) & ~15
     check(stub_at <= M.PREVIEW_AT, "master stubs")
 
-    # 3. Core clamps 55 -> 95
+    # 3. XCore setter: keep the type bits 4-5 of +0x65 (the mode in bits 0-3 is still clamped to 5)
+    expect(img, M.XCORE_CLAMP, "052ea8bf0526", "master XCore clamp")
+    s = Asm(stub_at)
+    s.h(0xF006, 0x030F)                               # and r3, r6, #0xF
+    s.cmp("r3", 5)
+    s.h(0xBFC8, 0x2305)                               # it gt ; movgt r3, #5
+    s.h(0xF006, 0x0600 | XCORE_HI_BITS)               # and r6, r6, #0x30
+    s.h(0x431E)                                       # orrs r6, r3
+    s.b(M.XCORE_CLAMP + 6)
+    stub = s.assemble()
+    put(img, stub_at, stub)
+    put(img, M.XCORE_CLAMP, thumb.enc_b_w(M.XCORE_CLAMP, stub_at) + b"\x00\xbf")
+    syms["stub_xcore"] = stub_at
+    stub_at = (stub_at + len(stub) + 15) & ~15
+    check(stub_at <= M.PREVIEW_AT, "master stubs")
+
+    # Core clamps 55 -> 127 (the type's low 7 bits)
     for a in M.CORE_CLAMPS:
         expect(img, a, "372ea8bf3726", "master Core clamp")
-        put(img, a, bytes([MAX_CORE, 0x2E]))
-        put(img, a + 4, bytes([MAX_CORE, 0x26]))
+        put(img, a, bytes([0x7F, 0x2E]))
+        put(img, a + 4, bytes([0x7F, 0x26]))
 
     # 4. patch load applies +0x66 through ID 0xB4
     check(img[M.OFFSET_TO_ID + OFF_PARAM_B[0] - BASE] == 0 and img[M.OFFSET_TO_ID + OFF_PARAM_B[1] - BASE] == 0xB7,
@@ -678,21 +889,22 @@ def patch_master(master, cobalt_master, multi=True):
 
     # 6. multi
     if multi:
-        syms.update(patch_master_multi(img, (at + 0xFF) & ~0xFF))
+        syms.update(patch_master_multi(img, (at + 0xFF) & ~0xFF, hooked))
 
     img.extend(b"\xff" * ((-len(img)) % PAGE))
     return bytes(img), syms
 
 
-def patch_master_multi(img, at):
-    """The multi glue (tools/glue/multi_master.c) and its hooks, from `at` in free flash."""
+def patch_master_multi(img, at, hooked):
+    """The multi glue (tools/glue/multi_master.c) and its hooks, from `at` in free flash. Functions
+    already in `hooked` are chained (the multi hook calls the earlier one)."""
     M = CarbonMaster
     syms = {}
 
     # trampolines, the patch-ID bitmap and the boot stub come first, then the glue
     tramps = {name: (func, first, at + 8 * i) for i, (name, (func, first, _)) in enumerate(M.HOOKS.items())}
     at += 8 * len(M.HOOKS)
-    ids = {v for v in get(img, M.OFFSET_TO_ID, 0x68) if v} | set(M.MOD_IDS)
+    ids = {v for v in get(img, M.OFFSET_TO_ID, 0x68) if v} | set(M.MOD_IDS) | set(ID_TYPE_HI)
     check(not ids & set(range(MULTI_IDS[0], MULTI_IDS[1] + 1)), "multi IDs collide with patch IDs")
     check(get(img, M.OFFSET_TO_ID + 0x2C, 1) == b"\x3a", "Arp Status at patch byte 0x2C (OFF_ARP_STATUS)")
     bitmap = bytearray(32)
@@ -706,7 +918,7 @@ def patch_master_multi(img, at):
 
     glue = load_glue("multi_master")
     externs = dict(M.EXTERNS, ma_patch_ids=patch_ids)
-    externs.update({M.HOOKS[name][2]: addr | 1 for name, (_, _, addr) in tramps.items()})
+    externs.update({M.HOOKS[name][2]: hooked.get(func, addr | 1) for name, (func, _, addr) in tramps.items()})
     text, gsyms = thumb.link_object(glue, at, M.MULTI_RAM, externs)
     check(M.MULTI_RAM + glue["sections"][".bss"][2] <= 0x20455000, "multi RAM")
     put(img, at, text)
@@ -714,7 +926,7 @@ def patch_master_multi(img, at):
     check(at <= M.FREE_END, "master free flash (multi)")
 
     for name, (func, first, tramp_at) in tramps.items():
-        hook(img, func, first, gsyms[name], tramp_at)
+        hook(img, func, first, gsyms[name], tramp_at, hooked)
     for literal, old, new in M.LITERALS:
         repoint(img, literal, old, gsyms[new] | 1, f"master literal {literal:#x}")
 
@@ -755,6 +967,11 @@ class CobaltPanel:
                  (0x43983C, 0x43A564, 0xA8))
 
 
+class ArgonPanel:
+    PREVIEWS = 0x44AAA8                    # 36 banks x 5 waves x 128 points (0-62, 31 = zero): the wave display
+    NAME_BLOCK = (0x449ED8, 0x44A020 - 0x449ED8)   # bank name strings
+
+
 class CarbonPanel:
     END = 0x44CD80
     NEW_AT = 0x44CE00                      # appended tables and stubs
@@ -777,6 +994,11 @@ class CarbonPanel:
     CONTOUR_NAMES = 0x445254               # 56 x 13 bytes: what Contour is called for each Core
     CONTOUR_NAME_LITERALS = (0x41E12C, 0x422554)
     CORE_SETTER_CLAMPS = (0x427702, 0x42771A)   # cmp r6,#0x37 ; ldrb.w ; it ge ; movge r6,#0x37
+    CORE_KNOB_MAX = (0x4362CA, 0x4363C4)   # Shift+Contour knob cases (IDs 0x3E / 0x3F): movs r0,#0x7f
+    SETTER = 0x426D2C                      # setter(id, value, flag)
+    MIDI_OUT = 0x42542C                    # midi_out(ch, id, value, flags)
+    FORMAT = 0x41BB4C                      # value text (record, value, out)
+    SEND = (0x425EE4, 0x425F44)            # send(id, value) to the master; its first ldr's literal
     TITLE_NAME = 0x421604                  # add.w r1,sb,r1,lsl #5 ; adds r1,#9 ; ldr r0,=title ; blx r5 (strcpy)
     TITLE_NAME_RESUME = 0x421608           # (r1 = record index, sb = record table)
     TITLE_NAME_COPY = 0x42160A
@@ -945,11 +1167,12 @@ def clone_case(img, src, s, offset):
     check(changed == 1, f"template case at {src:#x}")
 
 
-def patch_panel(panel, cobalt_panel, multi=True):
+def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     P = CarbonPanel
     img = bytearray(panel)
     check(len(img) == P.END - BASE, "Carbon panel size")
     syms = {}
+    hooked = {}
     lma = lambda vma: P.DATA_LMA + vma - P.DATA_VMA
     at = P.NEW_AT
 
@@ -965,7 +1188,7 @@ def patch_panel(panel, cobalt_panel, multi=True):
     recs = bytearray(get(img, lma(P.RECORDS), 32 * P.N_RECORDS))
     for i in P.CORE_RECORDS:
         check(recs[32 * i + 5] == N_CARBON_CORES - 1 and recs[32 * i + 9:32 * i + 14] == b"Core\0", "Core records")
-        recs[32 * i + 5] = MAX_CORE
+        recs[32 * i + 5] = MAX_TYPE
     t = 32 * P.TYPE_RECORD
     check(recs[t + 2] == 0x2A and recs[t + 5] == N_CARBON_FILTERS - 1 and recs[t + 9:t + 14] == b"Type\0", "Type record")
     recs[t + 5] = MAX_FILTER
@@ -989,18 +1212,50 @@ def patch_panel(panel, cobalt_panel, multi=True):
     check(P.NEW_RECORDS + len(recs) <= P.MULTI_RAM, "record RAM")
     syms["record_image"] = rec_image
 
+    # Argon types: the panel keeps the 8-bit type; the glue converts where it leaves and enters
+    names = b"".join(n.encode().ljust(13, b"\0") for n in ARGON_WAVMODS)
+    wavmod_names = emit(names)
+    b_records = emit(struct.pack("<2H", new_index[1], new_index[2]))
+    send_tramp = emit(bytes(16), 16)
+    tramps = {name: emit(bytes(8), 8) for name in ("setter", "midi_out", "format")}
+    glue = load_glue("argon_panel")
+    externs = {"ap_patch": P.PATCH, "ap_wavmod_names": wavmod_names, "ap_param_b_records": b_records,
+               "ap_orig_send": send_tramp | 1}
+    hooks = {"setter": (P.SETTER, "2de9f043", "ap_setter", "ap_orig_setter"),
+             "midi_out": (P.MIDI_OUT, "2de9f043", "ap_midi_out", "ap_orig_midi_out"),
+             "format": (P.FORMAT, "70b50b46", "ap_format", "ap_orig_format")}
+    externs.update({orig: tramps[k] | 1 for k, (_, _, _, orig) in hooks.items()})
+    text_at = (at + 15) & ~15
+    text, asyms = thumb.link_object(glue, text_at, 0, externs)
+    check(glue["sections"][".bss"][2] == 0, "Argon panel glue has no RAM")
+    emit(text, 16)
+    for k, (func, first, name, _) in hooks.items():
+        hook(img, func, first, asyms[name], tramps[k], hooked)
+    # 0x425EE4 starts push {r4-r7,lr} ; ldr r6,[pc,#0x5c]: the trampoline redoes the load
+    func, lit = P.SEND
+    h1, h2 = struct.unpack_from("<HH", img, func - BASE)
+    check(h1 == 0xB5F0 and h2 >> 8 == 0x4E and ((func + 6) & ~3) + (h2 & 0xFF) * 4 == lit, "panel send to master")
+    s = Asm(send_tramp)
+    s.push(["r4", "r5", "r6", "r7", "lr"])
+    s.mov32("r6", u32(img, lit))
+    s.b(func + 4)
+    put(img, send_tramp, s.assemble())
+    put(img, func, thumb.enc_b_w(func, asyms["ap_send"] & ~1))
+    hooked[func] = asyms["ap_send"] | 1
+    syms.update(argon_glue=asyms, argon_send_tramp=send_tramp)
+
     # multi glue: trampolines, then the glue (its init runs at boot, below)
     if multi:
         tramps = {name: emit(bytes(8), 8) for name in P.HOOKS}
         glue = load_glue("multi_panel")
         externs = dict(P.EXTERNS)
-        externs.update({P.HOOKS[name][2]: addr | 1 for name, addr in tramps.items()})
+        externs.update({P.HOOKS[name][2]: hooked.get(P.HOOKS[name][0], addr | 1) for name, addr in tramps.items()})
         text_at = (at + 15) & ~15
         text, gsyms = thumb.link_object(glue, text_at, P.MULTI_RAM, externs)
         check(P.MULTI_RAM + glue["sections"][".bss"][2] <= 0x2001FFF0, "multi RAM")
         emit(text, 16)
         for name, (func, first, _) in P.HOOKS.items():
-            hook(img, func, first, gsyms[name], tramps[name])
+            hook(img, func, first, gsyms[name], tramps[name], hooked)
         syms["multi_glue"] = gsyms
         check(u32(img, P.DUMP_LAST_CALL) == P.EXTERNS["mp_dump_stock"], "editor dump literal")
         struct.pack_into("<I", img, P.DUMP_LAST_CALL - BASE, gsyms["mp_dump"] | 1)
@@ -1071,7 +1326,7 @@ def patch_panel(panel, cobalt_panel, multi=True):
         check(2 * len(items) + 2 <= P.MENU_SLOT, "menu slot")
         put(img, menu, struct.pack(f"<{len(items)}H", *items) + b"\xff\xff")
 
-    # 3. Core names and per-Core Contour names for Cores 56-95
+    # 3. type names and per-type Contour names for types 56-131 (Argon: the bank name, Contour = Wave)
     core_names = get(img, P.CORE_NAMES, 17 * N_CARBON_CORES)
     contour_names = get(img, P.CONTOUR_NAMES, 13 * N_CARBON_CORES)
     for k in range(len(COBALT_NAMES)):
@@ -1079,6 +1334,11 @@ def patch_panel(panel, cobalt_panel, multi=True):
         check(name.split(b"\0")[0].decode() == COBALT_NAMES[k], f"Cobalt name {k}")
         core_names += name
         contour_names += get(cobalt_panel, CobaltPanel.PARAM_NAMES + 26 * k, 13)
+    block = b"\0" + get(argon_panel, *ArgonPanel.NAME_BLOCK)
+    for name in ARGON_BANK_NAMES:
+        check(b"\0" + name.encode() + b"\0" in block, f"Argon bank name {name}")
+        core_names += name.encode().ljust(17, b"\0")
+        contour_names += b"Wave".ljust(13, b"\0")
     syms["core_names"] = emit(core_names)
     syms["contour_names"] = emit(contour_names)
     check(u32(img, P.CORE_NAME_LITERAL) == P.CORE_NAMES, "Core name literal")
@@ -1087,16 +1347,20 @@ def patch_panel(panel, cobalt_panel, multi=True):
         check(u32(img, a) == P.CONTOUR_NAMES, "Contour name literal")
         struct.pack_into("<I", img, a - BASE, syms["contour_names"])
     expect(img, P.CORE_NAME_CLAMP, "3729a8bf3723", "Core name clamp")
-    put(img, P.CORE_NAME_CLAMP, bytes([MAX_CORE, 0x29]))
-    put(img, P.CORE_NAME_CLAMP + 4, bytes([MAX_CORE, 0x23]))
+    put(img, P.CORE_NAME_CLAMP, bytes([MAX_TYPE, 0x29]))
+    put(img, P.CORE_NAME_CLAMP + 4, bytes([MAX_TYPE, 0x23]))
     for a in P.CORE_SETTER_CLAMPS:
         expect(img, a, "372e", "panel Core clamp")
         expect(img, a + 6, "a8bf3726", "panel Core clamp")
-        put(img, a, bytes([MAX_CORE, 0x2E]))
-        put(img, a + 8, bytes([MAX_CORE, 0x26]))
+        put(img, a, bytes([MAX_TYPE, 0x2E]))
+        put(img, a + 8, bytes([MAX_TYPE, 0x26]))
+    for a in P.CORE_KNOB_MAX:                             # Shift+Contour: movs r0,#0x7f (max)
+        expect(img, a, "7f20", "Core knob max")
+        put(img, a, bytes([MAX_TYPE, 0x20]))
 
     # the Param B title is the algorithm's own name for it (Spread, Sub, Asym, ...) on Cores 56-95
     b_names = b"".join(get(cobalt_panel, CobaltPanel.PARAM_NAMES + 26 * k + 13, 13) for k in range(len(COBALT_NAMES)))
+    b_names += b"WavMod".ljust(13, b"\0") * N_ARGON_BANKS
     syms["param_b_names"] = emit(b_names)
     expect(img, P.TITLE_NAME, "09eb41110931", "parameter title")
     s = Asm((at + 15) & ~15)
@@ -1247,7 +1511,7 @@ def patch_panel(panel, cobalt_panel, multi=True):
     expect(img, P.NRPN_OUT, "30b44378", "NRPN out")
     s = Asm((at + 15) & ~15)
     s.ldrb("r3", "r0", 1)
-    for pid, (_, lsb) in zip(ID_PARAM_B, NRPN_PARAM_B):
+    for pid, (_, lsb) in zip(ID_PARAM_B + ID_TYPE_HI, NRPN_PARAM_B + NRPN_TYPE):
         s.cmp("r3", pid)
         s.bcond("eq", f"out{lsb}")
     if multi:                                                 # multi ID 0xD0 + n -> 37:n
@@ -1264,12 +1528,12 @@ def patch_panel(panel, cobalt_panel, multi=True):
         s.label("out-stock")
     s.push(["r4", "r5"])
     s.b(P.NRPN_OUT + 4)
-    for (msb, lsb) in NRPN_PARAM_B:
+    for (msb, lsb), data_msb in zip(NRPN_PARAM_B + NRPN_TYPE, (0, 0, 1, 1)):   # a type sent as 0xDA/0xDB is >= 128
         s.label(f"out{lsb}")
         s.push(["r4", "r5"])
         s.movs("r4", msb)
         s.movs("r2", lsb)
-        s.movs("r3", 0)
+        s.movs("r3", data_msb)
         s.b(P.NRPN_OUT_FILL)
     syms["nrpn_out"] = emit(s.assemble(), 16)
     put(img, P.NRPN_OUT, thumb.enc_b_w(P.NRPN_OUT, syms["nrpn_out"]))
@@ -1282,6 +1546,9 @@ def patch_panel(panel, cobalt_panel, multi=True):
     for pid, (_, lsb) in zip(ID_PARAM_B, NRPN_PARAM_B):
         s.cmp("r3", lsb)
         s.bcond("eq", f"in{pid:x}")
+    for k, (_, lsb) in enumerate(NRPN_TYPE):
+        s.cmp("r3", lsb)
+        s.bcond("eq", f"type{k}")
     if multi:                                                 # 37:n -> multi ID 0xD0 + n
         s.b("stock")
         s.label("multi")
@@ -1306,6 +1573,17 @@ def patch_panel(panel, cobalt_panel, multi=True):
     s.strb("r3", "r1", 2)
     s.movs("r0", 1)
     s.bx("lr")
+    for k in range(len(NRPN_TYPE)):                           # type = CC 6 (bit 7) : CC 38 (bits 0-6)
+        s.label(f"type{k}")
+        s.movs("r3", 0x3E + k)
+        s.strb("r3", "r1", 1)
+        s.ldrb("r2", "r0", 8)
+        s.ldrb("r3", "r0", 0xB)
+        s.cmp("r2", 0)
+        s.h(0xBF18, 0xF043, 0x0380)                           # it ne ; orrne r3, r3, #0x80
+        s.strb("r3", "r1", 2)
+        s.movs("r0", 1)
+        s.bx("lr")
     syms["nrpn_in"] = emit(s.assemble(), 16)
     put(img, P.NRPN_IN, thumb.enc_b_w(P.NRPN_IN, syms["nrpn_in"]))
 
@@ -1356,13 +1634,16 @@ def main():
     b.add_argument("--no-multi", action="store_true", help="keep the sequencer (leave out the multi mode)")
     b.add_argument("carbon_dir")
     b.add_argument("cobalt_dir")
+    b.add_argument("argon_dir")
     b.add_argument("out_dir")
-    sub.add_parser("cores", help="list the Core numbers of the Cobalt algorithms")
+    sub.add_parser("cores", help="list the type numbers of the Cobalt algorithms and Argon banks")
     sub.add_parser("filters", help="list the filter Type numbers of the Cobalt filters")
     a = ap.parse_args()
     if a.cmd == "cores":
         for i, n in enumerate(COBALT_NAMES):
-            print(f"{N_CARBON_CORES + i:3d}  {n}")
+            print(f"{N_CARBON_CORES + i:3d}  {n} (Cobalt)")
+        for i, n in enumerate(ARGON_BANK_NAMES):
+            print(f"{FIRST_ARGON + i:3d}  {n} (Argon bank {i})")
         return
     if a.cmd == "filters":
         for i, n in enumerate(COBALT_FILTERS):
@@ -1370,9 +1651,10 @@ def main():
         return
     carbon = {r: load_component(a.carbon_dir, "carbon", r) for r in ("panel", "master", "slave")}
     cobalt = {r: load_component(a.cobalt_dir, "cobalt", r) for r in ("panel", "master", "slave")}
-    slave, _ = patch_slave(carbon["slave"], cobalt["slave"])
-    master, _ = patch_master(carbon["master"], cobalt["master"], multi=not a.no_multi)
-    panel, _ = patch_panel(carbon["panel"], cobalt["panel"], multi=not a.no_multi)
+    argon = {r: load_component(a.argon_dir, "argon", r) for r in ("panel", "master", "slave")}
+    slave, _ = patch_slave(carbon["slave"], cobalt["slave"], argon["slave"])
+    master, _ = patch_master(carbon["master"], cobalt["master"], argon["panel"], multi=not a.no_multi)
+    panel, _ = patch_panel(carbon["panel"], cobalt["panel"], argon["panel"], multi=not a.no_multi)
     out = {"slave": slave, "master": master, "panel": panel}
     os.makedirs(a.out_dir, exist_ok=True)
     for role, image in out.items():

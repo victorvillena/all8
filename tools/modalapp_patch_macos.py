@@ -11,8 +11,8 @@ update changes: 2 on an "8M" unit, 4 on an "8X", anything else on a plain unit. 
 record per model (name, model byte, ...) with the variant letters that model ships in: "_MX" for
 ARGON8 and COBALT8, "_" (plain only) for CARBON8. A unit whose firmware answers 0x1D but whose
 variant byte says M or X, such as an Argon8M or Cobalt8X running a Carbon-based firmware (stock
-crossflashed Carbon 1.1, Stellite, ...), completes the whole handshake but matches no record, so
-the app never lists it. Checked on hardware (2026-10-30): an Argon8M running Stellite answers
+crossflashed Carbon 1.1, Iron, ...), completes the whole handshake but matches no record, so
+the app never lists it. Checked on hardware (2026-10-30): an Argon8M running Iron answers
 variant 2; the stock app doesn't list it, the patched copy does, with the same MIDI traffic.
 
 Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported):
@@ -25,27 +25,27 @@ Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported
                    (2026-10-30).
   cobalt-*         (feature cobalt-cores) the Carbon editor knows Cores 56-95 as Cobalt's 40 oscillators:
                    their names in the Core lists, their Param A names on the Contour knobs, and their
-                   waveforms, drawn by the app's own Cobalt renderer. For Stellite; with a firmware whose
+                   waveforms, drawn by the app's own Cobalt renderer. For Iron; with a firmware whose
                    Cores stop at 55, the editor would offer Cores the synth doesn't have.
   filter-*         (feature cobalt-filters) the same for filter Types 34-37, Cobalt's four filters: their
                    names in the Type lists and their response in the filter graph.
   paramb-*         (feature param-b, needs cobalt-cores) a Param B knob per oscillator, titled with the
-                   Core's Param B name, sent and received as NRPN 36:13 / 36:14 (Stellite's), and drawn in
+                   Core's Param B name, sent and received as NRPN 36:13 / 36:14 (Iron's), and drawn in
                    the waveform. The Core menus and waveforms move inwards to make room. Checked on
                    hardware (2026-10-30).
-  multi-*          (feature multi) the Sequencer panel becomes Stellite's Multi panel: a menu for each multi
+  multi-*          (feature multi) the Sequencer panel becomes Iron's Multi panel: a menu for each multi
                    setting, sent and received as NRPN 37:0-37:9. The glue (glue/app_multi.c) goes in a new
                    segment before __LINKEDIT. "Sequencer" / "Seq" labels say Multi, the Linked Seq menu is
                    gone, and the Preset Manager's multi list has no Seq Bank button or Export / Import.
   import-*         (feature cobalt-import, needs cobalt-cores) the Preset Manager imports Cobalt8 patch
                    files, converted by the glue (glue/app_import.c): the model byte becomes Carbon's, the
-                   Algs become Cores 56-95, Param B moves to Stellite's +0x66/+0x67, Mix becomes the two
+                   Algs become Cores 56-95, Param B moves to Iron's +0x66/+0x67, Mix becomes the two
                    oscillator Levels (a centred Mix gives both full Level), and the filter Type, Cutoff
                    Scaling, LFO Shapes and Modes (Transform 0) and mod destinations are renumbered. Carbon
                    files import as before.
 
 Every feature is built in unless it's turned off with --no-<feature>. Turning one off also turns off
-the features that need it. The features are for Stellite; a firmware without Cores 56-95, filter Types
+the features that need it. The features are for Iron; a firmware without Cores 56-95, filter Types
 34-37, Param B or the multi over NRPN gets editor controls the synth doesn't have.
 
 The copy gets its own bundle identifier and name, so it doesn't share preferences, its sandbox
@@ -258,7 +258,7 @@ def check_name(name):
 
 
 def set_name(set_dir):
-    """The name a set's panel shows on its boot screen (boot_screen.py): name + suffix, e.g. "STELLITE8"."""
+    """The name a set's panel shows on its boot screen (boot_screen.py): name + suffix, e.g. "IRON8"."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import boot_screen
     _, _, panel = boot_screen.load_panel(boot_screen.find_set(set_dir)["panel"])
@@ -281,14 +281,14 @@ def set_name(set_dir):
 # The oscillator section (constructor 0x1009C4E8C) gives its Core sliders the range 0..size-1 and
 # labels the Contour knobs with the second list, so a Core value above 55 is clamped and the section
 # keeps showing a Carbon Core. Every one of those calls is redirected to a stub that appends the 40
-# Cobalt Cores (Stellite's Cores 56-95) and their Param A names before building the list.
+# Cobalt Cores (Iron's Cores 56-95) and their Param A names before building the list.
 #
 # The waveform graph keeps the Core at +0x5380 and draws it into its sample buffer (+0x12C) with the
 # Carbon renderer, 0x100DD02AC, which looks up a 56-entry table. The graph also has the Cobalt
 # renderer (mode 1, 0x100DD021C: the same buffer, Cobalt algorithm numbers, Param A and B). A stub in
 # front of the Carbon renderer hands Cores 56-95 to it as algorithms 0-39. The Carbon editor only sets
 # the graph's first parameter (Contour), so without param-b Param B reads 0.
-COBALT_CORES = [   # (name as Stellite's panel shows it, Param A name, Param B name), from the Cobalt8 2.1 panel
+COBALT_CORES = [   # (name as Iron's panel shows it, Param A name, Param B name), from the Cobalt8 2.1 panel
     ("VA Sweep", "Shape", "Spread"), ("VA Crushed", "Shape", "Crush"), ("Spread Saw", "Weight", "Spread"),
     ("Spread Sqr", "Weight", "Spread"), ("Spread Tri", "Weight", "Spread"), ("PWM", "Width", "Spread"),
     ("PWM Dual", "Width", "Spread"), ("PWM Tri Sqr", "Width", "Asym"), ("PWM Saw Erase", "Width", "Asym"),
@@ -318,7 +318,7 @@ GRAPH_CORE = 0x5380
 # list with a variadic StringArray constructor: x1 = StringRef "SVF LP/BP/HP", x2-x7 and 27 stack
 # arguments the other names, `bl 0x10000B604`. The filter section (constructor 0x10098000C) takes the
 # Type slider's items and range from it (0x100981150). Each of those calls is replaced by a stub that
-# builds the list from the same 34 names plus Cobalt's four (Stellite's Types 34-37).
+# builds the list from the same 34 names plus Cobalt's four (Iron's Types 34-37).
 #
 # The filter graph (0x100DBA5E0, vtable 0x102B21428) is created with a mode (+0x15C): 0 Cobalt, 1 Carbon.
 # Its update (0x100DBCBA0) reads Type, Cutoff, Resonance and the fourth control (Warp in the Carbon
@@ -333,9 +333,9 @@ FILTER_LIST_INIT = 0x10000B604
 CARBON_FILTER_RENDER = 0x100DBCA80         # sub sp, sp, #0x30 ; ...
 COBALT_FILTER_RENDER = 0x100DBC93C
 
-# Param B (feature param-b). Stellite keeps each oscillator's Param B at patch +0x66 / +0x67 (parameter IDs
+# Param B (feature param-b). Iron keeps each oscillator's Param B at patch +0x66 / +0x67 (parameter IDs
 # 0xB4 / 0xB7) and, from the build that adds it, sends and accepts it as NRPN 36:13 / 36:14 with the
-# value in CC 38 (carbon_cobalt.py, panel step 7). The app talks to the Carbon editor's sections in
+# value in CC 38 (iron.py, panel step 7). The app talks to the Carbon editor's sections in
 # firmware parameter IDs: a section sends an ID >= 0x80 by turning `B0 id value` into a CC 99/98/38/6
 # sequence with a copy of the firmware's ID -> NRPN switch (one per compile unit, 0x46 cases from 0x80),
 # and receives the raw CCs. A patch dump (`1D 02`) is fed to the sections through the patch offset -> ID
@@ -351,7 +351,7 @@ COBALT_FILTER_RENDER = 0x100DBC93C
 #   - Hooks: the slider listener (0x1009C7884) sends a Param B knob's value as NRPN; the MIDI handler
 #     (0x1009C95F4) tracks CC 99/98 and sets the knob on CC 38 of 36:13 / 36:14. The Carbon editor's MIDI
 #     router (0x100A01xxx; the other editors have their own) doesn't give the sections CC 99/98/6/38: it runs them through an NRPN
-#     detector and hands the few NRPNs it knows to their section as `B0 id value`. Stellite sends CC 38
+#     detector and hands the few NRPNs it knows to their section as `B0 id value`. Iron sends CC 38
 #     (value) before CC 6 (0), so that detector would report 0 anyway. The router's call that passes
 #     the raw CCs to one section (0x100A02010) is hooked to pass them to the oscillator section too
 #     (its stock handler has no case for them). The Contour label
@@ -803,11 +803,11 @@ def editor_patches(data, cores, filters, param_b=False, multi_midi=None):
 # Carbon editor's only 137-byte read. The first check, `ldurb w8, [x29, #-0xa1]` at 0x1009E1574, becomes
 # a call to a stub that passes the buffer to the glue (glue/app_import.c, cobalt_import), then does that
 # load. The glue turns a Cobalt8 patch dump (F0 00 21 07 19 02 <bank> <slot> <128 bytes> F7) into
-# Stellite's format in place and leaves anything else alone, so Carbon files import as before and Argon
+# Iron's format in place and leaves anything else alone, so Carbon files import as before and Argon
 # files are still refused. What it converts (convert_cobalt_patch below does the same, for checking):
 #   - Model byte 0x19 -> 0x1D.
-#   - Osc1/2 Alg (+0x31/+0x32, 0-39) -> Core 56-95 (Stellite's Cobalt Cores, same order).
-#   - Osc1/2 Param B (+0x09/+0x0A) -> +0x66/+0x67, where Stellite keeps it.
+#   - Osc1/2 Alg (+0x31/+0x32, 0-39) -> Core 56-95 (Iron's Cobalt Cores, same order).
+#   - Osc1/2 Param B (+0x09/+0x0A) -> +0x66/+0x67, where Iron keeps it.
 #   - Mix (+0x08): Cobalt crossfades o1 + m * (o2 - o1), m = Mix / 127 (126 and 127 -> 1; Cobalt 2.1
 #     slave 0x439D40). Carbon sums o1 * g(Level1) + o2 * g(Level2). The louder oscillator gets full
 #     Level and the other keeps Cobalt's ratio to it: relative gains min(1, 2(1 - m)) and min(1, 2m),
@@ -884,7 +884,7 @@ def convert_cobalt_patch(dump):
         if s[1] == 2:                           # Osc Mix -> Osc2 Level (+ Osc1 Level below)
             s[1] = 4
             mix.append(s)
-        elif s[1] in (3, 4) or s[1] > 54:       # Osc1/2 B: no destination on Stellite
+        elif s[1] in (3, 4) or s[1] > 54:       # Osc1/2 B: no destination on Iron
             s[:] = EMPTY_SLOT
         elif s[1] > 15:
             s[1] += 3
@@ -923,12 +923,12 @@ def import_patches():
         Patch("import-block", IMPORT_AT, bytes(len(block)), block, "Cobalt patch converter (__TEXT padding)"),
         Patch("import-hook", IMPORT_SITE, struct.pack("<I", ldurb(8, 29, IMPORT_BUF)),
               struct.pack("<I", branch(IMPORT_SITE, stub, link=True)),
-              "Preset Manager import: Cobalt8 patch files converted to Carbon/Stellite"),
+              "Preset Manager import: Cobalt8 patch files converted to Carbon/Iron"),
     ]
 
 
-# Multi (feature multi). Stellite replaces the sequencer with a 2-part multi and exchanges its settings
-# with editors as NRPN 37:0-37:9 (carbon_cobalt.py). The Carbon editor's Sequencer panel (a
+# Multi (feature multi). Iron replaces the sequencer with a 2-part multi and exchanges its settings
+# with editors as NRPN 37:0-37:9 (iron.py). The Carbon editor's Sequencer panel (a
 # SequencerSubTab at editor + 0x2F8, created by the make_unique 0x100726454 that all editors share)
 # gets a Multi page on top of it: tools/glue/app_multi.c, linked into a new code segment that the tool
 # inserts between __DATA and __LINKEDIT (there is no room left in __TEXT). Its globals go in the
@@ -938,9 +938,9 @@ def import_patches():
 #   - The Carbon editor's addChildComponent(subtab) makes the page.
 #   - The editor MIDI router's call for CC 99/98/6/38 also hands them to the page (multi_midi).
 #   - The header's "Sequencer" button and the small-screen "Seq" tab say "Multi". The header's Linked
-#     Seq menu is left out (Stellite ignores a patch's Linked Sequence).
+#     Seq menu is left out (Iron ignores a patch's Linked Sequence).
 #   - In the Preset Manager, the "Seq" list (the multis, named and loaded as sequences) says "Multi". Its
-#     Seq Bank button is hidden and its right-click menu (Export / Import) does nothing: Stellite sends
+#     Seq Bank button is hidden and its right-click menu (Export / Import) does nothing: Iron sends
 #     and receives the sequencer's data there, not the multis, and a received sequence would replace
 #     the multi in its slot.
 MULTI_SEG = "__MULTI"
@@ -1158,10 +1158,10 @@ def cmd_check(args):
 FEATURES = [
     ("cobalt-cores", "Carbon editor: Cores 56-95 are the Cobalt oscillators", ()),
     ("cobalt-filters", "Carbon editor: filter Types 34-37 are the Cobalt filters", ()),
-    ("param-b", "Carbon editor: a Param B knob per oscillator (Stellite with Param B over NRPN)", ("cobalt-cores",)),
-    ("multi", "Carbon editor: the Sequencer panel becomes Stellite's Multi panel (Stellite with the multi "
+    ("param-b", "Carbon editor: a Param B knob per oscillator (Iron with Param B over NRPN)", ("cobalt-cores",)),
+    ("multi", "Carbon editor: the Sequencer panel becomes Iron's Multi panel (Iron with the multi "
               "over NRPN)", ()),
-    ("cobalt-import", "Carbon Preset Manager: import Cobalt8 patch files, converted to Stellite's format",
+    ("cobalt-import", "Carbon Preset Manager: import Cobalt8 patch files, converted to Iron's format",
      ("cobalt-cores",)),
 ]
 
@@ -1188,7 +1188,7 @@ def cmd_build(args):
         sys.exit("--name: give a non-empty name without '/' or ':'")
     feats = features(args)
     if "multi" in feats and args.device_name is None and args.set is None:
-        print("note: the Multi panel is for Stellite; give its name with --set or --device-name", file=sys.stderr)
+        print("note: the Multi panel is for Iron; give its name with --set or --device-name", file=sys.stderr)
     device_name = set_name(args.set) if args.set else args.device_name
     out = args.out or os.path.join(DEFAULT_OUT, name + ".app")
     if os.path.abspath(out) == os.path.abspath(app):

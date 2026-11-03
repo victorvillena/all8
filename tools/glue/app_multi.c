@@ -1,5 +1,5 @@
 /*
- * MODALapp 3.0 (51, arm64) glue for Stellite's multi mode: the Carbon editor's Sequencer panel becomes
+ * MODALapp 3.0 (51, arm64) glue for Iron's multi mode: the Carbon editor's Sequencer panel becomes
  * a Multi panel (see modalapp_patch_macos.py --multi and NOTES.md, "MODALapp connection").
  *
  * The Sequencer panel is a SequencerSubTab (a juce::Component shared by all the editors). The Carbon
@@ -9,7 +9,7 @@
  * uses the same class in a compact style with its own box colour, which draws black boxes without
  * titles in a panel): Multi, Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX.
  *
- * Stellite exchanges the settings with editors as NRPN 37:0-37:9 (its link IDs 0xD0-0xD9; value in
+ * Iron exchanges the settings with editors as NRPN 37:0-37:9 (its link IDs 0xD0-0xD9; value in
  * CC 38): 0 Part, 1/2 Patch A high/low 7 bits, 3/4 Patch B, 5 Mode, 6 Split Note, 7 Split Velo, 8 FX,
  * 9 Multi on/off. A menu change is sent with the editor's NRPN sender; NRPNs from the synth reach
  * multi_midi through the editor's MIDI router and set the menus without sending anything back.
@@ -309,7 +309,7 @@ static struct page *page_new(void *editor)
     if (multi_cache[N_VALUES]) {
         for (int i = 0; i < N_VALUES; i++)
             p->val[i] = multi_cache[i];
-    } else {                                 /* Stellite's defaults until the synth reports */
+    } else {                                 /* Iron's defaults until the synth reports */
         p->val[V_B_LO] = 1;
         p->val[V_SPLIT_NOTE] = 60;
         p->val[V_SPLIT_VELO] = 64;

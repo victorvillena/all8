@@ -36,7 +36,7 @@
  * for the patch bytes that differ, leaves the FX bytes alone, and turns the arpeggiator on or off
  * without the voice release the Arp Status setter does. Loading a multi still uses patch apply.
  *
- * Hooks (all installed by carbon_cobalt.py; ma_orig_* are trampolines to the stock functions):
+ * Hooks (all installed by iron.py; ma_orig_* are trampolines to the stock functions):
  *   multi_note_on      0x4367BC note on (note, velocity, source, voice or 0xFF, x)
  *   multi_note_off     0x42B480 note off (same arguments)
  *   multi_voice_mode   0x42C654 voice mode setter: forced to Poly while a multi is active

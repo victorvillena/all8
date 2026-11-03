@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the glue sources and store each object as <name>.json for carbon_cobalt.py.
+"""Compile the glue sources and store each object as <name>.json for iron.py.
 
 The JSON keeps the build tool free of a compiler dependency: it holds .text as hex (with any .rodata
 appended), the .bss size, the defined symbols and the relocations. Rerun this after editing a glue
@@ -32,8 +32,11 @@ M4_SOFT = ["--target=thumbv7em-none-eabi", "-mcpu=cortex-m4", "-mfloat-abi=soft"
 APP_ARM64 = ["--target=arm64-apple-macos11", "-fno-stack-protector", "-fno-jump-tables", "-fvisibility=hidden"]
 GLUES = {                          # source -> CPU flags
     "cobalt_glue.c": M7_FPU,       # Carbon slave (Cortex-M7, float DSP code)
+    "argon_glue.c": M7_FPU,        # Carbon slave: Argon wavetable oscillators
     "multi_master.c": M4_SOFT,     # Carbon master (Cortex-M7), integer code only
+    "argon_master.c": M4_SOFT,     # Carbon master: Argon oscillator types
     "multi_panel.c": M4_SOFT,      # Carbon panel (Cortex-M4)
+    "argon_panel.c": M4_SOFT,      # Carbon panel: Argon oscillator types
     "app_multi.c": APP_ARM64,      # MODALapp's Carbon editor (modalapp_patch_macos.py, feature multi)
     "app_import.c": APP_ARM64,     # MODALapp's Carbon Preset Manager (feature cobalt-import)
 }

@@ -13,15 +13,15 @@
  * A connected editor (MODALapp) sees the same values as NRPN 37:0-37:9 (link IDs 0xD0-0xD9, value in
  * CC 38): the panel sends them when they change here or arrive from the master, and after its answer to
  * the editor's state request, with the MIDI out the state answer itself uses (0x42542C, flag 1; it
- * encodes the NRPN with the panel's ID -> NRPN switch, which carbon_cobalt.py extends to these IDs).
+ * encodes the NRPN with the panel's ID -> NRPN switch, which iron.py extends to these IDs).
  * NRPNs 37:x from the editor come in through the stock MIDI-in path, which runs the setter and forwards
- * them to the master (the NRPN decoder is extended by carbon_cobalt.py too).
+ * them to the master (the NRPN decoder is extended by iron.py too).
  *
  * Load Multi is the stock Load Seq. The panel sets its "sequence load pending" flag when it asks for a
  * load and ignores Load Seq presses until the master's sequence dump has arrived. The master answers a
  * multi load with the multi values instead, ending with Multi, so Multi from the master clears the flag.
  *
- * Hooks (installed by carbon_cobalt.py; mp_orig_* are trampolines to the stock functions):
+ * Hooks (installed by iron.py; mp_orig_* are trampolines to the stock functions):
  *   mp_encoder   0x42CDD0 encoder turned on the current menu record
  *   mp_format    0x41BB4C value text for a record
  *   mp_setter    0x426D2C parameter setter (values from the master, flag 1, or from MIDI in, flag 0)

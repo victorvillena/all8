@@ -259,8 +259,8 @@ field: `min` is the bit position. The ID → offset mapping comes from each mast
   WavMod) goes in +0x66 (Osc1: B1) and +0x67 (Osc2: B2), one full 7-bit byte each, so B1 and B2 keep their
   independent 0–127 ranges as in Cobalt (+0x09/+0x0A there). +0x67 was checked: it's usable (see above). Nothing
   but the new Param B record sends ID 0xB7, so B2 keeps it; B1 gets ID 0xB4 (see "Cobalt oscillators on
-  Carbon"). Implemented by `tools/carbon_cobalt.py`. Porting all of Argon needs more than 128 types: see
-  "Room for all of Argon's oscillators on Stellite".
+  Carbon"). Implemented by `tools/iron.py`. Porting all of Argon needs more than 128 types: see
+  "Room for all of Argon's oscillators on Iron".
 
 ## Mod matrix (Argon 3.2)
 
@@ -370,7 +370,7 @@ a Cobalt algorithm into Carbon's render switch needs:
 - **State.** Cobalt's per-voice state is larger than Carbon's 0x148 slot, so it needs its own RAM. That's
   fine, since the slave has 181 KB free.
 
-## Cobalt oscillators on Carbon (`tools/carbon_cobalt.py`)
+## Cobalt oscillators on Carbon (`tools/iron.py`)
 
 Status: works on hardware (Argon8 crossflashed to Carbon, 2026-10-21) after the uninitialised-RAM fix
 below; checked in emulation (unicorn) throughout. Cores 56–95 = Cobalt algorithms 0–39; Param B per
@@ -499,7 +499,7 @@ everything else to setter(id = cc, val). Whole patches go through the slave's ow
   handler 0x42CDD0 (updates +0x66/+0x67 and sends 0xB4/0xB7 through 0x42542C and 0x425EE4 exactly as a Core
   edit does). Knob handler in unicorn: Patch+Level1/2 update +0x66/+0x67 (clamped 0–127), send 0xB4/0xB7 and
   set 0x200074D2; without Patch, Level1/2, Glide and Drift behave exactly as stock.
-- MIDI (`carbon_cobalt.py` panel step 7, checked on hardware 2026-10-30): MIDI out 0x42542C(ch, id, val, flags)
+- MIDI (`iron.py` panel step 7, checked on hardware 2026-10-30): MIDI out 0x42542C(ch, id, val, flags)
   sends IDs < 0x80 as CC id. IDs ≥ 0x80 go through 0x424A68(msg, out[12]), a `tbh` on ID − 0x80 (0x47 cases)
   that fills CC 99/98/6/38 (r4 = MSB, r2 = LSB, r3 = data MSB, value in CC 38; common tail 0x424B0C) or returns
   0. It sends them in the order 99, 98, 38, 6. MIDI in (USB 0x429724, DIN 0x4297F4) collects the CCs and on
@@ -593,13 +593,13 @@ and check whether the master clamps or rescales the bank value on its way to the
 
 ## Argon oscillators compared with Carbon and Cobalt (2026-11-03)
 
-First step of porting Argon features to Stellite: which Argon oscillators already exist on Carbon or Cobalt.
+First step of porting Argon features to Iron: which Argon oscillators already exist on Carbon or Cobalt.
 Method: headless Ghidra decompiles of the three slaves, plus unicorn runs of the firmwares' own code:
 - Argon: bank renderer 0x419228 (all 36 × 5 waves) and WavMod 0x414038 (all 32 modes on every wave).
 - Carbon: wave generator 0x411950 (its 53 source waves), and Cores through the real dispatcher 0x41A130 after
   0x4114B0 / 0x411E9C init and the Core loader 0x411DE0. Pitch 93.75 Hz (voice pitch 0x2042E9E4 + v·40 + 32),
   so one cycle is 1024 samples at 96 kHz. Contour 0–127.
-- Cobalt: its algorithms, run through a Stellite slave (Cores 56–95, Contour = Param A, Param B 0).
+- Cobalt: its algorithms, run through an Iron slave (Cores 56–95, Contour = Param A, Param B 0).
 Waves were compared with DC removed, band-limited to 200 harmonics, at the best circular shift (also tried
 inverted and reversed).
 
@@ -660,12 +660,12 @@ table 0x20412620, buffers from 0x20413594 in .bss). This is the same design as A
 | Osc2 PWM, Sine Noise, Square Noise | Carbon PWM Basic and Reso Noise, Cobalt PWM, Filt Noise and Noise AM. Not compared | unverified |
 
 What this means for a port: Argon's tables (35 banks), most WavMods, and the two-oscillator modes other
-than Ring Mod don't exist on Stellite. Carbon already has wavetable playback infrastructure of the same
+than Ring Mod don't exist on Iron. Carbon already has wavetable playback infrastructure of the same
 shape (a 1024-float wave → int16 mips, 5 slots per oscillator), which may be reusable for Argon banks.
 
-## Room for all of Argon's oscillators on Stellite (2026-11-03)
+## Room for all of Argon's oscillators on Iron (2026-11-03)
 
-Offline estimates only: Stellite images decoded from `stellite/`, Argon sizes from call-graph closures over
+Offline estimates only: Iron images decoded from a built set, Argon sizes from call-graph closures over
 the Ghidra decompile (literal pools included), Carbon's mip layout read from RAM after its init in unicorn.
 
 **Type numbering.** Argon adds 40 types (36 banks + PWM, Clocked, Sine and Square Noise), so 136 in all.
@@ -673,7 +673,7 @@ That supersedes the 2026-10-21 "128 is enough" decision above. The type can't si
 bytes are saved masked to 0x7F, dumps are SysEx, and panel → master → slave send `B0 id val`. Agreed
 (2026-11-03):
 - Keep the flat list and add a bit 7 per oscillator: 0–55 Carbon, 56–95 Cobalt, 96–131 Argon banks 0–35,
-  132–135 the Osc2 extras, 136–255 free (custom banks). Existing Carbon and Stellite patches keep their
+  132–135 the Osc2 extras, 136–255 free (custom banks). Existing Carbon and Iron patches keep their
   numbers. A 2-bit family field would renumber the Cobalt types already saved as 56–95.
 - Store bit 7 in XCore's byte +0x65 (Carbon 0–5, bits 0–2): bits 0–3 combine mode (room for Argon's 8 OscMod
   modes as 6–13), bit 4 Osc1 type bit 7, bit 5 Osc2 type bit 7, bit 6 spare (Osc2 Tune Mode?). Stock patches
@@ -687,7 +687,7 @@ bytes are saved masked to 0x7F, dumps are SysEx, and panel → master → slave 
 - Argon Spread (7 bits) has no byte yet. **Deferred** until it's clear how Spread fits Carbon's oscillator
   stage. Spare high bits: +0x02 and +0x63 (6 each), EG types +0x34–+0x36 (4 each), FX Mode +0x3A (5).
 
-**Free space in Stellite** (image ends: slave 0x4A7400, master 0x48F000, panel 0x451A00).
+**Free space in Iron** (image ends: slave 0x4A7400, master 0x48F000, panel 0x451A00).
 
 | | flash | RAM |
 |---|---|---|
@@ -713,7 +713,7 @@ bytes are saved masked to 0x7F, dumps are SysEx, and panel → master → slave 
   512-sample tables, 12 = 11. Those buffers are free whenever that osc isn't on a Carbon wavetable Core.
   Storing Argon's levels in that layout (or a slightly larger one) fits; see the sound test below.
 - Master: the panel needs wave previews. Argon's panel keeps 36 × 5 × 128 B (23 KB) and runs WavMod on
-  them. In Stellite the master sends previews, so ~23 KB of tables + WavMod there (52 KB free).
+  them. In Iron the master sends previews, so ~23 KB of tables + WavMod there (52 KB free).
 - Panel: names are small. Records beyond 5 need the record copy moved down into the heap.
 
 **Hardware: the slaves are 1 MB parts.** Forum photos of an Argon8 (main board "Modal Electronics 2019",
@@ -758,6 +758,75 @@ So: keep Argon's builder; store levels 0–4 at 1024 samples and 5–10 at 512 (
 Carbon's buffers), and run the reader at 96 kHz with increments f / 96000. The renderers' table reads need
 per-level pointers, and the index and wrap mask must follow each level's length. Not tested: CPU cost,
 Spread, and the OscMod renderers themselves.
+
+## Argon oscillators on Carbon (`tools/iron.py`, 2026-11-03)
+
+Status: checked in emulation (unicorn) only, not yet on hardware. Types 96–131 = Argon banks 0–35, with
+Contour = Wave and Param B = WavMod (`B·33 >> 7`, 0–32). Types 132–135 (PWM, Clocked, Sine and Square
+Noise) are reserved; all three MCUs clamp to 131. Not ported: the OscMod modes, Spread, PWM and the noises.
+`carbon_cobalt.py` was renamed `iron.py`; `build` now also takes the Argon8 3.2 directory.
+
+**Slave.**
+- Copied from the Argon 3.2 slave: code 0x412E40–0x41AC10 and 0x44A744–0x44D210 (the bank renderer 0x419228,
+  WavMod 0x414038 and builder 0x41AA48 with everything they call: 154 functions, traced by recursive descent
+  over branches, `tbb`/`tbh` tables and code pointers in literal pools), data 0x457BEC–0x49648C (their tables,
+  the 60 stored waves, the FFT instance 0x49366C and its twiddle/bit-reversal tables, whose two pointers are
+  relocated too), and bank 0x1B's samples from the `.data` image (RAM 0x204005E8–0x20402DEC, never written).
+  All at the same address mod 16, from 0x4A9000; the image ends 0x4F4A00 (45 KB left).
+- Literals: 359 words in the copied code point into these ranges or into the code's RAM (builder spectrum
+  0x20403920, complex buffer 0x2040A17C, wave buffer 0x2040C9C0, WavMod scratch 0x2040DA78, mode per osc
+  0x2040A0D4, mapped to 0x20431AB0+). A by-value scan over the copies finds exactly the traced set plus two
+  chance matches (0x414074 in WavMod's `tbh` table, 0x44BB8C in an untraced pool), which the tool skips.
+  The `.data` level pointers 0x2040058C/0x204005BC are read only by the two builder outputs replaced below.
+- The builder calls `0x41A99C(len, cbuf, osc, wave, level)` per level (IFFT, normalize, `imag · 32500` →
+  int16) and `0x41A8F4(len, osc, wave)` for its fixed-wave fallback; their literals (0x41AC00, 0x41AC08) point
+  at the glue's `ar_level` / `ar_fixed`, which keep level 0 (= 1 = 2), 3, 4 at 1024 samples and every second
+  sample of 5–10 (12 KB per wave). Levels 1, 2 and 11 skip the IFFT. 8 wave slots live in the glue's `.bss`
+  (0x20445000), 2 at 0x20437AE0.
+- Glue `tools/glue/argon_glue.c`: `ar_set_core` (Core loader hook) adds the type's bit 7, stores types
+  56–131 and builds the tables when the bank or WavMod changed; `ar_setter` (setter hook) takes 0xB4/0xB7
+  (Param B; a WavMod change sets the osc's reload flag 0x20406F57/58, so the main loop calls the loader
+  again), 0xDA/0xDB (bit 7) and 0xC6 (XCore: bits 4–5 kept here, the stock setter gets bits 0–3);
+  `argon_render` (dispatcher, types ≥ 96) is Argon's reader at 96 kHz (32-bit phase in state word 0, so
+  Carbon's note-on reset applies). While a build runs the osc renders silence. Core clamps 0x42A1AC/CC → 127.
+- Checked: all 36 banks (WavMod off) and 5 banks × 6 WavMods (incl. Simplify 9/10 and 32): every stored level
+  equals Argon's builder output bit for bit (330 waves). Rendering through 0x41A130 matches a numpy model of
+  the reader to 1.5e-7. Carbon and Cobalt Cores render bit-identically to the previous build. RAM above
+  0x20431AA8 starts random. Build: 5.6–7.2 M instructions, 504 bytes of stack (it runs in the main loop);
+  render: 23.3 k instructions per block (Cobalt mean 17.9 k, max 25.7 k).
+
+**Master** (`tools/glue/argon_master.c`). Hook on the panel parameter receive 0x44027C (the multi glue's
+hook chains onto it): 0xDA/0xDB set +0x65 bit 4/5 and go to both slave links through 0x42AF48 (so in a multi
+only to the edited part's slave: the IDs are in the multi's patch-ID bitmap); 0xC6 gets the edit buffer's
+bits added before the stock setter stores it and forwards it. XCore setter clamp 0x430642 → stub that clamps
+bits 0–3 to 5 and keeps bits 4–5. Core clamps → 127. Preview hook: the type gets bit 7 from +0x65; types
+96–131 use Argon's panel preview table (0x44AAA8, 23 KB copied), crossfaded `(a·(32−f) + b·f + 16) >> 5`
+with c = Contour >> 5. That table uses the master's byte convention (31 = zero, 0–63). Checked: Carbon/Cobalt
+previews unchanged, all 360 Argon cases correct, the ID paths in both builds.
+
+**Panel** (`tools/glue/argon_panel.c`). The panel keeps the full type in its patch copy +0x31/+0x32.
+- Send queue 0x425EE4 (`send(id, value)`: a per-ID byte array 0x20006B18 and an ID list, flushed by 0x425654 as
+  `B0 id val`; knob, encoder and MIDI in all use it): 0x3E/0x3F queue 0xDA/0xDB = bit 7 first, then bits 0–6.
+  Its second instruction is a PC-relative `ldr`, so the trampoline rebuilds it with `movw/movt`.
+- Patch receive 0x428D34 applies a patch through setter(id, value, 1) per byte, so the setter hook
+  (0x426D2C, chained with the multi's) moves XCore's bits 4–5 into bit 7 of +0x31/+0x32 when flag = 1 and
+  passes the mode on. XCore from MIDI (flag 0) has no type bits.
+- MIDI out 0x42542C: a type ≥ 128 goes out as ID 0xDA/0xDB, which the NRPN encoder maps to 36:15/36:16 with
+  data MSB 1. NRPN in 36:15/36:16 → ID 0x3E/0x3F, value = CC 6 ≠ 0 ? 128 + CC 38 : CC 38 (the buffer holds
+  CC 99/98/6/38 values at +2/+5/+8/+11).
+- Records 9/10 max 131, name and setter clamps 131, Shift+Contour knob max (`movs r0,#0x7f` at 0x4362CA /
+  0x4363C4) 131. Names: Argon's bank names (checked against its panel strings); Contour titled Wave,
+  Param B titled WavMod; value text of records 265/266 on types 96–131 shows the WavMod name (hook on
+  0x41BB4C, chained with the multi's).
+- Checked: queue split, setter split, patch receive (+0x31 = 2, +0x65 = 0x13 → type 130, XCore 3), encoder
+  on record 9 from 126 to 131 and back (no wrap, the encoder clamps to the record's unsigned max), names,
+  NRPN in/out, MIDI out, with and without multi. No panel readers of +0x31/+0x32 use `ldrsb`.
+- Hooks on one function are chained by the tool's `hook(..., hooked)`: a later hook's "original" is the
+  earlier hook's glue function.
+
+Open: hardware test; whether the slave update path takes a 936 KB image (the earlier Iron slave was
+605 KB); the MODALapp patch for types > 95; Argon's PWM and noises (inside the combined two-oscillator
+renderers listed above), the OscMod modes (XCore 6–13 reserved) and Spread.
 
 ## Filters (Argon 3.2, Cobalt 2.1, Carbon 1.1 slaves)
 
@@ -875,7 +944,7 @@ mixing (24LP = 0 0 0 0 1, 24HP = 1 −4 6 −4 1, …).
 - Unknowns: CPU headroom on each slave (Cobalt's engines run 2× per sample), which state fields the type-change
   hooks (Argon flag at 0x20405920, Cobalt 0x43A5E9) reset, and where the second set of 4 voices runs.
 
-## Cobalt filters on Carbon (`tools/carbon_cobalt.py`)
+## Cobalt filters on Carbon (`tools/iron.py`)
 
 Status: checked in emulation (unicorn), not yet on hardware (2026-10-29). Carbon Types 34–37 = Cobalt types
 0–3 (Reso LP, Balanced LP, Balanced HP, Balanced Phase). Every other Cobalt filter already exists on Carbon:
@@ -949,7 +1018,7 @@ SVF (Carbon 0–1) and the 25 L modes (Carbon 8–32, identical mix table).
   0x2000773F). A stub sends 34–37 to them and resumes at 0x4244BC. In 60 random patches they matched
   Cobalt's output.
 
-## Multi: 2-part multitimbral mode on Carbon (`tools/carbon_cobalt.py`)
+## Multi: 2-part multitimbral mode on Carbon (`tools/iron.py`)
 
 Carbon 1.1 addresses. The multi replaces the sequencer; `--no-multi` leaves it out.
 
@@ -1148,7 +1217,7 @@ MODALapp 3.0 (51), macOS arm64: a JUCE app built at -O0, stripped but with RTTI.
 offset = VMA − 0x100000000). The panel is the USB MIDI device (its descriptors: "Modal Electronics" / "CARBON8"
 at 0x448C84).
 
-**Handshake** (recorded on an Argon8M running Stellite; the stock and patched apps send the same):
+**Handshake** (recorded on an Argon8M running Iron; the stock and patched apps send the same):
 1. The app opens the port whose name matches a model record (CARBON8) and creates the device object
    (`MMK_Carbon_8_Device`, vtable 0x102B0DC18). It sends `F0 00 21 07 64 01 01 F7`.
 2. Panel (0x42F978, broadcast `64 01 01`, answered only while [0x2000A174] is set):
@@ -1302,7 +1371,7 @@ It puts the new name, followed by a copy of "CA8", in the zero padding at the en
   0x41BB4C, `(record index, value, out)`), mod destination names from 0x41C180 / 0x41B420 and source names
   from 0x41BFF4 / 0x41B294 (`(value, out)`), all run in unicorn with `.data` copied as the reset handler does.
   LFO waveforms and rates from the slaves' LFO code, also run in unicorn.
-- **Filter** (Cobalt record 15, Carbon 16): Cobalt 0–3 Reso LP, Balanced LP/HP/Phase → Stellite 34–37; 4–5
+- **Filter** (Cobalt record 15, Carbon 16): Cobalt 0–3 Reso LP, Balanced LP/HP/Phase → Iron 34–37; 4–5
   SVF LP/BP/HP, SVF LP/Notch/HP → 0–1; 6–30 the 25 L modes → 8–32 (same names, same order). Morph and Warp are
   ID 0x21 at +0x17 on both. **Cutoff Scaling**: Cobalt 0 Legacy, 1 Relative, 2 Bipolar; Carbon 0 Relative,
   1 Bipolar → 0, 0, 1 (see also "Cobalt filters on Carbon": Carbon s behaves like Cobalt s + 1).

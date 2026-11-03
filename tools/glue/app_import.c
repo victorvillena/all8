@@ -1,6 +1,6 @@
 /*
  * MODALapp 3.0 (51, arm64) glue: the Carbon Preset Manager imports Cobalt8 patch files, converted to
- * Stellite's format (see modalapp_patch_macos.py, feature cobalt-import, and NOTES.md, "Patch files and
+ * Iron's format (see modalapp_patch_macos.py, feature cobalt-import, and NOTES.md, "Patch files and
  * their model").
  *
  * cobalt_import(dump) gets the 137-byte file the import has just read, before the import checks that it
@@ -53,7 +53,7 @@ static u8 lfo_mode(u8 v)
 	return v < 42 ? 0 : v < 84 ? 1 : 2;
 }
 
-/* Filter Type: Cobalt 0-3 (Reso LP, Balanced LP/HP/Phase) are Stellite's 34-37, Cobalt 4-5 (SVF) Carbon's
+/* Filter Type: Cobalt 0-3 (Reso LP, Balanced LP/HP/Phase) are Iron's 34-37, Cobalt 4-5 (SVF) Carbon's
  * 0-1, and the 25 L modes Cobalt 6-30 Carbon 8-32 */
 static u8 filter_type(u8 v)
 {
@@ -76,7 +76,7 @@ static int slot_empty(const u8 *slot)
 
 /* The mod matrix: 8 slots of Source, Dest, Depth. Sources are the same on both models. Mix becomes
  * Osc2 Level, plus Osc1 Level with the opposite depth in a free slot if there is one, so that the
- * modulation still moves the balance between the oscillators. Param B has no destination on Stellite:
+ * modulation still moves the balance between the oscillators. Param B has no destination on Iron:
  * those slots are cleared. */
 static void mod_matrix(u8 *r)
 {
@@ -118,7 +118,7 @@ void cobalt_import(u8 *d)
 	u8 *r = d + 8;                     /* the 128-byte record */
 	d[4] = CARBON;
 
-	/* oscillators: Alg -> Core 56-95, Param B -> Stellite's +0x66/+0x67, Mix -> the two Levels, XMod and
+	/* oscillators: Alg -> Core 56-95, Param B -> Iron's +0x66/+0x67, Mix -> the two Levels, XMod and
 	 * XCore off (a plain sum) */
 	for (int o = 0; o < 2; o++) {
 		u8 alg = r[0x31 + o];
