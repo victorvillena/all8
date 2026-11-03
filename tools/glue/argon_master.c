@@ -7,12 +7,14 @@
  *   am_cc_in     0x44027C parameter received from the panel: 0xDA / 0xDB set the bit in the edit
  *                buffer and go on to the slaves; XCore edits get the edit buffer's bits added, so the
  *                stored byte and the slaves keep them
- *   am_preview   the 128-point wave the panel draws, for types 96..131: Argon's own preview table
- *                (Argon8 3.2 panel 0x44AAA8, 36 banks x 5 waves), crossfaded by Contour as Argon's
- *                panel does (wave c = Contour >> 5, weight (Contour & 31) / 32). With a WavMod
- *                (Param B * 33 >> 7, as on the slave) both waves first go through Argon's panel WavMod
- *                (am_wavmod, copied from the Argon8 panel 0x418AA0) on floats, converted as that panel
- *                does: (63 - point) / 31.5 - 1 in, (x + 1) * 0.5 * 63 out (truncated).
+ *   am_preview   the 128-point wave the panel draws, for types 96..135: Argon's own preview table
+ *                (Argon8 3.2 panel 0x44AAA8: 36 banks x 5 waves, then the noises' entries 37..39),
+ *                crossfaded by Contour as Argon's panel does (wave c = Contour >> 5, weight
+ *                (Contour & 31) / 32). With a WavMod (Param B * 33 >> 7, as on the slave) a bank's
+ *                waves first go through Argon's panel WavMod (am_wavmod, copied from the Argon8 panel
+ *                0x418AA0) on floats, converted as that panel does: (63 - point) / 31.5 - 1 in,
+ *                (x + 1) * 0.5 * 63 out (truncated). Argon's panel draws the noises without the
+ *                WavMod, and PWM as a pulse, high for (Wave >> 1) + 64 of the 128 points.
  *   am_tan       the newlib tan the copied WavMod calls (soft double in r0:r1), only from Simplify
  *                (modes 9 and 10) with the cutoffs 3200 and 1600 Hz: tan(fc * pi / 44100), the same
  *                bits as newlib's.
@@ -27,11 +29,13 @@ typedef uint64_t u64;
 #define ID_HI2      0xDB
 #define FIRST_ARGON 96
 #define N_BANKS     36
+#define FIRST_X2    (FIRST_ARGON + N_BANKS)              /* 132 PWM, 133..135 the noises */
+#define N_ENTRIES   (N_BANKS + 3)                         /* + Clocked, Sine and Square Noise */
 
 extern volatile u8 am_edit[128];                          /* 0x2043B9E4 */
 extern void am_orig_cc_in(int port, u8 *msg);
 extern void am_cc_send(int ch, int id, int val, int flags); /* 0x42AF48 */
-extern const u8 am_waves[N_BANKS][5][128];
+extern const u8 am_waves[N_ENTRIES][5][128];
 extern void am_wavmod(float *buf, int len, int mode);    /* Argon8 panel 0x418AA0, copied */
 extern float am_points[128];                             /* free RAM */
 
@@ -86,15 +90,23 @@ void am_cc_in(int port, u8 *msg)
 void am_preview(u8 *out, int type, int osc)
 {
     int bank = type - FIRST_ARGON;
-    if (bank < 0 || bank >= N_BANKS) {
+    int ct = am_edit[6 + (osc & 1)] & 0x7F;
+    if (type == FIRST_X2) {
+        int w = (ct >> 1) + 64;
+        for (int i = 0; i < 128; i++)
+            out[i] = i < w ? 63 : 0;
+        return;
+    }
+    if (type > FIRST_X2)
+        bank = N_BANKS + type - FIRST_X2 - 1;
+    if (bank < 0 || bank >= N_ENTRIES) {
         for (int i = 0; i < 128; i++)
             out[i] = 31;
         return;
     }
-    int ct = am_edit[6 + (osc & 1)] & 0x7F;
     int c = ct >> 5, f = ct & 31;
     const u8 *a = am_waves[bank][c], *b = am_waves[bank][c + 1 < 5 ? c + 1 : 4];
-    int mode = (am_edit[0x66 + (osc & 1)] & 0x7F) * 33 >> 7;
+    int mode = bank < N_BANKS ? (am_edit[0x66 + (osc & 1)] & 0x7F) * 33 >> 7 : 0;
     u8 wa[128], wb[128];
     if (mode) {
         wavmod_wave(wa, a, mode);

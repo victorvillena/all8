@@ -117,12 +117,13 @@ tool only accepts the stock Argon8 3.2 panel and slave images (SHA-256 check).
 > NOTES.md, "Cobalt oscillators on Carbon"); rebuild any set made earlier. The filters (2026-10-29) are
 > checked in emulation only, not yet on hardware.
 
-Builds a Carbon8 1.1 set in which the 40 Cobalt8 2.1 oscillator algorithms and the 36 Argon8 3.2 wavetable
-banks are extra oscillator types (Cores), and the four Cobalt8 filters Carbon lacks are extra filter types:
+Builds a Carbon8 1.1 set in which the 40 Cobalt8 2.1 oscillator algorithms and Argon8 3.2's oscillators (its
+36 wavetable banks, PWM and three noises) are extra oscillator types (Cores), Argon's OscMod modes are extra
+XCore modes, and the four Cobalt8 filters Carbon lacks are extra filter types:
 
 ```bash
 python3 tools/iron.py build firmwares/carbon firmwares/cobalt firmwares/argon out/
-python3 tools/iron.py cores      # type number of each Cobalt algorithm and Argon bank
+python3 tools/iron.py cores      # type number of each Cobalt algorithm and Argon oscillator
 python3 tools/iron.py filters    # Type number of each Cobalt filter
 ```
 
@@ -146,18 +147,66 @@ python3 tools/iron.py filters    # Type number of each Cobalt filter
 - Stock patches load unchanged (they hold 0 in +0x66/+0x67).
 - **Argon wavetables** (2026-11-03, checked in emulation only, not yet on hardware): types 96–131 are
   Argon's 36 banks in Argon's order (96 VA … 131 Retro 2), named as on the Argon8. **Contour** is Argon's
-  Wave (it moves through the bank's 5 waves), with Contour's modulation. **Param B** (titled WavMod) picks
+  Wave (it moves through the bank's 5 waves and, as on the Argon8, reaches the last one at 122), with
+  Contour's modulation. **Param B** (titled WavMod) picks
   Argon's WavMod, shown by name (Off, Derez 1, … Sign Sub; the 33 values are spread over 0–127). The tables
   are built by Argon's own code, so they are Argon's; they're played at Carbon's 96 kHz with Argon's
   octave mip selection. Changing the bank or WavMod rebuilds them, with an estimated 25 ms of silence on that
   oscillator. The waveform display shows the bank's waves with the WavMod applied, computed by Argon's own
-  panel code (copied into the master). Types 132–135 are kept for Argon's PWM and noise oscillators, not ported yet. Argon's OscMod modes
-  and Spread aren't ported either.
+  panel code (copied into the master). Argon's OscMod modes are XCore 6–11 (below); Spread isn't ported.
+- **Argon PWM and noises** (2026-11-03, checked in emulation only, not yet on hardware): types 132–135 are
+  Argon's Osc2-only extras, here on either oscillator: **PWM**, **Clocked Noise**, **Sine Noise** and
+  **Square Noise**, named as on the Argon8. **Contour** is Argon's Wave for them too:
+  - PWM: the pulse width, from a square at 0 to a pulse 2 % wide at 127 (where it almost disappears, as
+    on the Argon8).
+  - Clocked Noise: the sample-and-hold rate, from every sample at 0 down to about 260 changes a second at 127.
+  - Sine / Square Noise: a sine / square tone at 0, crossfading to noise by 61; above that the noise
+    filter closes, and from 122 they're silent, as on the Argon8.
+
+  **Param B** is the WavMod on Square Noise (it shapes the square, as on the Argon8) and does nothing on
+  the other three. The generators are Argon's code, ported to C and checked in emulation against the
+  Argon8 slave's own renderers (at Argon's rate they agree to within one int16 step). The noise filter
+  and the sample and hold run at Argon's 44.1 kHz, the pulse and the tones at Carbon's 96 kHz. The waveform display shows what the Argon8 shows: a pulse of the chosen width, and
+  Argon's own pictures of the noises. Square Noise is the most expensive oscillator in Iron (in emulation
+  about a quarter more instructions than a wavetable bank and 18 % more than the heaviest Cobalt
+  algorithm). Whether the slaves keep up when every voice runs it on both oscillators isn't checked on
+  hardware yet.
+- **Argon OscMod** (2026-11-03, checked in emulation only, not yet on hardware): XCore 6–11 are Argon's
+  OscMod modes, and they work on every oscillator type (Carbon, Cobalt and Argon):
+
+  | XCore | mode | what XMod does |
+  |---|---|---|
+  | 6 | Phase Mod | Osc1 modulates Osc2's frequency (linear, through zero, up to ±2.2 kHz at full XMod) |
+  | 7 | Hard Sync | Osc2 syncs to itself and plays at 1–6× its pitch (the sync sound; the pitch you hear stays) |
+  | 8 | Wind Sync | the same, with each cycle faded in and out by a half-sine window, without anti-aliasing |
+  | 9 | Poly Shaper | Osc2 through a shaper morphing x → x³ → x⁵ (Argon's "Shaper"; Carbon's XCore 3 is also called Shaper) |
+  | 10 | Inverter | Osc2's polarity flips from a point in its cycle: inverted all through at 0, plain at 127 |
+  | 11 | Sync RM | Osc2 hard-synced to Osc1, crossfading into Osc2 × Osc1 (at half level, as on the Argon8) |
+
+  As in Carbon's own XCore modes, the mode changes **Osc2**, and Osc1 is added by its Level. On the Argon8
+  it is the other way round (OscMod changes Osc1, and Mix adds Osc2), so an Argon patch maps onto Iron with
+  the two oscillators swapped: Argon's Osc1 is Iron's Osc2 and its OscMod amount is XMod. Argon's **Ring
+  Mod** and **Amp Mod** have no new number: they are XCore 0 (RM) with the oscillators swapped, Amp Mod at
+  XMod up to 50 %. In emulation, on Argon banks, the six modes match the Argon8 slave's own renderers within
+  about 1 % in harmonic content (Poly Shaper 2.3 %; Phase Mod within 4 % at moderate depth, more at full
+  depth on bright waves, where the Argon8 aliases at 44.1 kHz).
+  - The engines don't expose their phase, so Iron treats each one's output as a periodic wave at its pitch
+    and keeps the last cycle of Osc2: Phase Mod reads it at a moving position, the syncs jump back to the
+    start of the cycle (with Argon's anti-aliasing step). This is exact for periodic oscillators; on noise,
+    chaos and detuned-stack Cores the modes still work but sound rougher. Below about 54 Hz the stored cycle
+    is averaged over 2–8 samples (slightly duller there).
+  - Hard Sync, Inverter and Sync RM delay Osc2 by 2 samples (21 µs), as on the Argon8.
+  - Cost: on top of the oscillators, a mode adds 9k (Poly Shaper, Inverter) to 18k (Phase Mod) instructions
+    per voice and block. In emulation, an Argon bank on both oscillators with Phase Mod costs 27 % more than
+    with XCore 0; the heaviest setting (Square Noise on both, Phase Mod) is 22 % above the heaviest one
+    before. Whether the slaves keep up isn't checked on hardware yet.
+  - The waveform display (on the XMod and XCore screens) still shows Osc2 alone. The patched MODALapp
+    doesn't know XCore 6–11.
 - **Types above 127.** Patches keep bit 7 of each oscillator's type in XCore's byte (+0x65 bit 4 = Osc1,
   bit 5 = Osc2), so saved patches and SysEx dumps stay 7-bit; stock patches have those bits clear. Over MIDI,
-  CC 62 / 63 still select types 0–127, and types 128–131 go out and come in as NRPN 36:15 (Osc1) / 36:16
+  CC 62 / 63 still select types 0–127, and types 128–135 go out and come in as NRPN 36:15 (Osc1) / 36:16
   (Osc2) with CC 6 = bit 7 and CC 38 = bits 0–6. The patched MODALapp doesn't know types above 95 yet.
-- The slave image is now 936 KB of the slaves' 1 MB flash (they are ATSAMV70Q20, see NOTES.md). Earlier
+- The slave image is now 949 KB of the slaves' 1 MB flash (they are ATSAMV70Q20, see NOTES.md). Earlier
   Iron slaves were 605 KB; that the update path takes the larger image is not yet checked on hardware.
 - Filter Types 0–33 are Carbon's own. Types 34–37 are Cobalt's **Reso LP**, **Balanced LP**, **Balanced HP**
   and **Balanced Phase**, named as on the Cobalt8. Cutoff, Reso, Warp (Cobalt's Morph; titled "Morph" on

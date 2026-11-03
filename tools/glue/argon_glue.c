@@ -1,9 +1,9 @@
 /*
  * Carbon8 slave glue for the Argon8 wavetable oscillators (see NOTES.md, "Argon oscillators on Carbon").
  *
- * Types 96..131 are Argon's 36 wavetable banks (132..135 are reserved for Argon's PWM and noises).
- * Argon's bank renderer (0x419228), WavMod (0x414038) and mip builder (0x41AA48) are copied
- * verbatim from the Argon8 3.2 slave with their tables; the
+ * Types 96..131 are Argon's 36 wavetable banks, 132..135 Argon's osc 2 extras (PWM, Clocked Noise,
+ * Sine Noise, Square Noise; argon_x2.h, below). Argon's bank renderer (0x419228), WavMod (0x414038)
+ * and mip builder (0x41AA48) are copied verbatim from the Argon8 3.2 slave with their tables; the
  * build points the builder's two output functions at ar_level() and ar_fixed() below, which store
  * the levels in a smaller layout than Argon's (12 levels x 1024 int16 per wave):
  *
@@ -16,23 +16,38 @@
  * the octave of the frequency, crossfaded linearly in Hz; the two neighbouring waves crossfaded by
  * Wave; linear interpolation), run at Carbon's 96 kHz instead of Argon's 44.1 kHz.
  *
- * Parameters: Contour is Argon's Wave (0..127 over the 5 waves), with Carbon's modulation. Param B
+ * Parameters: Contour is Argon's Wave (0..127 over the 5 waves, the last one from 122 as in Argon's
+ * renderers), with Carbon's modulation. Param B
  * (patch +0x66 / +0x67) picks the WavMod, 0..32 over 0..127; changing it rebuilds the tables.
+ *
+ * The osc 2 extras (Argon slave 0x420F54 / 0x428DF0, Ring Mod path, which leaves osc 2 plain): Contour
+ * is Argon's Osc2 Wave again. PWM: the pulse width, 50 % .. 98 %, with Argon's 4-tap BLEP. Clocked
+ * Noise: the sample-and-hold clock, from every Argon sample down to about 260 changes a second. Sine /
+ * Square Noise: from the tone (Wave 0) to noise (Wave 61 up), then the noise filter closes (silent from
+ * Wave 122). The
+ * square is Argon's bank 0x7E built by the builder, so Param B's WavMod applies to it. The noise part
+ * runs on a 44.1 kHz clock as in Argon (linearly interpolated, except the sample and hold); the PWM and
+ * tones run at 96 kHz.
  *
  * Types above 127: the type's bit 7 travels separately (IDs 0xDA / 0xDB, and bits 4 / 5 of the
  * XCore byte +0x65 in patches). This file keeps the two bits; the slave's own patch copy keeps
  * the plain XCore mode, so Carbon's combine stage is unchanged.
  */
 #include <stdint.h>
+#include "argon_x2.h"
 
 #define N_VOICES     4
 #define BLOCK        128
 #define FIRST_COBALT 56
 #define FIRST_ARGON  96
 #define N_BANKS      36
-#define LAST_TYPE    131                        /* 132..135 (PWM, noises) reserved */
+#define FIRST_X2     (FIRST_ARGON + N_BANKS)    /* 132 PWM, 133 Clocked, 134 Sine, 135 Square Noise */
+#define LAST_TYPE    135
+#define BANK_SQUARE  0x7E                       /* Argon's Square Noise bank: a square in wave 0 */
 #define N_WAVES      5
 #define WAVE_WORDS   (3 * 1024 + 6 * 512)       /* int16 per wave */
+#define WAVE_POS     (32512.0f * 34500.0f / 32768.0f * 4.0f / 32767.0f)   /* Contour -> wave position */
+#define WAVE_POS_MAX (34498.0f * 4.0f / 32767.0f)                          /* Contour 1 (W = 0x7FFF) */
 #define N_SLOTS_B    8                          /* wave slots in this file's .bss, the rest at ar_tab_a */
 
 #define ID_PARAM_B1  0xB4
@@ -62,12 +77,18 @@ extern volatile uint8_t ar_mode[2];                                      /* 0x20
 extern const float ar_fixed_first;                                       /* 0x41A988 */
 extern const float ar_fixed_rest[1023];                                  /* 0x483D18 */
 extern int16_t ar_tab_a[][WAVE_WORDS];                                   /* free RAM */
+extern const float ar_sine[1024];                                        /* 0x483D14 */
 
 static int16_t tab_b[N_SLOTS_B][WAVE_WORDS] __attribute__((aligned(8)));
 static volatile uint8_t hi;               /* bit 0: osc 1 type bit 7, bit 1: osc 2 */
 static volatile int16_t built[2];         /* bank * 64 + WavMod in the tables, -1 none */
 static volatile uint8_t ready[2];
 static volatile uint32_t magic;
+static struct x2 xs[N_VOICES][2];         /* osc 2 extras, per voice and osc */
+static uint8_t xs_type[N_VOICES][2];      /* the type xs was last used for (0xFF none) */
+static float xs_clock[N_VOICES][2];       /* 44.1 kHz clock: fraction of an Argon sample */
+static float xs_n0[N_VOICES][2], xs_n1[N_VOICES][2];   /* the noise part's last two Argon samples */
+static uint32_t xs_rng;
 
 #define MAGIC 0xA4609B11u
 
@@ -81,6 +102,10 @@ static void init(void)
     hi = 0;
     built[0] = built[1] = -1;
     ready[0] = ready[1] = 0;
+    for (int v = 0; v < N_VOICES; v++)
+        for (int o = 0; o < 2; o++)
+            xs_type[v][o] = 0xFF;
+    xs_rng = 1;
     magic = MAGIC;
 }
 
@@ -103,6 +128,14 @@ static int level_offset(int level)
 static int wavmod_of(int b)
 {
     return (b & 0x7F) * 33 >> 7;
+}
+
+/* the Argon bank whose tables a type plays: banks 0..35, Square Noise's 0x7E; -1 for none */
+static int table_bank(int t)
+{
+    if (t >= FIRST_ARGON && t < FIRST_ARGON + N_BANKS)
+        return t - FIRST_ARGON;
+    return t == LAST_TYPE ? BANK_SQUARE : -1;
 }
 
 /* Argon 0x41A99C: one level from the builder's spectrum (cbuf, complex interleaved) */
@@ -162,8 +195,9 @@ int ar_set_core(int core, int load, int osc)
         t = LAST_TYPE;
     ca_core[osc] = t;
     ca_core_dirty[osc] = 1;
-    if (t >= FIRST_ARGON && t < FIRST_ARGON + N_BANKS && load)
-        build(osc, t - FIRST_ARGON, wavmod_of(ca_patch[0x66 + osc]));
+    int bank = table_bank(t);
+    if (bank >= 0 && load)
+        build(osc, bank, wavmod_of(ca_patch[0x66 + osc]));
     return -1;
 }
 
@@ -182,8 +216,8 @@ int ar_setter(int id, int val)
     case ID_PARAM_B2: {
         int osc = id == ID_PARAM_B2;
         ca_patch[0x66 + osc] = (uint8_t)val;
-        int t = ca_core[osc];
-        if (t >= FIRST_ARGON && t < FIRST_ARGON + N_BANKS && built[osc] != (t - FIRST_ARGON) * 64 + wavmod_of(val))
+        int bank = table_bank(ca_core[osc]);
+        if (bank >= 0 && built[osc] != bank * 64 + wavmod_of(val))
             reload(osc);
         return -1;
     }
@@ -231,6 +265,128 @@ static inline float rd(const int16_t *t, int sh, uint32_t ph)
     return a + fr * (b - a);
 }
 
+/* Argon's level choice for a frequency: count of octave thresholds below f; crossfade linear in Hz */
+struct levels {
+    int oh, ol, sh_h, sh_l;
+    float w;
+};
+
+static void levels_for(struct levels *L, float f)
+{
+    int cnt = 0;
+    while (cnt < 11 && note_oct[cnt] < f)
+        cnt++;
+    int lh = cnt < 10 ? cnt : 10, ll = lh ? lh - 1 : 0;
+    L->w = 0.0f;
+    if (cnt) {
+        float a = note_oct[cnt - 1], b = note_oct[cnt];
+        L->w = clamp01(1.0f - (f - a) / (b - a));
+    }
+    L->oh = level_offset(lh);
+    L->ol = level_offset(ll);
+    L->sh_h = lh < 5 ? 22 : 23;
+    L->sh_l = ll < 5 ? 22 : 23;
+}
+
+/* wave 0 of the osc's tables at phase ph, both levels crossfaded (Argon's int16 scale) */
+static inline float table_read(const int16_t *t, const struct levels *L, uint32_t ph)
+{
+    float h = rd(t + L->oh, L->sh_h, ph), l = rd(t + L->ol, L->sh_l, ph);
+    return h + L->w * (l - h);
+}
+
+/* Argon's Osc2 Wave parameter (0..0x7FFF) from Carbon's contour 0..1: Wave << 8, 127 -> 0x7FFF */
+static inline int wave16(float c)
+{
+    return c >= 1.0f ? 0x7FFF : (int)(c * 32512.0f);
+}
+
+#define X2_CLOCK (44100.0f / 96000.0f)
+
+/* types 132..135: PWM and the three noises (argon_x2.h) */
+static void render_x2(uint8_t *cstate, float *out, const float *wv, int osc, int voice, int t, float f)
+{
+    struct x2 *s = &xs[voice][osc];
+    if (xs_type[voice][osc] != t) {
+        uint8_t *p = (uint8_t *)s;
+        for (unsigned i = 0; i < sizeof *s; i++)
+            p[i] = 0;
+        xs_clock[voice][osc] = 0.0f;
+        xs_n0[voice][osc] = xs_n1[voice][osc] = 0.0f;
+        xs_type[voice][osc] = (uint8_t)t;
+    }
+    /* the phase in state word 0, which Carbon zeroes on note-on unless Free Run is on: PWM keeps it as a
+       float 0..1 (Argon's BLEP works on that), which other types' integer phases may not be, so anything
+       out of range starts again from 0; the tones keep it as 32 bits, as the bank reader does */
+    if (t == FIRST_X2) {
+        float *phase = (float *)cstate;
+        if (!(*phase >= 0.0f && *phase < 1.0f))
+            *phase = 0.0f;
+        float inc = f * (1.0f / 96000.0f);
+        for (int i = 0; i < BLOCK; i++) {
+            float w = x2_width(x2_u38(wave16(wv[i])));
+            out[2 * i] = x2_pwm(s, phase, inc, w) * (1.0f / 32768.0f);
+            out[2 * i + 1] = x2_pwm(s, phase, inc, w) * (1.0f / 32768.0f);
+        }
+        return;
+    }
+
+    int kind = t - FIRST_X2 - 1;                  /* 0 Clocked, 1 Sine, 2 Square */
+    float clk = xs_clock[voice][osc], n0 = xs_n0[voice][osc], n1 = xs_n1[voice][osc];
+    uint32_t ph = *(uint32_t *)cstate, inc = (uint32_t)(f * (4294967296.0f / 96000.0f));
+    /* one Argon sample of noise per 44.1 kHz tick; nz: the noise part now (one Argon sample late, linear) */
+#define TICK(u38)                                                   \
+    clk += X2_CLOCK;                                                \
+    if (clk >= 1.0f) {                                              \
+        clk -= 1.0f;                                                \
+        n0 = n1;                                                    \
+        n1 = x2_tick(s, kind, u38, x2_noise(&xs_rng));              \
+    }
+    if (kind == 0) {
+        for (int i = 0; i < BLOCK; i++) {
+            int u38 = x2_u38(wave16(wv[i]));
+            for (int h = 0; h < 2; h++) {
+                TICK(u38)
+                out[2 * i + h] = n1 * (1.0f / 32768.0f);      /* sample and hold: no interpolation */
+            }
+        }
+    } else if (kind == 1) {
+        for (int i = 0; i < BLOCK; i++) {
+            int u38 = x2_u38(wave16(wv[i]));
+            float wn = x2_mix(u38);
+            for (int h = 0; h < 2; h++) {
+                TICK(u38)
+                float nz = n0 + (n1 - n0) * clk;
+                ph += inc;
+                uint32_t k = ph >> 22;
+                float fr = (float)((ph << 10) >> 8) * (1.0f / 16777216.0f);
+                float tone = ar_sine[k] + fr * (ar_sine[(k + 1) & 0x3FF] - ar_sine[k]);
+                out[2 * i + h] = (wn * (nz + -tone * 32500.0f) + tone * 32500.0f) * (1.0f / 32768.0f);
+            }
+        }
+    } else {
+        struct levels L;
+        levels_for(&L, f);
+        const int16_t *th = wave_table(osc, 0) + L.oh, *tl = wave_table(osc, 0) + L.ol;
+        for (int i = 0; i < BLOCK; i++) {
+            int u38 = x2_u38(wave16(wv[i]));
+            float wn = x2_mix(u38), wt = 1.0f - wn;
+            for (int h = 0; h < 2; h++) {
+                TICK(u38)
+                float nz = n0 + (n1 - n0) * clk;
+                ph += inc;
+                float a = rd(th, L.sh_h, ph), b = rd(tl, L.sh_l, ph);
+                out[2 * i + h] = (wn * nz + (a + L.w * (b - a)) * wt) * (1.0f / 32768.0f);
+            }
+        }
+    }
+#undef TICK
+    *(uint32_t *)cstate = ph;
+    xs_clock[voice][osc] = clk;
+    xs_n0[voice][osc] = n0;
+    xs_n1[voice][osc] = n1;
+}
+
 void argon_render(uint8_t *cstate, float *out, const float *contour, int osc)
 {
     int voice = cstate[0xe4] & (N_VOICES - 1);
@@ -238,29 +394,17 @@ void argon_render(uint8_t *cstate, float *out, const float *contour, int osc)
         init();
     osc &= 1;
     int t = ca_core[osc];
-    if (t < FIRST_ARGON || t >= FIRST_ARGON + N_BANKS || !ready[osc]) {
+    int bank = table_bank(t);
+    if (t < FIRST_ARGON || t > LAST_TYPE || (bank >= 0 && (!ready[osc] || built[osc] >> 6 != bank))) {
         clear(out, 2 * BLOCK);
         return;
     }
 
-    /* Argon's level choice: count of octave thresholds below f; crossfade linear in Hz */
     float f = *(float *)(cstate + 0x10);
     if (f > 18000.0f)
         f = 18000.0f;
     if (f < 0.0f)
         f = 0.0f;
-    int cnt = 0;
-    while (cnt < 11 && note_oct[cnt] < f)
-        cnt++;
-    int lh = cnt < 10 ? cnt : 10, ll = lh ? lh - 1 : 0;
-    float w = 0.0f;
-    if (cnt) {
-        float a = note_oct[cnt - 1], b = note_oct[cnt];
-        w = clamp01(1.0f - (f - a) / (b - a));
-    }
-    int oh = level_offset(lh), ol = level_offset(ll);
-    int sh_h = lh < 5 ? 22 : 23, sh_l = ll < 5 ? 22 : 23;
-    uint32_t inc = (uint32_t)(f * (4294967296.0f / 96000.0f));
 
     /* Wave: Carbon's contour with Carbon's modulation, as its own cores compute it */
     float wv[BLOCK];
@@ -278,19 +422,28 @@ void argon_render(uint8_t *cstate, float *out, const float *contour, int osc)
             wv[i] = clamp01(contour[i]);
     }
 
+    if (t >= FIRST_X2) {
+        render_x2(cstate, out, wv, osc, voice, t, f);
+        return;
+    }
+
+    struct levels L;
+    levels_for(&L, f);
+    uint32_t inc = (uint32_t)(f * (4294967296.0f / 96000.0f));
     uint32_t ph = *(uint32_t *)cstate;
-    for (int n = 0; n < 2 * BLOCK; n++) {
-        float pos = wv[n >> 1] * (127.0f / 32.0f);
+    for (int i = 0; i < BLOCK; i++) {
+        /* Argon's position u38 * 4 / 32767 (0..4.21; to 1e-4, without its integer steps): waves c and
+           c + 1, 4 and 4 from 4 up; one per control sample */
+        float w = wv[i];
+        float pos = w >= 1.0f ? WAVE_POS_MAX : w * WAVE_POS;
         int c = (int)pos;
-        if (c > 3)
-            c = 3;
         float fw = pos - (float)c;
-        const int16_t *t0 = wave_table(osc, c), *t1 = wave_table(osc, c + 1);
-        float h0 = rd(t0 + oh, sh_h, ph), l0 = rd(t0 + ol, sh_l, ph);
-        float h1 = rd(t1 + oh, sh_h, ph), l1 = rd(t1 + ol, sh_l, ph);
-        float s0 = h0 + w * (l0 - h0), s1 = h1 + w * (l1 - h1);
-        out[n] = (s0 + fw * (s1 - s0)) * (1.0f / 32768.0f);
-        ph += inc;
+        const int16_t *ta = wave_table(osc, c), *tb = wave_table(osc, c < 3 ? c + 1 : 4);
+        for (int n = 2 * i; n < 2 * i + 2; n++) {
+            float s0 = table_read(ta, &L, ph), s1 = table_read(tb, &L, ph);
+            out[n] = (s0 + fw * (s1 - s0)) * (1.0f / 32768.0f);
+            ph += inc;
+        }
     }
     *(uint32_t *)cstate = ph;
 }

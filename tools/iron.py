@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build Iron: a Carbon8 1.1 firmware set with the 40 Cobalt8 2.1 oscillator algorithms and the
-36 Argon8 3.2 wavetable banks as extra oscillator types, and the four Cobalt filters Carbon lacks as
-extra filter types.
+Argon8 3.2 oscillators (36 wavetable banks, PWM and three noises) as extra oscillator types, and the four
+Cobalt filters Carbon lacks as extra filter types.
 
 Cores 0-55 stay Carbon's own. Cores 56-95 are Cobalt's algorithms in Cobalt's order (VA Sweep ...
 Filt Noise). Each oscillator's Contour drives the algorithm's Param A, and a new "Param B" per
@@ -10,10 +10,17 @@ XCore, Drift, mod matrix and filters apply to Cobalt cores as they do to Carbon'
 
 Types 96-131 are Argon's wavetable banks 0-35 (VA ... Retro 2). Contour is Argon's Wave (it crossfades
 the bank's 5 waves) and Param B picks Argon's WavMod (0-127 over its 33 values, shown by name).
-Types 132-135 are reserved for Argon's PWM and noise oscillators. A type above 127 can't be one 7-bit
-patch byte: patches keep bit 7 of each oscillator's type in XCore's byte (+0x65 bit 4 = Osc1, bit 5 =
-Osc2), the panel sends it as IDs 0xDA / 0xDB before the type, and MIDI carries types above 127 as
-NRPN 36:15 / 36:16 (CC 6 = bit 7, CC 38 = bits 0-6; CC 62 / 63 still select 0-127).
+Types 132-135 are Argon's PWM, Clocked Noise, Sine Noise and Square Noise (Argon has them on osc 2 only);
+Contour is Argon's Wave for them too, and Param B is the WavMod of Square Noise's square. A type
+above 127 can't be one 7-bit patch byte: patches keep bit 7 of each oscillator's type in XCore's byte
+(+0x65 bit 4 = Osc1, bit 5 = Osc2), the panel sends it as IDs 0xDA / 0xDB before the type, and MIDI
+carries types above 127 as NRPN 36:15 / 36:16 (CC 6 = bit 7, CC 38 = bits 0-6; CC 62 / 63 still select
+0-127).
+
+XCore 6-11 are Argon's OscMod modes, on every oscillator type: Phase Mod, Hard Sync, Wind Sync, Poly
+Shaper (Argon's "Shaper"), Inverter and Sync RM. As Carbon's XCore modes do, they change Osc2 (Argon's
+Osc1), with XMod as Argon's OscMod amount; Osc1 is the modulator or the sync source (Argon's Osc2) and is
+added by its Level. Argon's Ring Mod and Amp Mod are XCore 0 (RM) with the oscillators swapped.
 
 Filter types 0-33 stay Carbon's own. Types 34-37 are Cobalt's Reso LP, Balanced LP, Balanced HP and
 Balanced Phase (Cobalt types 0-3). Cutoff, Reso, Warp (Cobalt's Morph), their mod destinations, key
@@ -34,20 +41,27 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           Argon (NOTES.md, "Argon oscillators on Carbon"): its bank renderer, WavMod and mip builder
           (154 functions) are copied with their tables (250 KB) and 359 literal words relocated. The
           glue (tools/glue/argon_glue.c) takes the builder's level outputs into a 12 KB-per-wave
-          layout, reads them at 96 kHz the way Argon does, and keeps the types' bit 7. The Core
+          layout, reads them at 96 kHz the way Argon does, and keeps the types' bit 7. The PWM and
+          noises are Argon's generators ported to C (tools/glue/argon_x2.h). The Core
           loader, setter and render hooks above go through it.
+          OscMod (tools/glue/oscmod_glue.c, NOTES.md "Argon OscMod on Iron"): osc 2's render calls in
+          the block function go through the glue, which applies XCore 6-11 to the rendered buffer
+          (a per-voice history of osc 2 read at a moving or jumping position plays it at any phase).
+          Hooks: the block function's entry, the note-on reset's callers, the dispatcher's pitch setup
+          (Hard / Wind Sync play osc 2 at 1-6 times its pitch); XCore clamp raised to 11.
   master  Core clamps raised to 127; ID 0xB4 stores +0x66 (0xB7 already stores +0x67); both are
           readable through the parameter getter; patch loads apply +0x66 like any other byte.
-          Filter Type clamp raised to 37.
+          Filter Type clamp raised to 37. XCore clamp raised to 11.
           Argon (tools/glue/argon_master.c): IDs 0xDA / 0xDB set the type bits in +0x65 and go on
-          to the slaves; XCore edits keep them; previews of types 96-131 come from Argon's panel table,
-          through Argon's panel WavMod (copied) when Param B sets one.
-  panel   Type range 0-131 with Cobalt's and Argon's names; "Param B" entries in the Osc1/Osc2 menus; IDs
+          to the slaves; XCore edits keep them; previews of types 96-135 come from Argon's panel table,
+          through Argon's panel WavMod (copied) when Param B sets one on a bank; PWM's is a pulse.
+  panel   Type range 0-135 with Cobalt's and Argon's names; "Param B" entries in the Osc1/Osc2 menus; IDs
           0xB4/0xB7 handled like an ordinary 0-127 parameter everywhere the panel switches on IDs;
           Patch+Contour1 / Patch+Contour2 turn Param B of Osc1 / Osc2, showing the waveform as Contour
           does. Param B goes out and comes in over
           MIDI as NRPN 36:13 / 36:14 (value in CC 38), and is among the parameters sent to a connected
           editor.
+          XCore range 0-11 with the OscMod modes' names.
           Filter Type range 0-37 with Cobalt's names; the filter graph draws types 34-37 with
           Cobalt's own curve renderers.
           Argon (tools/glue/argon_panel.c): the panel keeps 8-bit types; hooks on the queue to the
@@ -118,11 +132,16 @@ COBALT_NAMES = [
 N_CORES = N_CARBON_CORES + len(COBALT_NAMES)
 FIRST_ARGON = N_CORES                      # types 96-131: Argon banks 0-35
 N_ARGON_BANKS = 36
-# types 132-135 are reserved for Argon's PWM, Clocked Noise, Sine Noise and Square Noise (not ported yet)
-N_TYPES = FIRST_ARGON + N_ARGON_BANKS      # 132
-MAX_TYPE = N_TYPES - 1                     # 131
+ARGON_X2_NAMES = ["PWM", "Clocked Noise", "Sine Noise", "Square Noise"]   # Argon's osc 2 extras: types 132-135
+FIRST_X2 = FIRST_ARGON + N_ARGON_BANKS     # 132
+N_TYPES = FIRST_X2 + len(ARGON_X2_NAMES)   # 136
+MAX_TYPE = N_TYPES - 1                     # 135
 ID_TYPE_HI = (0xDA, 0xDB)                  # osc 1 / osc 2 type bit 7 (value 0/1), sent before the type
+ID_XCORE = 0xC6                            # XCore, patch +0x65
 XCORE_HI_BITS = 0x30                       # patch +0x65 bits 4 / 5: osc 1 / osc 2 type bit 7
+XCORE_NAMES = ["RM", "Min", "Mod LP", "Shaper", "RM Single", "Contour Single",       # Carbon's 0-5
+               "Phase Mod", "Hard Sync", "Wind Sync", "Poly Shaper", "Inverter", "Sync RM"]   # Argon's OscMod
+MAX_XCORE = len(XCORE_NAMES) - 1           # 11
 NRPN_TYPE = ((0x24, 15), (0x24, 16))       # osc 1 / osc 2 type above 127 on MIDI: CC 6 = bit 7, CC 38 = bits 0-6
 ARGON_BANK_NAMES = [
     "VA", "002 1", "002 2", "002 3", "002 4", "Retro", "Math", "Formant", "Terrain", "Peaks", "Complex 1",
@@ -263,9 +282,22 @@ class CarbonSlave:
                                            # set_core(patch +0x31 / +0x32, 1, osc) (0x425FD2, 0x426002)
     # Argon oscillators
     ARGON_AT = 0x4A8000                    # glue, then the copied Argon code and data
+    ARGON_GLUE_SIZE = 0x2000
     FLASH_END = 0x500000                   # 1 MB part (ATSAMV70Q20)
     ARGON_RAM = (0x20431AB0, 0x20440000)   # builder scratch + 2 wave slots (above the stack top 0x20431AA8)
     ARGON_BSS = (0x20445000, 0x2045F000)   # glue .bss: 8 wave slots (audio DMA buffer at 0x2045F000)
+    # Argon OscMod modes as XCore 6-11 (tools/glue/oscmod_glue.c)
+    BLOCK_FN = 0x41EF38                    # block function(out[4][256]): push.w {r4-r11,lr}
+    OSC2_RENDERS = (0x41F274, 0x41F654)    # literals = dispatcher 0x41A131, used only by osc 2's two render
+                                           # calls (XCore 5 / the others)
+    DISPATCH = 0x41A130
+    NOTE_RESET = 0x410F88                  # note-on reset(voice): zeroes both oscillators' phases
+    NOTE_RESET_LITERALS = (0x41EBBC, 0x41EF30)
+    PITCH_CALL = 0x41A15C                  # vldr s0,[r3,#32] ; mov r0,r4 ; blx r2 (pitch setup 0x412594(f, state, osc))
+    PITCH_RESUME = 0x41A164
+    XMOD, XMOD_MOD, XMOD_MOD_ON = 0x20412B34, 0x20412F34, 0x20410AAB   # XMod per control sample (with mod)
+    XCORE_CLAMP = 0x4298D6                 # cmp r1,#5 ; ldr ; it ge ; movge r4,#5 (ID 0xC6)
+    OSCMOD_HIST = 1792 * 2 * 2             # int16 history of 2 voices
 
 
 class ArgonSlave:
@@ -285,6 +317,8 @@ class ArgonSlave:
     OUTPUTS = ((0x41AC00, 0x41A99D, "ar_level"), (0x41AC08, 0x41A8F5, "ar_fixed"))   # builder literals
     CFFT, FFT_INST, NORM, MODE = 0x44AE3C, 0x49366C, 0x41A894, 0x2040A0D4
     FIXED_FIRST, FIXED_REST = 0x41A988, 0x483D18
+    SINE = 0x483D14                        # 1024 floats: the Sine Noise tone (Argon slave 0x428DF0)
+    WINDOW = 0x46CC30                      # 1024 floats sin(pi i / 1024): Wind Sync's window (0x41CFF0)
 
 
 def check(cond, what):
@@ -372,7 +406,7 @@ def copy_argon_slave(img, argon):
     C, A = CarbonSlave, ArgonSlave
     syms = {}
     # where each Argon range goes
-    at = C.ARGON_AT + 0x1000                         # glue text first, at ARGON_AT
+    at = C.ARGON_AT + C.ARGON_GLUE_SIZE              # glue text first, at ARGON_AT
     moved = []
     for lo, hi in A.CODE + (A.DATA,):
         new = place(at, lo)
@@ -427,10 +461,10 @@ def copy_argon_slave(img, argon):
         "ca_contour_mod_on": C.CONTOUR_MOD_ON, "ca_unipolar": C.UNIPOLAR,
         "ar_builder": relocate(A.BUILDER | 1), "ar_cfft": relocate(A.CFFT | 1), "ar_fft_inst": inst,
         "ar_norm": relocate(A.NORM | 1), "ar_mode": relocate(A.MODE), "ar_fixed_first": relocate(A.FIXED_FIRST),
-        "ar_fixed_rest": relocate(A.FIXED_REST), "ar_tab_a": tab_a,
+        "ar_fixed_rest": relocate(A.FIXED_REST), "ar_tab_a": tab_a, "ar_sine": relocate(A.SINE),
     }
     text, gsyms = thumb.link_object(glue, C.ARGON_AT, C.ARGON_BSS[0], externs)
-    check(len(text) <= 0x1000, "Argon glue size")
+    check(len(text) <= C.ARGON_GLUE_SIZE, "Argon glue size")
     check(C.ARGON_BSS[0] + glue["sections"][".bss"][2] <= C.ARGON_BSS[1], "slave RAM (Argon glue)")
     put(img, C.ARGON_AT, text)
     # the builder's two level outputs -> the glue
@@ -438,6 +472,9 @@ def copy_argon_slave(img, argon):
         repoint(img, relocate(lit), relocate(old), gsyms[name] | 1, f"Argon builder output {lit:#x}")
     syms.update(gsyms)
     syms.update(externs)
+    syms["ar_window"] = relocate(A.WINDOW)
+    syms["ram_free"] = (tab_a + 2 * 2 * (3 * 1024 + 6 * 512), C.ARGON_RAM[1])
+    syms["bss_free"] = ((C.ARGON_BSS[0] + glue["sections"][".bss"][2] + 15) & ~15, C.ARGON_BSS[1])
     return syms
 
 
@@ -580,9 +617,61 @@ def patch_slave(carbon, cobalt, argon):
     check(img[C.OFFSET_TO_ID + OFF_PARAM_B[0] - BASE] == 0 and img[C.OFFSET_TO_ID + OFF_PARAM_B[1] - BASE] == 0xB7,
           "slave offset -> ID table")
     img[C.OFFSET_TO_ID + OFF_PARAM_B[0] - BASE] = ID_PARAM_B[0]
+
+    # 6. Argon's OscMod modes as XCore 6-11: glue after the Argon copy, its .bss after the Cobalt glue's,
+    # the two history buffers in the free RAM after the Argon scratch and the Argon glue's .bss
+    om = load_glue("oscmod_glue")
+    om_at = (asyms["argon_end"] + 0xFF) & ~0xFF
+    om_bss = (C.RAM_AT + glue["sections"][".bss"][2] + 15) & ~15
+    hist_a = (asyms["ram_free"][0] + 15) & ~15
+    hist_b = (asyms["bss_free"][0] + 15) & ~15
+    check(hist_a + C.OSCMOD_HIST <= asyms["ram_free"][1], "slave RAM (OscMod history a)")
+    check(hist_b + C.OSCMOD_HIST <= asyms["bss_free"][1], "slave RAM (OscMod history b)")
+    om_tramp = stub_at
+    om_externs = {
+        "ca_patch": C.PATCH, "ca_core": C.CORE, "ca_xmod": C.XMOD, "ca_xmod_mod": C.XMOD_MOD,
+        "ca_xmod_mod_on": C.XMOD_MOD_ON, "ca_dispatch": C.DISPATCH | 1, "ca_note_reset": C.NOTE_RESET | 1,
+        "om_orig_block": om_tramp | 1, "ar_window": asyms["ar_window"], "om_hist_a": hist_a, "om_hist_b": hist_b,
+    }
+    text, osyms = thumb.link_object(om, om_at, om_bss, om_externs)
+    check(om_bss + om["sections"][".bss"][2] <= C.ARGON_BSS[0], "slave RAM (OscMod glue)")
+    check(om_at + len(text) <= C.FLASH_END, "slave flash (OscMod glue)")
+    put(img, om_at, text)
+    syms.update({k: v for k, v in osyms.items()})
+    syms.update(om_hist_a=hist_a, om_hist_b=hist_b, oscmod_end=om_at + len(text))
+    # block function entry -> om_block, which calls the trampoline
+    stub_at = (hook(img, C.BLOCK_FN, "2de9f04f", osyms["om_block"], om_tramp) & ~1) + 8
+    stub_at = (stub_at + 15) & ~15
+    # osc 2's render calls -> om_render2; the note-on reset's callers -> om_note
+    for lit in C.OSC2_RENDERS:
+        repoint(img, lit, C.DISPATCH | 1, osyms["om_render2"] | 1, f"osc 2 render literal {lit:#x}")
+    for lit in C.NOTE_RESET_LITERALS:
+        repoint(img, lit, C.NOTE_RESET | 1, osyms["om_note"] | 1, f"note-on reset literal {lit:#x}")
+    # the dispatcher's pitch setup gets the note frequency through om_pitch(f, osc, state)
+    expect(img, C.PITCH_CALL, "93ed080a20469047", "dispatcher pitch setup call")
+    s = Asm(stub_at)
+    s.raw(bytes.fromhex("93ed080a"))                  # vldr s0, [r3, #32]
+    s.push(["r1", "r2"])
+    s.mov("r0", "r6")                                 # osc
+    s.mov("r1", "r4")                                 # state
+    s.bl(osyms["om_pitch"])
+    s.pop(["r1", "r2"])
+    s.mov("r0", "r4")
+    s.blx("r2")
+    s.b(C.PITCH_RESUME)
+    stub = s.assemble()
+    put(img, stub_at, stub)
+    put(img, C.PITCH_CALL, thumb.enc_b_w(C.PITCH_CALL, stub_at) + b"\x00\xbf\x00\xbf")
+    syms["stub_pitch"] = stub_at
+    stub_at = (stub_at + len(stub) + 15) & ~15
+    # XCore clamp 5 -> 11
+    expect(img, C.XCORE_CLAMP, "0529", "slave XCore clamp")
+    expect(img, C.XCORE_CLAMP + 4, "a8bf0524", "slave XCore clamp")
+    put(img, C.XCORE_CLAMP, bytes([MAX_XCORE, 0x29]))
+    put(img, C.XCORE_CLAMP + 6, bytes([MAX_XCORE, 0x24]))
     check(stub_at <= C.RESO_AT, "slave stubs")
 
-    # 6. Cobalt filter types 0-3 as types 34-37: engine and tables, then the dispatch and the clamp
+    # 7. Cobalt filter types 0-3 as types 34-37: engine and tables, then the dispatch and the clamp
     a, b, n = K.VINTAGE
     check(get(cobalt, a, n) == get(img, b, n), "vintage table")
     check(C.RESO_AT % 8 == K.RESO[0] % 8, "filter alignment")
@@ -768,8 +857,12 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     put(img, table_at, struct.pack("<40I", *(f + code_delta for f in cobalt_preview_addresses(cobalt_master))))
     syms.update(preview_table=table_at, preview_ram=M.RAM_AT, preview_magic=magic_at, preview_end=at)
 
-    # Argon: its panel's preview table (36 banks x 5 waves x 128 points) and the glue
-    waves = get(argon_panel, ArgonPanel.PREVIEWS, N_ARGON_BANKS * 5 * 128)
+    # Argon: its panel's preview table (36 banks x 5 waves x 128 points, then entries 37-39 for Clocked,
+    # Sine and Square Noise; entry 36 is empty) and the glue
+    entry = 5 * 128
+    waves = get(argon_panel, ArgonPanel.PREVIEWS, N_ARGON_BANKS * entry)
+    waves += get(argon_panel, ArgonPanel.PREVIEWS + (N_ARGON_BANKS + 1) * entry, 3 * entry)
+    check(get(argon_panel, ArgonPanel.PREVIEWS + N_ARGON_BANKS * entry, entry) == bytes(entry), "Argon preview entry 36")
     waves_at = (at + 0xF) & ~0xF
     put(img, waves_at, waves)
     at = (waves_at + len(waves) + 0xF) & ~0xF
@@ -900,12 +993,13 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     stub_at = (stub_at + len(stub) + 15) & ~15
     check(stub_at <= M.PREVIEW_AT, "master stubs")
 
-    # 3. XCore setter: keep the type bits 4-5 of +0x65 (the mode in bits 0-3 is still clamped to 5)
+    # 3. XCore setter: keep the type bits 4-5 of +0x65, the mode in bits 0-3 clamped to 11 (Argon's OscMod
+    # modes are 6-11)
     expect(img, M.XCORE_CLAMP, "052ea8bf0526", "master XCore clamp")
     s = Asm(stub_at)
     s.h(0xF006, 0x030F)                               # and r3, r6, #0xF
-    s.cmp("r3", 5)
-    s.h(0xBFC8, 0x2305)                               # it gt ; movgt r3, #5
+    s.cmp("r3", MAX_XCORE)
+    s.h(0xBFC8, 0x2300 | MAX_XCORE)                   # it gt ; movgt r3, #11
     s.h(0xF006, 0x0600 | XCORE_HI_BITS)               # and r6, r6, #0x30
     s.h(0x431E)                                       # orrs r6, r3
     s.b(M.XCORE_CLAMP + 6)
@@ -1014,7 +1108,7 @@ class CobaltPanel:
 
 class ArgonPanel:
     PREVIEWS = 0x44AAA8                    # 36 banks x 5 waves x 128 points (0-62, 31 = zero): the wave display
-    NAME_BLOCK = (0x449ED8, 0x44A020 - 0x449ED8)   # bank name strings
+    NAME_BLOCK = (0x449ED8, 0x44A036 - 0x449ED8)   # bank name strings, then PWM and the three noises
     # the wave display's WavMod: wavmod(float *pts, int len, int mode) on the 128 points of each wave
     WAVMOD = 0x418AA0
     WAVMOD_CODE = (0x4176E8, 0x418D8C)     # it and the 23 mode functions it reaches through its literals
@@ -1094,6 +1188,12 @@ class CarbonPanel:
     WAVE_TITLE_DONE = 0x41D8D8             # the record name; the text goes to sp+0x24, r7 points at it
     TITLE_FORMAT = 0x44675C                # "%d - %s"
     SPRINTF = 0x43AE31
+    # XCore (record 12, ID 0xC6, patch +0x65): value text 0x41BB4C's case 12 strcpy's from 17-byte names
+    XCORE_RECORD = 12
+    XCORE_NAMES = 0x447CB4                 # 6 x 17 bytes: RM ... Contour Single
+    XCORE_NAME_CLAMP = 0x41BCE8            # cmp r1,#5 ; it ge ; movge r3,#5
+    XCORE_NAME_LITERAL = 0x41BF3C
+    XCORE_SETTER_CLAMP = 0x4274D8          # cmp r6,#5 ; ldrb.w r1,[r3,#0x65] ; it ge ; movge r6,#5
     # filter Type (record 16, ID 0x2A, patch +0x33)
     TYPE_RECORD = 16
     TYPE_NAMES = 0x41BD00                  # value-to-text: cmp r1,#0x21 ; bhi.w TYPE_NAMES_DEFAULT ; tbh
@@ -1269,6 +1369,9 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     t = 32 * P.TYPE_RECORD
     check(recs[t + 2] == 0x2A and recs[t + 5] == N_CARBON_FILTERS - 1 and recs[t + 9:t + 14] == b"Type\0", "Type record")
     recs[t + 5] = MAX_FILTER
+    t = 32 * P.XCORE_RECORD
+    check(recs[t + 2] == ID_XCORE and recs[t + 5] == 5 and recs[t + 9:t + 15] == b"XCore\0", "XCore record")
+    recs[t + 5] = MAX_XCORE
     new_index = {}
     for osc, (pid, off) in enumerate(zip(ID_PARAM_B, OFF_PARAM_B), 1):
         rec = bytes([1, 0, pid, 0, 0, 127, 4, 3, osc]) + b"Param B".ljust(23, b"\0")   # display type 4: wave
@@ -1403,7 +1506,7 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
         check(2 * len(items) + 2 <= P.MENU_SLOT, "menu slot")
         put(img, menu, struct.pack(f"<{len(items)}H", *items) + b"\xff\xff")
 
-    # 3. type names and per-type Contour names for types 56-131 (Argon: the bank name, Contour = Wave)
+    # 3. type names and per-type Contour names for types 56-135 (Argon: the bank name, Contour = Wave)
     core_names = get(img, P.CORE_NAMES, 17 * N_CARBON_CORES)
     contour_names = get(img, P.CONTOUR_NAMES, 13 * N_CARBON_CORES)
     for k in range(len(COBALT_NAMES)):
@@ -1412,7 +1515,7 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
         core_names += name
         contour_names += get(cobalt_panel, CobaltPanel.PARAM_NAMES + 26 * k, 13)
     block = b"\0" + get(argon_panel, *ArgonPanel.NAME_BLOCK)
-    for name in ARGON_BANK_NAMES:
+    for name in ARGON_BANK_NAMES + ARGON_X2_NAMES:
         check(b"\0" + name.encode() + b"\0" in block, f"Argon bank name {name}")
         core_names += name.encode().ljust(17, b"\0")
         contour_names += b"Wave".ljust(13, b"\0")
@@ -1435,9 +1538,24 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
         expect(img, a, "7f20", "Core knob max")
         put(img, a, bytes([MAX_TYPE, 0x20]))
 
+    # XCore 6-11: Argon's OscMod modes (names, value text clamp, setter clamp)
+    stock = [get(img, P.XCORE_NAMES + 17 * k, 17).split(b"\0")[0].decode() for k in range(6)]
+    check(stock == XCORE_NAMES[:6], f"XCore names {stock}")
+    syms["xcore_names"] = emit(b"".join(n.encode().ljust(17, b"\0") for n in XCORE_NAMES))
+    check(u32(img, P.XCORE_NAME_LITERAL) == P.XCORE_NAMES, "XCore name literal")
+    struct.pack_into("<I", img, P.XCORE_NAME_LITERAL - BASE, syms["xcore_names"])
+    expect(img, P.XCORE_NAME_CLAMP, "0529a8bf0523", "XCore name clamp")
+    put(img, P.XCORE_NAME_CLAMP, bytes([MAX_XCORE, 0x29]))
+    put(img, P.XCORE_NAME_CLAMP + 4, bytes([MAX_XCORE, 0x23]))
+    expect(img, P.XCORE_SETTER_CLAMP, "052e", "panel XCore clamp")
+    expect(img, P.XCORE_SETTER_CLAMP + 6, "a8bf0526", "panel XCore clamp")
+    put(img, P.XCORE_SETTER_CLAMP, bytes([MAX_XCORE, 0x2E]))
+    put(img, P.XCORE_SETTER_CLAMP + 8, bytes([MAX_XCORE, 0x26]))
+
     # the Param B title is the algorithm's own name for it (Spread, Sub, Asym, ...) on Cores 56-95
     b_names = b"".join(get(cobalt_panel, CobaltPanel.PARAM_NAMES + 26 * k + 13, 13) for k in range(len(COBALT_NAMES)))
     b_names += b"WavMod".ljust(13, b"\0") * N_ARGON_BANKS
+    b_names += b"Param B".ljust(13, b"\0") * 3 + b"WavMod".ljust(13, b"\0")    # only Square Noise uses it
     syms["param_b_names"] = emit(b_names)
     expect(img, P.TITLE_NAME, "09eb41110931", "parameter title")
     s = Asm((at + 15) & ~15)
@@ -1830,6 +1948,8 @@ def main():
             print(f"{N_CARBON_CORES + i:3d}  {n} (Cobalt)")
         for i, n in enumerate(ARGON_BANK_NAMES):
             print(f"{FIRST_ARGON + i:3d}  {n} (Argon bank {i})")
+        for i, n in enumerate(ARGON_X2_NAMES):
+            print(f"{FIRST_X2 + i:3d}  {n} (Argon)")
         return
     if a.cmd == "filters":
         for i, n in enumerate(COBALT_FILTERS):

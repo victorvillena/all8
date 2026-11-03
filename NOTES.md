@@ -675,11 +675,11 @@ table 0x20412620, buffers from 0x20413594 in .bss). This is the same design as A
 | WavMod 19 Scrunch PS | Carbon Scrunch WT 2 / 4 at Contour ≈ 72–75 (corr 0.97–0.98, ~20% error); not WT 1 / 3 | related |
 | WavMod 30 Half Rev | Carbon stored wave 51 (Dual Inv WT 1's source) = Argon saw + Half Rev, reversed (max error 0.002) | one table |
 | the other 25 WavMods | none. The Carbon families with similar names (Shaper WT, Rev WT, Win Sync, Alt Sync, Squash, Pinch) don't reproduce them at any Contour | none |
-| Mode Ring Mod | Carbon XCore 0, `o2 + x·(o1·o2 − o2)`. Argon crossfades **osc 1** into the ring product, then Mix crossfades with osc 2. Carbon does it to osc 2, then sums both by Level | close |
-| Mode Amp Mod: osc 1 → `o1·(o2 + 1)/2` | none (XCore 3 is a gated squaring) | none |
+| Mode Ring Mod | Carbon XCore 0, `o2 + x·(o1·o2 − o2)`, with the oscillators swapped (see "Argon OscMod vs Carbon XCore") | exact, checked |
+| Mode Amp Mod: osc 1 → `o1·(o2 + 1)/2` | Carbon XCore 0 at XMod ≤ ½, oscillators swapped (same section) | exact, checked |
 | Mode Phase Mod: osc 2 output · amount³ added to osc 1's phase | none between two oscillators. Carbon PM WT / PM Tri and Cobalt FM Saw/Squ/Tri modulate themselves | none |
-| Mode Hard Sync, Wind Sync | Carbon Hard Sync / Win Sync Cores and Cobalt H-Sync / Wind Amp Sync are single oscillators with an internal master. Not compared numerically | same family, unverified |
-| Mode Shaper (an ADAA polynomial shaper), Inverter, Sync RM | not analysed | — |
+| Mode Hard Sync, Wind Sync | osc 1 syncs **itself** (same section). Carbon Hard Sync / Win Sync Cores and Cobalt H-Sync / Wind Amp Sync do the same on their own waves. Not compared numerically | same family, not on Argon's banks |
+| Mode Shaper, Inverter, Sync RM | none (same section) | none |
 | Osc2 Clocked Noise | Carbon Clocked Noise: same sample-and-hold design, clock `1/(150·k + 1)` per sample. Argon's k is (Osc2 Wave)², Carbon's is Contour³. Different random source: Carbon and Cobalt share an LCG (×0xB5F99 + 0xF75) that Argon doesn't use | close |
 | Osc2 PWM, Sine Noise, Square Noise | Carbon PWM Basic and Reso Noise, Cobalt PWM, Filt Noise and Noise AM. Not compared | unverified |
 
@@ -786,8 +786,9 @@ Spread, and the OscMod renderers themselves.
 ## Argon oscillators on Carbon (`tools/iron.py`, 2026-11-03)
 
 Status: checked in emulation (unicorn) only, not yet on hardware. Types 96–131 = Argon banks 0–35, with
-Contour = Wave and Param B = WavMod (`B·33 >> 7`, 0–32). Types 132–135 (PWM, Clocked, Sine and Square
-Noise) are reserved; all three MCUs clamp to 131. Not ported: the OscMod modes, Spread, PWM and the noises.
+Contour = Wave and Param B = WavMod (`B·33 >> 7`, 0–32). Types 132–135 = PWM, Clocked, Sine and Square Noise
+(see "Argon PWM and noises" below); all three MCUs clamp to 135. The OscMod modes are XCore 6–11 (see "Argon
+OscMod on Iron" below). Not ported: Spread.
 `carbon_cobalt.py` was renamed `iron.py`; `build` now also takes the Argon8 3.2 directory.
 
 **Slave.**
@@ -796,7 +797,8 @@ Noise) are reserved; all three MCUs clamp to 131. Not ported: the OscMod modes, 
   over branches, `tbb`/`tbh` tables and code pointers in literal pools), data 0x457BEC–0x49648C (their tables,
   the 60 stored waves, the FFT instance 0x49366C and its twiddle/bit-reversal tables, whose two pointers are
   relocated too), and bank 0x1B's samples from the `.data` image (RAM 0x204005E8–0x20402DEC, never written).
-  All at the same address mod 16, from 0x4A9000; the image ends 0x4F4A00 (45 KB left).
+  All at the same address mod 16, from 0x4AA000 (the glue's text before it, 8 KB since the PWM and noises);
+  the image ends 0x4F5A00 (then the OscMod glue, to 0x4F7C00: 33 KB left).
 - Literals: 359 words in the copied code point into these ranges or into the code's RAM (builder spectrum
   0x20403920, complex buffer 0x2040A17C, wave buffer 0x2040C9C0, WavMod scratch 0x2040DA78, mode per osc
   0x2040A0D4, mapped to 0x20431AB0+). A by-value scan over the copies finds exactly the traced set plus two
@@ -808,10 +810,11 @@ Noise) are reserved; all three MCUs clamp to 131. Not ported: the OscMod modes, 
   sample of 5–10 (12 KB per wave). Levels 1, 2 and 11 skip the IFFT. 8 wave slots live in the glue's `.bss`
   (0x20445000), 2 at 0x20437AE0.
 - Glue `tools/glue/argon_glue.c`: `ar_set_core` (Core loader hook) adds the type's bit 7, stores types
-  56–131 and builds the tables when the bank or WavMod changed; `ar_setter` (setter hook) takes 0xB4/0xB7
+  56–135 and builds the tables when the bank or WavMod changed (Square Noise: bank 0x7E); `ar_setter` (setter hook) takes 0xB4/0xB7
   (Param B; a WavMod change sets the osc's reload flag 0x20406F57/58, so the main loop calls the loader
   again), 0xDA/0xDB (bit 7) and 0xC6 (XCore: bits 4–5 kept here, the stock setter gets bits 0–3);
-  `argon_render` (dispatcher, types ≥ 96) is Argon's reader at 96 kHz (32-bit phase in state word 0, so
+  `argon_render` (dispatcher, types ≥ 96) is Argon's reader at 96 kHz (Wave → position fixed 2026-11-03, see
+  "Argon OscMod on Iron"; 32-bit phase in state word 0, so
   Carbon's note-on reset applies). While a build runs the osc renders silence. Core clamps 0x42A1AC/CC → 127.
 - Checked: all 36 banks (WavMod off) and 5 banks × 6 WavMods (incl. Simplify 9/10 and 32): every stored level
   equals Argon's builder output bit for bit (330 waves). Rendering through 0x41A130 matches a numpy model of
@@ -823,10 +826,11 @@ Noise) are reserved; all three MCUs clamp to 131. Not ported: the OscMod modes, 
 hook chains onto it): 0xDA/0xDB set +0x65 bit 4/5 and go to both slave links through 0x42AF48 (so in a multi
 only to the edited part's slave: the IDs are in the multi's patch-ID bitmap); 0xC6 gets the edit buffer's
 bits added before the stock setter stores it and forwards it. XCore setter clamp 0x430642 → stub that clamps
-bits 0–3 to 5 and keeps bits 4–5. Core clamps → 127. Preview hook: the type gets bit 7 from +0x65; types
+bits 0–3 (to 11 since the OscMod modes) and keeps bits 4–5. Core clamps → 127. Preview hook: the type gets bit 7 from +0x65; types
 96–131 use Argon's panel preview table (0x44AAA8, 23 KB copied), crossfaded `(a·(32−f) + b·f + 16) >> 5`
-with c = Contour >> 5. That table uses the master's byte convention (31 = zero, 0–63). Checked: Carbon/Cobalt
-previews unchanged, all 360 Argon cases correct, the ID paths in both builds.
+with c = Contour >> 5. That table uses the master's byte convention (31 = zero, 0–63; a square is 63 then 0).
+Checked: Carbon/Cobalt previews unchanged, all 360 Argon cases correct, the ID paths in both builds. Types
+132–135: see "Argon PWM and noises".
 - WavMod on the preview (2026-11-03): with Param B's WavMod (`B·33 >> 7`) ≠ 0, both crossfaded waves first go
   through Argon's panel WavMod `wavmod(float *pts, 128, mode)` (Argon panel 0x418AA0, code 0x4176E8–0x418D8C:
   it and its 23 mode functions, reached through code pointers in its literal pools; 51 literal words, the same
@@ -852,19 +856,227 @@ previews unchanged, all 360 Argon cases correct, the ID paths in both builds.
 - MIDI out 0x42542C: a type ≥ 128 goes out as ID 0xDA/0xDB, which the NRPN encoder maps to 36:15/36:16 with
   data MSB 1. NRPN in 36:15/36:16 → ID 0x3E/0x3F, value = CC 6 ≠ 0 ? 128 + CC 38 : CC 38 (the buffer holds
   CC 99/98/6/38 values at +2/+5/+8/+11).
-- Records 9/10 max 131, name and setter clamps 131, Shift+Contour knob max (`movs r0,#0x7f` at 0x4362CA /
-  0x4363C4) 131. Names: Argon's bank names (checked against its panel strings); Contour titled Wave,
-  Param B titled WavMod; value text of records 265/266 on types 96–131 shows the WavMod name (hook on
-  0x41BB4C, chained with the multi's).
+- Records 9/10 max 135, name and setter clamps 135, Shift+Contour knob max (`movs r0,#0x7f` at 0x4362CA /
+  0x4363C4) 135 (131 before the PWM and noises). Names: Argon's bank names (checked against its panel
+  strings); Contour titled Wave, Param B titled WavMod; value text of records 265/266 on types 96–131 and
+  135 shows the WavMod name (hook on 0x41BB4C, chained with the multi's).
 - Checked: queue split, setter split, patch receive (+0x31 = 2, +0x65 = 0x13 → type 130, XCore 3), encoder
   on record 9 from 126 to 131 and back (no wrap, the encoder clamps to the record's unsigned max), names,
   NRPN in/out, MIDI out, with and without multi. No panel readers of +0x31/+0x32 use `ldrsb`.
 - Hooks on one function are chained by the tool's `hook(..., hooked)`: a later hook's "original" is the
   earlier hook's glue function.
 
-Open: hardware test; whether the slave update path takes a 936 KB image (the earlier Iron slave was
-605 KB); the MODALapp patch for types > 95; Argon's PWM and noises (inside the combined two-oscillator
-renderers listed above), the OscMod modes (XCore 6–13 reserved) and Spread.
+### Argon PWM and noises (types 132–135, 2026-11-03)
+
+Argon has them on osc 2 only, as Osc2 Bank values 0x7B–0x7E. The Bank setter (ID 0x3F, 0x44796C) sets per-voice
+flags (voice structs 0x204214F8, stride 0x4A0: +0 noise on, +1 kind 0 Clocked / 1 Sine / 2 Square, +2 PWM on)
+and for 0x7E builds bank 0x7E into osc 2's tables (`builder(1024, 1, 0x7E)`, so with osc 2's WavMod): the bank
+renderer's case 0x7E is a square in wave 0 (+1 then −1) and the fixed fallback for waves 1–4. The voice code
+0x4402F8 picks one of 8 combined osc 1 + osc 2 renderers by OscMod mode (table above). In Ring Mod (PWM
+0x420F54, noise 0x428DF0) osc 2 is plain, so that's the reference. Everything below reads Osc2 Wave as
+u = usat16(W · 0x86C4 >> 15) (W = Wave << 8, 127 → 0x7FFF; after a one-pole smoother, a = 0.04 at 44.1 kHz).
+- **PWM**: float phase 0..1 (+0xCC, increment +0xD0); width w = ssat17(int((u/32768 · 0.474 + 0.5) · 65535)) / 65535
+  (0.5 at Wave 0, 0.983 at 127); naive output −1 from the cycle start, +1 from the width on. Each edge adds a
+  4-tap residual (polynomials in the sub-sample position d with 1/6, 1/3, 1/24, 1/12, 1/8, 1/4, 1/2 terms) into a
+  delay line +0xE8..+0xF4; the naive state enters at tap 1, the output is tap 0, ×30000. The rising edge's
+  position is (p − w) / ((w_prev − w) + inc) (+0xF8 = last width), so a moving width stays band-limited; +0xE4
+  marks the rising edge done for the cycle, also when it falls in the same sample as the wrap.
+- **Noise source** 0x412DD0: xorshift32 (13, 17, 5; seed 1 at init 0x412D6C), sample = (int16)(0x8001 + (x >> 16)),
+  128 per block in 0x20409C94; voices 1–3 get it × 0xFD1 / 0x89B / 0x329 (int16).
+- **Clocked Noise**: per sample acc += 1 / ((u/32767)² · 150 + 1) (the square rounded first, then one `vfma`);
+  when it passes 1 the held value takes the noise sample. From every sample at Wave 0 to every ~167 at 127.
+- **Sine / Square Noise**: the noise goes through a fixed-point Chamberlin state-variable lowpass per voice
+  (0x20421464, 0x24 bytes): g = f² with f = usat15(0xFFFF − 2u), damping 0x5A66002C (Q30, ≈ 1.41), two steps per
+  sample (the first on the mean of the last two inputs, input = noise << 12, `smmulr` products × 4), output the
+  mean of the two lowpass values >> 12. f stays 0x7FFF up to Wave 60 and reaches 0 at 122, where the filter stops
+  and its output holds (a DC level; 0 in the tests, which start from a cleared filter). The tone: Sine reads the 1024-float sine 0x483D14 at the
+  osc 2 phase (linear), × 32500; Square reads osc 2's wave 0 tables with the bank reader's level pair and
+  weight. Mix m = usat15(2u) / 32767 (1 from Wave 61): Sine `m·(noise − tone) + tone`, Square
+  `m·noise + (1 − m)·tone`, then truncated to int16.
+- Output: osc 2's two Spread sub-oscillators averaged, `× 32000 >> 15`, as for the banks; Iron leaves out
+  that common factor, as `argon_render` does for the banks.
+
+**Port.** `tools/glue/argon_x2.h` holds the generators (PWM sample, noise tick, noise source, width and mix),
+transcribed from the decompile and the disassembly; `argon_glue.c` renders them (types ≥ 132 in
+`argon_render`):
+- PWM at 96 kHz with increment f / 96000, float phase in state word 0 (Carbon zeroes it on note-on; any value
+  outside 0..1, e.g. a bank's integer phase after a type change, restarts at 0).
+- The noise part (sample and hold, filter, noise source) is clocked at 44.1 kHz from the 96 kHz loop
+  (+44100/96000 per sample, one Argon sample per wrap), so its rates are Argon's. Clocked Noise holds the value;
+  the filtered noise is interpolated linearly between the last two Argon samples (one Argon sample late). One
+  xorshift stream for all voices and oscillators.
+- Tones at 96 kHz with a 32-bit phase in state word 0, like the bank reader (Argon's float phase rounds every
+  step to float precision; the 32-bit phase is finer). Square Noise's tables: `build(osc, 0x7E, WavMod)`, so
+  Param B rebuilds them; its preview, as on Argon's panel, has no WavMod.
+- Contour (with its modulation) → W = Contour · 32512 (0x7FFF at 1); no extra smoothing (Carbon's contour is
+  per control sample already). Output in float, without Argon's int16 truncation (the tests never exceeded it).
+- Per voice and oscillator: the BLEP state, the clock, the held value and the filter (`xs`, reset when the
+  osc's type changes; the .bss starts random, so the glue's init clears the type marks).
+- Master: PWM previews as Argon's panel draws them (0x41EF08): 63 for the first (Wave >> 1) + 64 points, then 0.
+  The noises use Argon's preview entries 37–39 (entry 36 is empty), copied after the 36 banks, crossfaded as
+  the banks. Flash: +1.9 KB tables, +0.3 KB code (12 KB left with multi).
+- Panel: names from Argon's panel strings (the name block now runs to 0x44A036), Contour titled Wave, Param B
+  titled WavMod on Square Noise and Param B on the other three.
+
+Checked (unicorn):
+- `argon_x2.h` compiled on the host, at 44.1 kHz with voice 0's noise stream, against Argon's own Ring Mod
+  renderers run on the Argon slave image (osc 1 silent, OscMod 0, Wave smoother set to pass its input): PWM,
+  Clocked, Sine and Square Noise, Wave 0–127 (10 values), 55 Hz–9 kHz: every sample within 1 of Argon's int16
+  (most bit-exact; the ±1 is the final truncation after differently fused multiply-adds).
+- The Iron slave renders types 132–135 (both oscs, 6 Contours, 3 pitches, 6 blocks) equal to a host model of
+  the 96 kHz loop to 5e-9; Square Noise's tables equal Argon's builder for bank 0x7E with 6 WavMods; types
+  0–131 render bit-identically to the previous build (both builds of the master: previews too).
+- Clocked Noise changes value as often per second as Argon's (Wave 10: 21886 vs 21881/s, 127: 258 vs 262/s).
+- Panel: names, setter clamp (255 → 135), encoder stops at 135, Param B text and wave-screen titles
+  (`1 - Param B`, `2 - WavMod`, `1 - Wave`), both builds; the stock panel tests differ only in the new range.
+- Cost per block (incl. dispatcher): PWM 15.3 k, Clocked 8.9 k, Sine 23.9 k, Square 30.4 k instructions (bank
+  23.9 k, Carbon's Cores up to 19.7 k, Cobalt up to 25.7 k). Square Noise is the heaviest type in Iron; not
+  checked on hardware. Building its tables: 1.7 M instructions.
+
+Open: hardware test; whether the slave update path takes a 949 KB image (the earlier Iron slave was
+605 KB); the MODALapp patch for types > 95; Spread; CPU headroom for Square Noise on every voice.
+
+### Argon OscMod vs Carbon XCore (2026-11-03)
+
+Which of Argon's 8 OscMod modes Carbon's XCore modes already give, before porting them. Source: the Ghidra
+decompiles of Argon's wavetable renderers (table in "Argon's oscillator engine"), checked in unicorn where
+marked.
+
+**Argon's parameters.** Mode = Osc Mode (patch +0x0B, ID 0x15, 0–112) >> 4, per voice +0x470. Amount = OscMod
+(+0x09, ID 0x13) << 8, 0x7FFF from 124 (`> 0x7B0C`), smoothed into +0x448, plus the mod matrix. Every renderer
+ends `out = o1' + Mix·(o2 − o1')` (Mix 0..0xFFFF): only **osc 1** is changed (o1'), osc 2 is mixed in plain.
+Each oscillator is two sub-oscillators (Spread); with Spread 0 they're equal, so below o1 = osc 1, o2 = osc 2,
+both −1..1, m = Amount / 32768.
+
+| Mode | what it does to osc 1 | Carbon XCore | needs |
+|---|---|---|---|
+| 0 Phase Mod | o2 · m³ added to osc 1's read phase (earlier analysis) | none | osc 1's phase input, per sample |
+| 1 Ring Mod | `0.9686·o1 + m·(0.9918·o1·o2 − 0.9686·o1)`; Mix's o2 also × 0.9686 | **XCore 0** | — |
+| 2 Amp Mod | `o1 + m·(0.9766·o1·(o2 + 1)/2 − o1)` | **XCore 0** at depth ≈ m/2 | — |
+| 3 Hard Sync | osc 1 reads its wave at a second phase that restarts at each wrap of its own phase, running at 1 + 5m × the pitch (+0x98 ratio, set by the voice code 0x440960); BLEP at the restart | none | osc 1's phase |
+| 4 Wind Sync | the same self-sync without BLEP, the wave × a 1024-float window (0x46CC30) read at the master phase | none | osc 1's phase |
+| 5 Shaper | osc 1 through a polynomial morph x → x³ → x⁵ (index m · 1.99, linear between neighbours), anti-aliased by first-order ADAA (antiderivatives x²/2, x⁴/4, x⁶/6; midpoint when the step is < 1e-4) | none (XCore 3 squares osc 2 gated by osc 1) | only osc 1's output |
+| 6 Inverter | osc 1 × +1 from its cycle start, × −1 from phase m; BLEP at both switches, scaled by the wave's value there | none | osc 1's phase |
+| 7 Sync RM | osc 1 hard-synced to **osc 2** (always, BLEP at the reset), then crossfaded by m into (synced osc 1) × (osc 2 one sample late), × 30000/32768 | none (the ring part is XCore 0) | osc 1's phase, reset by osc 2 |
+
+**Ring Mod and Amp Mod = XCore 0 with the oscillators swapped.** XCore 0 changes Carbon's **osc 2** and sums
+both by Level: `L1·B + L2·(A + x·(A·B − A))`, where A is Carbon's osc 2 and B its osc 1. With A = Argon's osc 1
+and B = Argon's osc 2 (g = Mix·33000/2^31, 0..1):
+- Ring Mod: x = 0.9918m / l, L2 = l = (0.9686(1 − m) + 0.9918m)(1 − g), L1 = 0.9686g. Without the small
+  scale factors: x = m, L1 = Mix, L2 = 1 − Mix.
+- Amp Mod: `o1 + m(k·o1(o2 + 1) − o1)` = `o1(1 − m + km) + km·o1·o2` with k = 0.4883, so x = km / l,
+  L2 = l = (1 − m + 2km)(1 − g), L1 = g: x runs 0..0.5 (0.247 at m = ½), L2 1..0.977. Argon's full Amp Mod is
+  XCore 0 at XMod 50% with Level 2 at −0.2 dB.
+
+Checked: Argon's own Ring Mod (0x41AD74) and Amp Mod (0x41B720) renderers run in unicorn (banks 0/0, 5/12,
+30/2, Waves and pitches differing per osc, Amount 0 / ½ / 1, Mix 0 / ½, 512 samples each), each sub-oscillator
+output recorded: the formulas above give Argon's int16 output to ≤ 2.2 LSB (the int16 truncations).
+`scratchpad/om/rm_am.py`.
+
+Differences that remain:
+- Carbon's Levels go through its gain curve (0x452298) and are two knobs; Argon's Mix is one linear crossfade.
+  The values above are gains, so a converted patch needs the curve inverted.
+- With Spread, Argon multiplies sub-oscillator pairs (`(a1·a2 + b1·b2)/2`) rather than the averaged
+  oscillators. Spread isn't ported, so this doesn't arise yet.
+- Rate and format: Carbon combines float at 96 kHz, Argon int16 at 44.1 kHz.
+
+**What has to be ported** (done: see "Argon OscMod on Iron" below, which runs all six on every engine with
+a history of osc 2 instead of inside the renderers). Phase Mod, Hard Sync, Wind Sync, Shaper, Inverter and
+Sync RM: 6 modes, which fit the 8 reserved XCore values (6–13). Only Shaper works on an oscillator's output alone, so it can be a buffer
+stage like XCore 0–4 and work with every engine. The other five need the changed oscillator's phase (Phase Mod
+and Sync RM also the other oscillator's output or wraps), so they have to be done inside the renderer and,
+without more work, only for the Argon types (96–135). If they follow XCore's convention (Carbon's osc 2 is the
+one changed), Carbon's render order (osc 1, then osc 2) already gives Phase Mod's modulator and Sync RM's master
+first.
+
+### Argon OscMod on Iron (XCore 6–11, 2026-11-03)
+
+Status: checked in emulation (unicorn) only, not yet on hardware. XCore 6 Phase Mod, 7 Hard Sync, 8 Wind Sync,
+9 Poly Shaper (Argon's "Shaper", renamed against Carbon's XCore 3), 10 Inverter, 11 Sync RM, for every
+oscillator type. Ring Mod and Amp Mod are XCore 0 with the oscillators swapped (previous section). As
+XCore 0–5 do, the modes change Carbon's **osc 2** (Argon's osc 1); Carbon's osc 1 is the modulator / sync
+source (Argon's osc 2) and is added by Level 1; XMod is the amount (x = XMod 0–1; Argon's `amount / 32768`).
+
+**Argon's modes in detail** (from the decompiles; the WT renderers in the table above; o1 = Argon's osc 1):
+- Phase Mod (0x41F6CC): **linear FM, not phase modulation**: osc 1's phase accumulator gets
+  `inc + 0.05 · m³ · o2` per 44.1 kHz sample, so up to ±2205 Hz, through zero.
+- Hard Sync (0x41C0DC): osc 1 syncs **itself**. Its reading phase (+0x90, increment +0x94) restarts at
+  `frac · ratio` each time its own phase (+0x50) wraps; ratio +0x98 = `1 + 5 · amount / 32767` (voice code
+  0x440960, per block), and the mip level is chosen for the scaled pitch. Output `31000 · s` (s = wave / 32500)
+  with the 4-tap BLEP (2 samples late).
+- Wind Sync (0x41CFF0): the same without BLEP, × window 0x46CC30 (`sin(π i / 1024)`) at the master phase.
+- Shaper (0x41DA54): table in the previous section; output `32000 · y`.
+- Inverter (0x41E57C): sign +1 from the cycle start, −1 once the phase ≥ `amount / 32768`; BLEP at both
+  (height 2 × the wave's value, the threshold's position `(p − m) / (m_prev − m + inc)`); output × 0.91.
+- Sync RM (0x420070): osc 1 synced to **osc 2**'s wraps (slave restarts at `frac · inc1 / inc2`, BLEP), then
+  `s + m · (ring − s)`, output × 30000. Argon bug: of the two sub-oscillators' ring terms, one is truncated to
+  int while still in −1..1 (`(int)(1/32500 · o2 · s)`, then × 30000), so it is 0 almost always, and the ring
+  comes out at **half level** (`0.5 · s · o2`). Iron keeps the half level (not the rare ±30000 spikes).
+
+**How Iron does it** (`tools/glue/oscmod_glue.c`). The engines (22 Carbon renderers, 40 Cobalt algorithms,
+the Argon glue) don't take a phase input, so every engine's output is treated as a periodic wave at the
+pitch the dispatcher gives it (state +0x10):
+- A per-voice **history** of osc 2's output (int16 × 16384, 1792 entries) and the block itself (float) are
+  read at any time with linear interpolation. Playing osc 2 at phase `α + δ` is reading it `D = P · frac(−δ)`
+  samples back (P = 96000 / f). Below 54 Hz (P > 1788) each entry holds the mean of 2, 4 or 8 samples (the
+  history is merged or expanded in place when that changes, with some hysteresis).
+- α (osc 2's phase) and β (osc 1's) are tracked in every XCore mode as 32-bit phases from the note-on:
+  Carbon's note-on reset 0x410F88 zeroes both engines' phases (its two callers' literals 0x41EBBC / 0x41EF30
+  go through `om_note`). Cobalt types' output is 16 samples late (the upsampler): their α / β start at −16
+  increments.
+- Phase Mod: δ accumulates Argon's increment (0.05 · 44100 / 96000 per 96 kHz sample · m³ · osc 1).
+- Hard / Wind Sync: osc 2 is rendered at `ratio` × its pitch (the note frequency into the dispatcher's
+  pitch setup 0x412594 is scaled by a stub, capped so the slave stays under 9.5 kHz); the master phase runs at
+  the unscaled pitch; at each master wrap the read delay jumps to `α(t_wrap) · P` (osc 2's last phase 0) and
+  Argon's BLEP takes the step (Hard Sync). Sync RM: the same with β (osc 1) as the master and osc 2 at its
+  own pitch, then the ring with osc 1 two samples late.
+- Shaper: the ADAA terms in closed form, `(x + xp)/2`, `(x + xp)(x² + xp²)/4`, `(x + xp)(x⁴ + x²xp² + xp⁴)/6`
+  (Argon divides by `x − xp`, with the midpoint below 1e-4); same values, no division.
+- Inverter: the sign by α, Argon's BLEP and gain.
+- Hooks: block function 0x41EF38's entry (`om_block` keeps its output buffer: osc 1's samples are there when
+  osc 2 renders), osc 2's two render literals 0x41F274 / 0x41F654 (= dispatcher; `om_render2` renders into its
+  own buffer and writes the result), the dispatcher's `vldr s0 ; mov r0,r4 ; blx r2` at 0x41A15C (→ stub →
+  `om_pitch(f, osc, state)`), slave XCore clamp 0x4298D6 (5 → 11). XMod per control sample: 0x20412B34, or
+  0x20412F34 when its modulation is on (0x20410AAB). The stock combine for XCore ≥ 6 is the plain sum
+  `o1 · g1 + o2 · g2`.
+- Memory: glue text 8.2 KB after the Argon copy (0x4F5A00); `.bss` 1.3 KB after the Cobalt glue's
+  (0x204444B0); histories at 0x2043DAE0 (voices 0, 1; after Argon's two RAM wave slots) and 0x2045D200
+  (voices 2, 3; after the Argon glue's `.bss`), 7 KB each. Keyed on a magic word (RAM starts random).
+- Master: XCore clamp → 11. Panel: names for 0–11 (17-byte table, new copy; clamp 0x41BCE8), setter clamp
+  0x4274D8, record 12's max → 11.
+
+**Argon's Wave position (fix to the bank reader).** All of Argon's renderers place Wave at
+`u38 · 4 / 32767` with `u38 = usat16(W · 0x86C4 >> 15)` (0–4.21: the last wave from Wave ≈ 122); Iron's
+reader had `Contour · 127 / 32` (the last wave only at 127). `argon_render` now uses `Contour · 4.1787`
+(Contour 1: 4.2113), equal to Argon's to 1e-4 without its integer steps, computed per control sample (the
+reader is no slower than before). Found because the OscMod comparison didn't match at Wave ≠ 0.
+
+Checked (unicorn):
+- Against Argon's own WT renderers (Argon slave image; Spread 0, Mix 0; Iron: osc 2 = Argon's osc 1 bank,
+  osc 1 = Argon's osc 2, Level 1 = 0): harmonic magnitudes below 5 kHz of a steady stretch, 3 bank pairs × 4
+  XMods per mode (`scratchpad/om/cmp.py`). Max error: Hard Sync 0.24 %, Wind Sync 0.23 %, Inverter 0.28 %,
+  Sync RM 0.83 %, Poly Shaper 2.3 % (at full XMod on a saw, where Argon aliases the x⁵); Phase Mod 0.03–0.4 %
+  at XMod ≤ 40, sines within 0.3 % except 1:1 / 1:2 ratios at full depth (≤ 3 %, the modulator's phase is
+  sampled at 44.1 kHz on Argon), bright waves at full depth up to 20 % (both alias heavily: at XMod 127 a
+  110 Hz carrier is read up to 21× faster). Down to 14 Hz (averaged history): syncs ≤ 0.8 %, Phase Mod on
+  sines ≤ 0.3 %.
+- Identities on Carbon, Cobalt and Argon types: Phase Mod at XMod 0 = osc 2 exactly; Hard Sync at XMod 0 =
+  0.954 × osc 2 (2 samples late) to 1e-7; Inverter at XMod 127 = 0.91 × osc 2 to 0.7 %.
+- XCore 0–5 through the whole block function: bit-identical to the previous build (24 combinations). 20 types
+  (all families) × 6 modes × 3 XMods finite and bounded; 400 blocks of random XCore / XMod / note changes and
+  2000 → 12 → 2000 Hz sweeps (history conversions) without a non-finite sample.
+- Carbon and Cobalt types render bit-identically to HEAD; types 132–135 as before (model 4.7e-9, Square Noise
+  tables 6/6); Argon banks equal the reader model with the new position to 5e-7 (they differ from the
+  previous build at Contour > 0, as intended). Master and panel regression outputs unchanged in both builds;
+  panel names, setter (255 → 11) and encoder (stops at 11) checked in both.
+- Cost (instructions per block, 4 voices, whole block function): Argon bank on both oscs 235k with XCore 0,
+  299k Phase Mod, 285k Hard Sync, 267k Poly Shaper, 266k Inverter, 288k Sync RM; Square Noise on both 289k →
+  352k with Phase Mod (the heaviest before this was 289k). Per voice in the glue: Phase Mod 18k, syncs
+  14–15k, Shaper 9.5k, Inverter 9.2k. Not checked on hardware.
+
+Limits: exact for periodic engines; on noise, chaos and detuned stacks the history wraps one nominal period,
+so Phase Mod and the syncs add discontinuities there. The waveform display shows osc 2 alone. MODALapp
+doesn't know XCore 6–11.
 
 ## Filters (Argon 3.2, Cobalt 2.1, Carbon 1.1 slaves)
 

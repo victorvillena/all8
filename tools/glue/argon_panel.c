@@ -1,7 +1,7 @@
 /*
  * Carbon8 panel glue for the Argon8 oscillator types (see NOTES.md, "Argon oscillators on Carbon").
  *
- * The panel keeps each oscillator's full type (0..131) in its own patch copy (+0x31 / +0x32 hold all
+ * The panel keeps each oscillator's full type (0..135) in its own patch copy (+0x31 / +0x32 hold all
  * 8 bits here), so its menus, names and knobs work on the whole range. Everywhere else a type is
  * 7 bits plus bit 7 kept apart (master edit buffer and patches: bits 4 / 5 of XCore's byte +0x65;
  * links: IDs 0xDA / 0xDB). The hooks convert at the panel's edges:
@@ -12,7 +12,8 @@
  *   ap_midi_out  0x42542C MIDI out: a type above 127 can't be CC 62 / 63, so it goes out as
  *                NRPN 36:15 / 36:16 (CC 6 = bit 7, CC 38 = bits 0-6) through the IDs 0xDA / 0xDB,
  *                which the tool's NRPN encoder maps to those numbers
- *   ap_format    0x41BB4C value text: Param B shows the WavMod's name on Argon wavetable types
+ *   ap_format    0x41BB4C value text: Param B shows the WavMod's name on Argon wavetable types and
+ *                Square Noise (whose square goes through it)
  */
 #include <stdint.h>
 
@@ -24,6 +25,7 @@ typedef uint8_t u8;
 #define ID_HI1      0xDA
 #define FIRST_ARGON 96
 #define N_BANKS     36
+#define SQUARE_NOISE 135
 
 extern volatile u8 ap_patch[128];                 /* 0x2000D528 */
 extern void ap_orig_send(int id, int value);
@@ -64,8 +66,8 @@ void ap_midi_out(int ch, int id, int value, int flags)
 void ap_format(int record, int value, char *out)
 {
     for (int osc = 0; osc < 2; osc++) {
-        int bank = ap_patch[0x31 + osc] - FIRST_ARGON;
-        if (record == ap_param_b_records[osc] && bank >= 0 && bank < N_BANKS) {
+        int type = ap_patch[0x31 + osc], bank = type - FIRST_ARGON;
+        if (record == ap_param_b_records[osc] && ((bank >= 0 && bank < N_BANKS) || type == SQUARE_NOISE)) {
             const char *s = ap_wavmod_names[(value & 0x7F) * 33 >> 7];
             while ((*out++ = *s++))
                 ;
