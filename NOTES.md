@@ -491,14 +491,15 @@ everything else to setter(id = cc, val). Whole patches go through the slave's ow
   0x200074D2 so that releasing Patch (release handler 0x433674, case 0x12) skips its own action. Buttons
   are 12-byte objects at 0x200050E0 (+0 press time, +4 handled, +5 held); press handler 0x432B78, matrix scan
   0x435108.
-- Patch+Level1/2 → Param B: the Level1 (knob 14, 0x436004) and Level2 (knob 16, 0x436190) cases begin
-  `ldr r3,=UI ; ldr r3,[r3]`, and the tool replaces those two with a `b.w` to a stub. If UI+0xD is set,
-  the stub loads +0x66/+0x67, sets 0x200074D2, max 127, ID 0xB4/0xB7 → 0x435EA4. Otherwise it redoes the two
+- Patch+Contour1/2 → Param B (until 2026-11-03 Patch+Level1/2, knob cases 14 / 16 at 0x436004 / 0x436190):
+  the Contour1 (knob 2, 0x4362A4) and Contour2 (knob 5, 0x43639E) cases begin `ldr r3,=UI ; ldr r3,[r3]`,
+  as the Level cases do (their shift layer is Core); stock has no Patch+Contour case. The tool replaces those
+  two instructions with a `b.w` to a stub. If UI+0xD is set, the stub loads +0x66/+0x67, sets 0x200074D2, max 127, ID 0xB4/0xB7 → 0x435EA4. Otherwise it redoes the two
   loads and returns. The mod-destination table 0x444364 has 127 (none) for 0xB4/0xB7, as for Free Run.
 - Checked: boot copy, menus, names, title hook, and encoder edits of records 265/266 through the encoder
   handler 0x42CDD0 (updates +0x66/+0x67 and sends 0xB4/0xB7 through 0x42542C and 0x425EE4 exactly as a Core
-  edit does). Knob handler in unicorn: Patch+Level1/2 update +0x66/+0x67 (clamped 0–127), send 0xB4/0xB7 and
-  set 0x200074D2; without Patch, Level1/2, Glide and Drift behave exactly as stock.
+  edit does). Knob handler in unicorn: Patch+Contour1/2 update +0x66/+0x67 (clamped 0–127), send 0xB4/0xB7 and
+  set 0x200074D2; without Patch, Contour1/2 and Core (shift) behave exactly as stock.
 - MIDI (`iron.py` panel step 7, checked on hardware 2026-10-30): MIDI out 0x42542C(ch, id, val, flags)
   sends IDs < 0x80 as CC id. IDs ≥ 0x80 go through 0x424A68(msg, out[12]), a `tbh` on ID − 0x80 (0x47 cases)
   that fills CC 99/98/6/38 (r4 = MSB, r2 = LSB, r3 = data MSB, value in CC 38; common tail 0x424B0C) or returns

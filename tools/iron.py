@@ -43,7 +43,7 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           to the slaves; XCore edits keep them; previews of types 96-131 come from Argon's panel table.
   panel   Type range 0-131 with Cobalt's and Argon's names; "Param B" entries in the Osc1/Osc2 menus; IDs
           0xB4/0xB7 handled like an ordinary 0-127 parameter everywhere the panel switches on IDs;
-          Patch+Level1 / Patch+Level2 turn Param B of Osc1 / Osc2. Param B goes out and comes in over
+          Patch+Contour1 / Patch+Contour2 turn Param B of Osc1 / Osc2. Param B goes out and comes in over
           MIDI as NRPN 36:13 / 36:14 (value in CC 38), and is among the parameters sent to a connected
           editor.
           Filter Type range 0-37 with Cobalt's names; the filter graph draws types 34-37 with
@@ -1013,9 +1013,9 @@ class CarbonPanel:
     UI = 0x2000CDB4                        # UI state: +0 -> shift button's held flag, +0xD Patch held
     UI_PATCH_HELD = 0x0D
     PATCH_USED = 0x200074D2                # set by Patch+knob cases; Patch's release then does nothing else
-    LEVEL_KNOBS = (0x436004, 0x436190)     # Level1/Level2 cases: ldr r3,=UI ; ldr r3,[r3] ; ldrb r3,[r3] ;
-                                           # cmp r3,#0 ; beq.w Level (else the shift layer: Glide / Drift)
-    LEVEL_IDS = (0x13, 0x14)
+    CONTOUR_KNOBS = (0x4362A4, 0x43639E)   # Contour1/Contour2 cases: ldr r3,=UI ; ldr r3,[r3] ; ldrb r3,[r3] ;
+                                           # cmp r3,#0 ; beq.w Contour (else the shift layer: Core)
+    CONTOUR_IDS = (0x10, 0x11)
     KNOB_SET = 0x435EA4
     # filter Type (record 16, ID 0x2A, patch +0x33)
     TYPE_RECORD = 16
@@ -1414,13 +1414,13 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
                 struct.pack_into("<I", img, table + 4 * (pid - 3) - BASE, s.labels[f"id{pid:x}"] | 1)
         syms[f"switch_{sw:x}"] = stub_at
 
-    # 5. Patch+Level1 / Patch+Level2 turn Param B, like the stock Patch+XMod (Free Run) case
-    for a, level_id, pid, off in zip(P.LEVEL_KNOBS, P.LEVEL_IDS, ID_PARAM_B, OFF_PARAM_B):
+    # 5. Patch+Contour1 / Patch+Contour2 turn Param B, like the stock Patch+XMod (Free Run) case
+    for a, knob_id, pid, off in zip(P.CONTOUR_KNOBS, P.CONTOUR_IDS, ID_PARAM_B, OFF_PARAM_B):
         h, = struct.unpack_from("<H", img, a - BASE)
-        check(h >> 8 == 0x4B and u32(img, ((a + 4) & ~3) + (h & 0xFF) * 4) == P.UI, f"Level knob at {a:#x}")
-        expect(img, a + 2, "1b681b78002b", f"Level knob at {a:#x}")
-        level = thumb.decode_branch(*struct.unpack_from("<HH", img, a + 8 - BASE), a + 8)
-        expect(img, level + 8, bytes([0x4F, 0xF0, level_id, 0x0A]).hex(), f"Level knob at {a:#x}: ID")  # mov.w r10,#id
+        check(h >> 8 == 0x4B and u32(img, ((a + 4) & ~3) + (h & 0xFF) * 4) == P.UI, f"Contour knob at {a:#x}")
+        expect(img, a + 2, "1b681b78002b", f"Contour knob at {a:#x}")
+        plain = thumb.decode_branch(*struct.unpack_from("<HH", img, a + 8 - BASE), a + 8)
+        expect(img, plain + 8, bytes([0x4F, 0xF0, knob_id, 0x0A]).hex(), f"Contour knob at {a:#x}: ID")  # mov.w r10,#id
         s = Asm((at + 15) & ~15)
         s.mov32("r3", P.UI)
         s.ldrb("r2", "r3", P.UI_PATCH_HELD)
@@ -1439,7 +1439,7 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
         s.b(P.KNOB_SET)
         stub_at = emit(s.assemble(), 16)
         put(img, a, thumb.enc_b_w(a, stub_at))
-        syms[f"level_knob_{pid:x}"] = stub_at
+        syms[f"contour_knob_{pid:x}"] = stub_at
 
     # 6. filter types 34-37: names, setter and knob range, graph
     K = CobaltPanel

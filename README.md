@@ -132,7 +132,7 @@ python3 tools/iron.py filters    # Type number of each Cobalt filter
   screen shows the algorithm's own name for it (Shape, Sync, Width, …).
 - A new **Param B** entry follows Contour in the Osc1 and Osc2 menus (patch bytes +0x66/+0x67, saved with
   the patch). On a Cobalt Core it is titled with the algorithm's name for it (Spread, Sub, Asym, …).
-  Shortcut: hold **Patch** and turn **Level1** / **Level2** to change Osc1 / Osc2 Param B, the same way
+  Shortcut: hold **Patch** and turn **Contour1** / **Contour2** to change Osc1 / Osc2 Param B, the same way
   Patch+XMod sets Free Run.
 - Param B goes out and comes in over MIDI (USB and DIN) as NRPN 36:13 (Osc1) / 36:14 (Osc2), value in CC 38,
   numbers Carbon 1.1 doesn't use. A connected editor gets it like the other parameters, so the patched app's
