@@ -259,7 +259,8 @@ field: `min` is the bit position. The ID → offset mapping comes from each mast
   WavMod) goes in +0x66 (Osc1: B1) and +0x67 (Osc2: B2), one full 7-bit byte each, so B1 and B2 keep their
   independent 0–127 ranges as in Cobalt (+0x09/+0x0A there). +0x67 was checked: it's usable (see above). Nothing
   but the new Param B record sends ID 0xB7, so B2 keeps it; B1 gets ID 0xB4 (see "Cobalt oscillators on
-  Carbon"). Implemented by `tools/carbon_cobalt.py`.
+  Carbon"). Implemented by `tools/carbon_cobalt.py`. Porting all of Argon needs more than 128 types: see
+  "Room for all of Argon's oscillators on Stellite".
 
 ## Mod matrix (Argon 3.2)
 
@@ -589,6 +590,174 @@ panel is padded to whole flash pages (see the hang report below). The wave displ
 Next steps for *adding* banks (instead of replacing): hook the renderer's `0x24–0x7D` default case to
 read from a table appended after 0x499B00. Then raise the panel's Bank max (record @ 0x4534B4/0x4534D4)
 and check whether the master clamps or rescales the bank value on its way to the slave.
+
+## Argon oscillators compared with Carbon and Cobalt (2026-11-03)
+
+First step of porting Argon features to Stellite: which Argon oscillators already exist on Carbon or Cobalt.
+Method: headless Ghidra decompiles of the three slaves, plus unicorn runs of the firmwares' own code:
+- Argon: bank renderer 0x419228 (all 36 × 5 waves) and WavMod 0x414038 (all 32 modes on every wave).
+- Carbon: wave generator 0x411950 (its 53 source waves), and Cores through the real dispatcher 0x41A130 after
+  0x4114B0 / 0x411E9C init and the Core loader 0x411DE0. Pitch 93.75 Hz (voice pitch 0x2042E9E4 + v·40 + 32),
+  so one cycle is 1024 samples at 96 kHz. Contour 0–127.
+- Cobalt: its algorithms, run through a Stellite slave (Cores 56–95, Contour = Param A, Param B 0).
+Waves were compared with DC removed, band-limited to 200 harmonics, at the best circular shift (also tried
+inverted and reversed).
+
+**Argon's oscillator engine (slave 3.2).**
+- Each oscillator plays a bank's 5 waves, crossfaded by Wave. WavMod is a **static** transform of each
+  1024-sample wave (`wavmod(buf, len, mode)` 0x414038, no amount). The mip builder 0x41AA48 applies it before
+  the FFT band-limiting. The int16 mip tables are reached through .data pointers 0x2040058C (osc 1) and
+  0x204005BC (osc 2).
+- Osc2 extras, per voice (voice structs at 0x204214F8, stride 0x4A0): +0 noise on, +1 noise kind (0 Clocked,
+  1 Sine, 2 Square), +2 PWM on. The Bank setter (ID 0x3F, 0x44796C) sets them.
+- OscMod Mode (+0x470, the panel value >> 4) selects one of 8 renderers. There are three sets: Osc2 wavetable
+  (switch 0x440B58), PWM (0x441022) and noise (0x440C7A). Each oscillator is two detuned sub-oscillators
+  (Spread), averaged. The path is int16, and Mix crossfades Osc1 and Osc2.
+
+  | Mode | WT | PWM | Noise |
+  |---|---|---|---|
+  | 0 Phase Mod | 0x41F6CC | 0x426EA8 | 0x42E5D0 |
+  | 1 Ring Mod | 0x41AD74 | 0x420F54 | 0x428DF0 |
+  | 2 Amp Mod | 0x41B720 | 0x421CE0 | 0x429A2C |
+  | 3 Hard Sync | 0x41C0DC | 0x422A70 | 0x42A674 |
+  | 4 Wind Sync | 0x41CFF0 | 0x423CF0 | 0x42B7AC |
+  | 5 Shaper | 0x41DA54 | 0x424B34 | 0x42C4C0 |
+  | 6 Inverter | 0x41E57C | 0x425A3C | 0x42D278 |
+  | 7 Sync RM | 0x420070 | 0x427C48 | 0x42F220 |
+
+- **The panel's value order is not the string order** (the strings at 0x449E84 / 0x44A544 are in another
+  order). Mode (switch 0x41D190): 0 Phase Mod, 1 Ring Mod, 2 Amp Mod, 3 Hard Sync, 4 Wind Sync, 5 Shaper,
+  6 Inverter, 7 Sync RM. WavMod (switch 0x41E40A): 0 off, 1–3 Derez 1–3, 4–5 Crush 1–2, 6–8 Resample 1–3,
+  9–10 Simplify 1–2, 11–12 Dual Rect 1–2, 13 Tri Fold, 14 Sine Fold, 15–17 Shaper 1–3, 18 Cubic PS, 19 Scrunch
+  PS, 20 SineReadPS, 21 Ror PS, 22 Rubber, 23 WinAmpSyn, 24 Reso Sync, 25 HalfRect, 26 HalfRectInv, 27 Shaped
+  RM, 28 Symm Signs, 29 Mirror, 30 Half Rev, 31 Digital Wrap, 32 Sign Sub. The code agrees: mode 13 is a
+  triangle fold, 18 reads the wave at phase³, 29 compresses the cycle into its first half and mirrors it.
+  Simplify (9/10) is also the mode byte the mip builder tests to cap harmonics.
+
+**Carbon's wavetables.** Each Core loads one source wave (Core → wave number table 0x4697F0; loader kind
+0x4521B8). Waves 0–5 are computed: sine, tri, saw, square, random, tri+saw. Wave 6 is none (PWM, noise and
+Reso Cores). Waves 7–52 are 46 stored float tables of 1024 samples, through .data pointer table 0x20403340
+(flash 0x430BA0–0x4698D0). 0x411B3C builds int16 mips from them, 13 levels in 5 slots per oscillator (pointer
+table 0x20412620, buffers from 0x20413594 in .bss). This is the same design as Argon's mip builder.
+
+**Results.**
+
+| Argon | Carbon / Cobalt counterpart | Verdict |
+|---|---|---|
+| VA bank (0x00): sine, tri, square, saw | Carbon waves 0–3; Cobalt VA Sweep passes through sine (A 0), tri (A 32) and saw (A ≈ 64) | exact for the 4 shapes. VA Sweep's path between them differs from Argon's crossfade, and it goes on to pulses above A ≈ 100 |
+| the other 35 banks (procedural 0x01–0x17, stored 0x18–0x23) | none. None of Argon's 60 stored waves are in Carbon or Cobalt as int16 or float. Against Carbon's 46 stored waves the best scores (including WavMods and morph positions) are at chance level | none |
+| WavMod 13 Tri Fold | Carbon Fold family (Fold Tri, the three Lofi Folds, Lofi Fld WT 1/2): same formula `|g·x − 3 − 4·floor((g·x − 1)/4)| − 1`, with g from Contour instead of 2.5. Fold Tri at Contour 19 = Tri Fold within 0.5% | exact, as one setting |
+| WavMod 1–3 Derez | Carbon Derez family: same idea (hold the wave for N steps per cycle). Argon: 128 / 64 / 32 steps, raw. Carbon: 2–2047 steps from Contour, BLEP anti-aliased | close |
+| WavMod 19 Scrunch PS | Carbon Scrunch WT 2 / 4 at Contour ≈ 72–75 (corr 0.97–0.98, ~20% error); not WT 1 / 3 | related |
+| WavMod 30 Half Rev | Carbon stored wave 51 (Dual Inv WT 1's source) = Argon saw + Half Rev, reversed (max error 0.002) | one table |
+| the other 25 WavMods | none. The Carbon families with similar names (Shaper WT, Rev WT, Win Sync, Alt Sync, Squash, Pinch) don't reproduce them at any Contour | none |
+| Mode Ring Mod | Carbon XCore 0, `o2 + x·(o1·o2 − o2)`. Argon crossfades **osc 1** into the ring product, then Mix crossfades with osc 2. Carbon does it to osc 2, then sums both by Level | close |
+| Mode Amp Mod: osc 1 → `o1·(o2 + 1)/2` | none (XCore 3 is a gated squaring) | none |
+| Mode Phase Mod: osc 2 output · amount³ added to osc 1's phase | none between two oscillators. Carbon PM WT / PM Tri and Cobalt FM Saw/Squ/Tri modulate themselves | none |
+| Mode Hard Sync, Wind Sync | Carbon Hard Sync / Win Sync Cores and Cobalt H-Sync / Wind Amp Sync are single oscillators with an internal master. Not compared numerically | same family, unverified |
+| Mode Shaper (an ADAA polynomial shaper), Inverter, Sync RM | not analysed | — |
+| Osc2 Clocked Noise | Carbon Clocked Noise: same sample-and-hold design, clock `1/(150·k + 1)` per sample. Argon's k is (Osc2 Wave)², Carbon's is Contour³. Different random source: Carbon and Cobalt share an LCG (×0xB5F99 + 0xF75) that Argon doesn't use | close |
+| Osc2 PWM, Sine Noise, Square Noise | Carbon PWM Basic and Reso Noise, Cobalt PWM, Filt Noise and Noise AM. Not compared | unverified |
+
+What this means for a port: Argon's tables (35 banks), most WavMods, and the two-oscillator modes other
+than Ring Mod don't exist on Stellite. Carbon already has wavetable playback infrastructure of the same
+shape (a 1024-float wave → int16 mips, 5 slots per oscillator), which may be reusable for Argon banks.
+
+## Room for all of Argon's oscillators on Stellite (2026-11-03)
+
+Offline estimates only: Stellite images decoded from `stellite/`, Argon sizes from call-graph closures over
+the Ghidra decompile (literal pools included), Carbon's mip layout read from RAM after its init in unicorn.
+
+**Type numbering.** Argon adds 40 types (36 banks + PWM, Clocked, Sine and Square Noise), so 136 in all.
+That supersedes the 2026-10-21 "128 is enough" decision above. The type can't simply be 8 bits wide: patch
+bytes are saved masked to 0x7F, dumps are SysEx, and panel → master → slave send `B0 id val`. Agreed
+(2026-11-03):
+- Keep the flat list and add a bit 7 per oscillator: 0–55 Carbon, 56–95 Cobalt, 96–131 Argon banks 0–35,
+  132–135 the Osc2 extras, 136–255 free (custom banks). Existing Carbon and Stellite patches keep their
+  numbers. A 2-bit family field would renumber the Cobalt types already saved as 56–95.
+- Store bit 7 in XCore's byte +0x65 (Carbon 0–5, bits 0–2): bits 0–3 combine mode (room for Argon's 8 OscMod
+  modes as 6–13), bit 4 Osc1 type bit 7, bit 5 Osc2 type bit 7, bit 6 spare (Osc2 Tune Mode?). Stock patches
+  have bits 4–6 clear. Readers of +0x65 must mask; the Carbon slave has 5 `ldrb [#0x65]` (0x41F072, 0x41F492,
+  0x4298DE, 0x42AE16, 0x42B358), next to the type readers at 0x42A1B4/D4, 0x42AE98/9E, 0x42B456/5C.
+  Master (≤ 10) and panel (≤ 19) counts include other structs; not audited.
+- Transport: new link IDs for the two bits (above 0xC6 like the multi IDs). Panel sends bit 7 first, then the
+  type ID; the type setter does the load using the stored bit. External CC 62/63 keep selecting 0–127 (panel
+  clears bit 7); the full range needs an NRPN. Knob, encoder, setter clamps, names (17-byte table, 96 → 136+)
+  and the patched MODALapp need the new range.
+- Argon Spread (7 bits) has no byte yet. **Deferred** until it's clear how Spread fits Carbon's oscillator
+  stage. Spare high bits: +0x02 and +0x63 (6 each), EG types +0x34–+0x36 (4 each), FX Mode +0x3A (5).
+
+**Free space in Stellite** (image ends: slave 0x4A7400, master 0x48F000, panel 0x451A00).
+
+| | flash | RAM |
+|---|---|---|
+| slave | ~355 KB to 0x500000 (1 MB part, see below), + ~17 KB in gaps | 0x20431AA8–0x20440000 (57 KB) and 0x20444AAC (end of glue view) – 0x2045F000 (105 KB): ~163 KB |
+| master | 52 KB (to user storage 0x49C000) | ~43 KB (0x2044FFF0–0x20452000, 0x20452254–0x20454000, 0x2045413C–0x2045B000) |
+| panel | ~185 KB (to 0x480000 on a SAM4E8) | record copy ends 0x2001FE60, multi RAM at 0x2001FF00: 5 more records fit, then the newlib heap |
+
+**Argon slave oscillator cost.**
+
+| part | flash | RAM |
+|---|---|---|
+| bank renderer + procedural generators (closure of 0x419228) | 26 KB | — |
+| WavMod 0x414038 | 5 KB | — |
+| mip builder 0x41AA48 + FFT | 5 KB | scratch 0x20403920, 0x2040A17C, 0x2040C9C0 (~20 KB) |
+| wave data: 60 stored waves (120 KB), generator tables, FFT tables (149 tables, 0x457BEC–0x49366C) | ~210 KB (span 240 KB) | — |
+| bank 0x1B (in `.data`) | 10 KB | 10 KB unless read from flash |
+| 24 OscMod renderers (closure) | 82 KB | small per-voice state |
+| mip tables: 2 osc × 5 waves × 12 levels × 1024 int16 (`level·0x800`, index `& 0x3FF`) | — | **240 KB** |
+
+- Flash: ~330–360 KB against ~370 KB free. **It fits only just**: the slave is a 1 MB part (below).
+- RAM: ~270 KB against ~163 KB. **Doesn't fit in Argon's layout.** Carbon's mips are 10 KB per slot
+  (0x20413594–0x2042C594, 100 KB for 2 × 5): levels 0–3 share one 1024-sample table, levels 4–11 are
+  512-sample tables, 12 = 11. Those buffers are free whenever that osc isn't on a Carbon wavetable Core.
+  Storing Argon's levels in that layout (or a slightly larger one) fits; see the sound test below.
+- Master: the panel needs wave previews. Argon's panel keeps 36 × 5 × 128 B (23 KB) and runs WavMod on
+  them. In Stellite the master sends previews, so ~23 KB of tables + WavMod there (52 KB free).
+- Panel: names are small. Records beyond 5 need the record copy moved down into the heap.
+
+**Hardware: the slaves are 1 MB parts.** Forum photos of an Argon8 (main board "Modal Electronics 2019",
+rev 3.0.6; elektronauts thread 103786, post 788) show three Atmel **ATSAMV70Q20** (1 MB flash, 384 KB SRAM):
+- U1 with an ISSI IS42S16100H-7TLI SDRAM (16 Mbit) next to it: the master. The Carbon and Argon masters
+  reference the SDRAM controller (0x40084000; literals at Carbon 0x411B3C, 0x443BA4) and 0x70000000
+  (e.g. 0x411A68). What they keep there isn't traced.
+- U4_B0 and U4_B1: the two slaves. Their SDRAM footprints U5_B0/U5_B1 are empty, and the slave images never
+  touch the SDRAM controller.
+- The slave app doesn't read its flash size (the only EEFC access, 0x4103A4, sets wait states). Only one
+  unit was seen; Carbon/Cobalt boards are assumed to be the same.
+
+**Argon's reader and builder** (slave 3.2, from the Ring Mod WT renderer 0x41AD74 and the voice code at
+0x440914):
+- **Argon runs at 44.1 kHz**: increment = f / 44100 (0x440AC0), with f clamped to 18 kHz.
+- Each sub-oscillator reads 2 adjacent levels × 2 neighbouring waves (Wave crossfade): table = pointer[wave]
+  + level·0x800, index `& 0x3FF`, int16 linear interpolation, then int16 crossfades.
+- Level choice: count k in 0–10 with NOTE[12k] < f, where NOTE (RAM 0x204036D0) is the MIDI note → Hz table
+  (8.18 Hz × 2^k). +0x48 = min(count, 10), +0x49 = that − 1; weight +0x58 = 1 − (f − NOTE[12(c−1)]) /
+  (NOTE[12c] − NOTE[12(c−1)]), linear in Hz. Level 11 is never read.
+- Builder 0x41AA48 (measured on its output): levels 0, 1 and 2 are identical (in all 14,940 cases tested,
+  WavMods and Simplify included); level L ≥ 3 keeps harmonics up to 512 / 2^(L−2). The top harmonic of each
+  level keeps only its cosine part (the copy loop counts floats, not complex bins), and every level is
+  normalized to peak 32500. Carbon's builder keeps the same harmonic counts (its level L+1 = Argon level L)
+  but not these two quirks.
+
+**Sound test: Argon waves in Carbon's layout** (2026-11-03; scratchpad `fmt_test.py`, `fmt_run.py`).
+Reference: Argon's builder (emulated) and a model of its reader, at 44.1 kHz. Notes 24–108 every 6 semitones,
+all 36 × 5 waves (WavMod off), plus 6 banks × 11 WavMods. Metric: in-band (< 20 kHz) harmonic magnitudes,
+gain-matched relative error in dB (Hann, 0.34 s).
+
+| candidate | result |
+|---|---|
+| Carbon's own Core reader (Argon wave in place of wave 41, Core 33 PM WT 1 at Contour 0, through 0x41A130) | close at low notes; worst −16 to −6 dB at notes 48–84 and −5 to −0 dB above; brighter and more aliasing up high |
+| Carbon's builder + Argon's reader | worst −24 to −0 dB from note 54 up (the builder quirks above matter at high notes) |
+| **Argon's builder, levels stored in Carbon's 10 KB slot** (L0 = L1 = L2 at 1024, L3–L10 decimated 2:1 to 512; exact, content ≤ 256 harmonics) | median −46 to −93 dB. Worst −14 dB at note 36 (C2), −17 to −39 dB at notes 30–60: linear interpolation on the 512-sample level 3–6 softens the top harmonics of low notes, up to 24% lower spectral centroid on the brightest waves |
+| same, L3–L4 kept at 1024 (12 KB per wave, 120 KB) | identical to Argon up to note 48; worst −39 dB above |
+| same, L3–L5 kept at 1024 (13 KB per wave, 130 KB) | identical up to note 60; worst −45 dB above |
+| Argon's tables played at 96 kHz instead of 44.1 kHz | worst −44 dB (low notes), below −58 dB from note 42 up |
+
+So: keep Argon's builder; store levels 0–4 at 1024 samples and 5–10 at 512 (12 KB per wave, +20 KB over
+Carbon's buffers), and run the reader at 96 kHz with increments f / 96000. The renderers' table reads need
+per-level pointers, and the index and wrap mask must follow each level's length. Not tested: CPU cost,
+Spread, and the OscMod renderers themselves.
 
 ## Filters (Argon 3.2, Cobalt 2.1, Carbon 1.1 slaves)
 
