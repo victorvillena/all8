@@ -48,8 +48,9 @@ Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported
                    4 / 5 (glue/app_argon.c, argon_dump).
   argon-*          (feature argon-cores, needs cobalt-cores, param-b and dump-layout) types 96-135, Argon's 36
                    wavetable banks, PWM and noises: their names in the Core lists, "Wave" on the Contour knob,
-                   "WavMod" on Param B, NRPN 36:15 / 36:16 for types above 127, and their waveforms, drawn by
-                   the app's Argon renderer with the WavMod from Param B.
+                   a WavMod menu (Argon's 33 names) in place of the Param B knob where Param B is a WavMod,
+                   NRPN 36:15 / 36:16 for types above 127, and their waveforms, drawn by the app's Argon
+                   renderer with the WavMod from Param B.
   oscmod-*         (feature oscmod) XCore 6-11, Argon's OscMod modes, in the XCore lists.
   argon-filter-*   (feature argon-filters, needs cobalt-filters and dump-layout) filter Types 38-45, Argon's
                    filters, drawn by the app's Argon filter graph over the Carbon one, and a Distortion knob
@@ -358,8 +359,9 @@ COBALT_FILTER_RENDER = 0x100DBC93C
 #     switch (the patch dump's and the oscillator section's) get cases 0xB4 / 0xB7: jump-table entries
 #     pointing at stubs that fill 36:13 / 36:14 and join the common tail.
 #   - The oscillator section (constructor 0x1009C4E8C, allocated with 0x298 bytes at 0x1009FA114) is
-#     allocated with 0x2B0: +0x298 / +0x2A0 hold the two Param B knobs (unique_ptr, the class of the
-#     Contour knob "Amount 1"), +0x2A8 / +0x2A9 the last CC 99 / CC 98 values. The allocation stub
+#     allocated with 0x2B8: +0x298 / +0x2A0 hold the two Param B knobs (unique_ptr, the class of the
+#     Contour knob "Amount 1"), +0x2A8 / +0x2A9 the last CC 99 / CC 98 values, +0x2B0 app_argon.c's
+#     state (argon-cores; 0 otherwise). The allocation stub
 #     zeroes them; the end of the constructor makes the knobs as the stock code makes the Contour knob;
 #     the destructor deletes them.
 #   - Hooks: the slider listener (0x1009C7884) sends a Param B knob's value as NRPN; the MIDI handler
@@ -384,7 +386,7 @@ NRPN_SWITCHES = {                          # copy: (jump table, adr base, defaul
     OSC_NRPN_SWITCH: (0x1009C92F4, 0x1009C8644, 0x1009C92A4, 0x1009C92B8),
 }
 OSC_NEW = 0x1009FA118                      # bl operator new (x0 = 0x298)
-OSC_SIZE, OSC_KNOBS, OSC_NRPN = 0x2B0, 0x298, 0x2A8
+OSC_SIZE, OSC_KNOBS, OSC_NRPN, OSC_EXT = 0x2B8, 0x298, 0x2A8, 0x2B0   # OSC_EXT: app_argon.c's state
 OPERATOR_NEW = 0x1019D5D1C
 OSC_CTOR_END = 0x1009C663C                 # bl 0x1016448a0: the Free button's last call, x1 = this + 0x100
 OSC_DTOR_BODY = 0x1009C6AC8                # bl 0x1009c6940 (x0 = this), from the destructor
@@ -438,15 +440,22 @@ LAYOUT_MOVES = {                           # fmov d<n>, #old -> #new before a gr
 #                  mode)) becomes argon_osc_graph: the graph's mode 0 is Argon's (arg = bank, the Contour
 #                  knob as the Wave position, 0x100DCFC60(graph, WavMod 0-32) from Param B), modes 3-6
 #                  are PWM, Clocked Noise, Sine Noise and Square Noise (the stock Argon editor passes
-#                  2-5, one lower, for its Osc2 extras: mode 2 is the Carbon renderer).
+#                  2-5, one lower, for its Osc2 extras: mode 2 is the Carbon renderer). On the banks and
+#                  Square Noise a WavMod menu (33 names) replaces the Param B knob: the oscillator section
+#                  is allocated 8 bytes larger for the glue's state (+0x2B0), and the Param B
+#                  constructor, destructor and layout stubs call argon_osc_attach / _detach / _cells.
 #   oscmod         XCore 6-11 (Argon's OscMod): six more names in the XCore lists (the header's list at
 #                  entry 112, built in the same 258 compile units); the XCore menu's range follows the
 #                  list. XCore goes out as ID 0xC6 (an NRPN) already.
 #   argon-filters  filter Types 38-45: Argon's names after Cobalt's; for the graph, the filter section gets
 #                  an ArgonFilterGraph (the Argon editor's own filter graph: 0x250 bytes, constructor
 #                  0x100661038(this, sender), Cutoff / Reso / Morph 0-127 at +0x210 / +0x214 / +0x218,
-#                  setType 0x1006648E8, rebuild 0x1006614BC) as a hidden child of the Carbon graph, which
-#                  the Carbon renderer stub shows and feeds for Types 38-45. And a Distortion knob
+#                  setType 0x1006648E8, rebuild 0x1006614BC, which draws nothing without Cutoff and Reso
+#                  sliders attached: the section's own are) as a hidden child of the Carbon graph that
+#                  takes no mouse clicks, which the Carbon renderer stub shows and feeds for Types 38-45.
+#                  Its curve is stroked in LookAndFeel colour 0x21070013, unset (black) in the Carbon
+#                  editor's LookAndFeel: that lookup in its paint (0x100661654) gives our graphs the Carbon
+#                  graph's curve colour, 0x21070036, instead. And a Distortion knob
 #                  beside Cutoff, NRPN 36:17 both ways: the filter section (operator new 0x210 at
 #                  0x1009FA284, constructor call 0x1009FA2D0 with x1 = the editor, destructor body call
 #                  0x1009813BC) is allocated 0x10 bytes larger and keeps the glue's state at +0x210. The
@@ -478,6 +487,9 @@ ARGON_EXTERNS = {
     "dev_source": 0x100ADBE00, "dev_send": 0x100ACE740, "filter_make_stock": 0x100981284,
     "filter_dtor_stock": 0x1009812C8, "grid_add": FN["grid_add"], "grid_layout": FN["grid_layout"],
     "afg_ctor": 0x100661038, "afg_set_type": 0x1006648E8, "afg_update": 0x1006614BC,
+    "afg_attach_cutoff": 0x1006647B0, "afg_attach_reso": 0x100664818, "afg_attach_morph": 0x100664880,
+    "slider_remove_listener": 0x1016EB058, "set_intercepts_mouse": 0x101646F38, "menu_ctor": 0x10067C46C,
+    "menu_add_item": 0x10067D544, "graph_param": 0x100801EC4, "laf_find_colour": 0x101657DE0,
 }
 DUMP_DECODE = 0x100BFAA00                  # sub sp, sp, #0x170   (device **, const u8 *dump, flag)
 OSC_GRAPH = 0x1009C8598                    # sub sp, sp, #0x30    (section, osc, Core)
@@ -491,6 +503,8 @@ FILTER_CELLS = {                           # bl grid_add -> glue: the Type and C
 }
 FILTER_LAYOUT = {0x1009817A8: 0, 0x100981BB4: 1}   # bl grid_layout: small screen, desktop
 FILTER_THIS = -0x40                        # [x29, #-0x40] in the filter section's resized: this
+AFG_CURVE_COLOUR = 0x100661654             # ArgonFilterGraph::paint: bl LookAndFeel::findColour(0x21070013)
+AFG_PAINT_THIS = -0x70                     # [x29, #-0x70] in that paint: this
 
 EDITOR_AT = TEXT_PAD[0] + 0x40             # after the device name
 
@@ -614,7 +628,8 @@ def param_b_stubs(a, addr, router_calls=(), n_cores=N_CARBON_CORES + len(COBALT_
     # operator new for the oscillator section, with room for the new fields, zeroed
     addr["osc-new"] = a.pc
     a(stp_pre(29, 30, -0x10), add_imm(29, SP, 0), movz_x(0, OSC_SIZE)); call(OPERATOR_NEW)
-    a(str_x(31, 0, OSC_KNOBS), str_x(31, 0, OSC_KNOBS + 8), str_x(31, 0, OSC_NRPN), ldp_post(29, 30, 0x10), RET)
+    a(str_x(31, 0, OSC_KNOBS), str_x(31, 0, OSC_KNOBS + 8), str_x(31, 0, OSC_NRPN), str_x(31, 0, OSC_EXT),
+      ldp_post(29, 30, 0x10), RET)
 
     # end of the constructor (x0 = Free button, x1 = this + 0x100): its last call, then the two knobs,
     # made like the Contour knob
@@ -631,11 +646,16 @@ def param_b_stubs(a, addr, router_calls=(), n_cores=N_CARBON_CORES + len(COBALT_
         a(ldr_x(8, 21, 0), ldr_x(8, 8, KNOB_SET_VALUE), mov(0, 21), fmov_d_x(0, 31), movz_w(1, 0), blr(8))
         a(add_imm(0, 21, 0x18), mov(1, 19), movz_w(2, 1)); call("add_mouse")
         a(mov(0, 19), movz_w(1, osc)); call("paramb-title")
+    if argon:                                   # the WavMod menus (argon_osc_attach)
+        a(mov(0, 19)); call(argon["argon_osc_attach"])
     leave()
 
     # destructor: delete the knobs, then the stock body
     addr["osc-dtor"] = a.pc
-    a(stp_pre(29, 30, -0x20), add_imm(29, SP, 0), str_x(19, SP, 0x10), mov(19, 0), add_imm(0, 19, OSC_KNOBS + 8))
+    a(stp_pre(29, 30, -0x20), add_imm(29, SP, 0), str_x(19, SP, 0x10), mov(19, 0))
+    if argon:
+        call(argon["argon_osc_detach"])
+    a(add_imm(0, 19, OSC_KNOBS + 8))
     call("knob_delete")
     a(add_imm(0, 19, OSC_KNOBS)); call("knob_delete")
     a(mov(0, 19), ldr_x(19, SP, 0x10), ldp_post(29, 30, 0x20)); a.b(FN["dtor_body"])
@@ -744,6 +764,8 @@ def param_b_stubs(a, addr, router_calls=(), n_cores=N_CARBON_CORES + len(COBALT_
                 a(*load_d(d, float(v)))
             call("grid_add")
             a.label(f"cell-{kind}{osc}")
+        if argon:                               # the WavMod menus in the knobs' place
+            a(mov(0, 20), mov(1, 19), movz_w(2, kind == "desktop")); call(argon["argon_osc_cells"])
         a(mov(0, 20), mov(1, 21), mov(2, 22)); call("grid_layout")
         leave()
 
@@ -969,6 +991,9 @@ def argon_patches(addr, feats):
         for site, kind in FILTER_LAYOUT.items():
             patches.append(Patch("argon-filter-layout", site, bl(site, FN["grid_layout"]),
                                  bl(site, addr[f"filter-layout-{kind}"]), "layout: Distortion beside Cutoff"))
+        patches.append(Patch("argon-filter-colour", AFG_CURVE_COLOUR, bl(AFG_CURVE_COLOUR, ARGON_EXTERNS["laf_find_colour"]),
+                             bl(AFG_CURVE_COLOUR, addr["graph-colour"]),
+                             "Argon graph: the Carbon graph's curve colour (the Carbon LookAndFeel has no Argon one)"))
     return patches
 
 
@@ -993,6 +1018,9 @@ def argon_block(base, feats):
         addr[f"filter-layout-{kind}"] = a.pc
         a(ldur_x(3, 29, FILTER_THIS), movz_w(4, kind))
         a.b(addr["argon_filter_layout"])
+    addr["graph-colour"] = a.pc                 # x0 = LookAndFeel, w1 = colour ID, the graph at [x29, #-0x70]
+    a(ldur_x(2, 29, AFG_PAINT_THIS))
+    a.b(addr["argon_graph_colour"])
     return head + text + a.code(), addr
 
 

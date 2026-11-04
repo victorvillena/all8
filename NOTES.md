@@ -1984,17 +1984,37 @@ from 128 to 160 pointers (136 types).
   and updates titles and waveform itself. `argon_midi` sets the menu to 128 + CC 38 on 36:15 / 36:16.
   `argon_osc_graph` replaces 0x1009C8598: banks → set_graph(widget, bank, 0) and WavMod = Param B · 33 >> 7
   (0x100DCFC60); 132–135 → modes 3–6. The Param B stubs' graph path calls `argon_wavmod`, which sets the
-  WavMod when the graph is in mode 0.
+  WavMod when the graph is in mode 0 and the WavMod menu to Param B · 33 >> 7.
+  WavMod menus: the oscillator section is allocated with 0x2B8 bytes (the Param B allocation stub zeroes
+  +0x2B0, `struct oext`). The Param B constructor stub calls `argon_osc_attach` (two ArgonTextSliders,
+  `menu_ctor` 0x10067C46C, title Label +0x1C0, 33 items with 0x10067D544, range 0–32, hidden children with
+  their own Slider::Listener), the destructor stub `argon_osc_detach`, and the layout stubs
+  `argon_osc_cells` before the grid layout: desktop (17, 0 / 32, 8, 12), centred on the knobs' (14, 0 / 32,
+  8, 18) at the Core menus' height; small screens the knobs' own cells. `argon_osc_graph` (every Core
+  change) shows the menu on the banks and Square Noise and the knob elsewhere (Component::setVisible,
+  vtable slot 12 of the knob's Slider at +0x18 and of the menu). A menu change sets the knob (no
+  notification), sends 36:13 / 36:14 with the lowest Param B that picks the WavMod, ⌈w · 128 / 33⌉, and
+  updates the graph.
 - **oscmod**: the XCore lists (header entry 112, `mov w8, #0x30`, 258 builds) get the 6 OscMod names.
 - **argon-filters**: filter lists +8 (Iron's names). The filter section is allocated with 0x220 bytes
   (0x1009FA284) and keeps a `struct fext` at +0x210. After its constructor (the call at 0x1009FA2D0, x1 =
   the editor) `argon_filter_make` adds the Distortion knob (ArgonRotarySlider, the Contour knob's class:
   `make_knob` 0x1000A0CE4, Slider at +0x18, title Label at +0x1D0, setValue at vtable +0x90) with its own
   Slider::Listener, and an ArgonFilterGraph (0x250 bytes, constructor 0x100661038(this, sender = 0)) as a
-  hidden child of the Carbon plotter (+0x1A0). The Carbon renderer stub calls `argon_filter_render` first:
+  hidden child of the Carbon plotter (+0x1A0), with the section's Cutoff / Reso / Warp sliders attached
+  (its rebuild 0x1006614BC returns at once without Cutoff and Reso sliders: the first build drew nothing)
+  and setInterceptsMouseClicks(false, false) (0x101646F38; flags at +0xF0, bit 3 ignores clicks, bit 4
+  allows the children's). Its paint (0x1006615E0) takes its colours from the LookAndFeel
+  (0x101657DE0(laf, id)): 0x21070010 background, 0x21070009 outline, 0x21070013 the curve (stroke 1.5)
+  and its fill. The Carbon editor's LookAndFeel doesn't set 0x21070013, so JUCE's fallback, black, was
+  drawn; the Carbon graph's paint (0x100DB2620) strokes its curve in 0x21070036 (Component::findColour).
+  The lookup at 0x100661654 goes through `argon_graph_colour` (graph at [x29 − 0x70]), which asks for
+  0x21070036 for the glue's graphs and leaves the Argon editor's alone. The Carbon renderer stub calls `argon_filter_render` first:
   for Types 38–45 it writes Cutoff / Reso / Warp to +0x210 / +0x214 / +0x218, setType(Type − 38),
   rebuilds (0x1006614BC), shows and repaints it; for others it hides it. The destructor's body call
-  (0x1009813BC, the only one: every destructor path goes through 0x1009813A4) deletes both first.
+  (0x1009813BC, the only one: every destructor path goes through 0x1009813A4) deletes both first; the
+  graph's own destructor doesn't remove its slider listeners, so the glue does (0x1016EB058(slider, graph
+  + 0xF8)).
   Layout: the two grid layout calls (0x1009817A8 small, 0x100981BB4 desktop; `this` at [x29 − 0x40])
   go through stubs that add the knob's cell, lay out, and set the graph's bounds to the plotter's; the
   Type / Cutoff Scaling grid_add calls get new cells.
@@ -2013,9 +2033,9 @@ draw (0x100DCFA24: one function per mode 0–8): mode 3's draw reads the first p
 calls (PWM); 4–6 call rand (the noises). The Argon editor maps its slider to (bank, mode) in 0x1006ED678:
 below 36 (24 on one variant) bank = value, mode 0; above, mode = clamp(value − 36 + 2, 2, 6).
 
-ArgonFilterGraph's drag handler (0x100661910) checks its Cutoff / Reso slider pointers (+0x1E8 / +0x1F0)
-before using them, so with none attached a drag changes nothing. In mouse mode 1 it would set an attached
-slider with dontSendNotification (no MIDI), in mode 0 it sends CC 34 through +0x238.
+ArgonFilterGraph's drag handler (0x100661910) checks its Cutoff / Reso slider pointers (+0x1E8 / +0x1F0).
+With sliders attached it sets them with dontSendNotification (no MIDI) in every mouse mode, and in mode 0
+(the default) also sends CC 34 through +0x238 (null here), hence no mouse clicks on it.
 
 Checked offline (2026-11-04): every patch site is stock (`check`), every combination of `--no-*` plans and
 applies, the copy builds and signs. In unicorn (the patched binary mapped, the app functions the new code
@@ -2078,8 +2098,8 @@ WavMod value names on the Param B knob; greying out Distortion on Types 0–37.
   0x100661038(this, sender); fields +0x210/+0x214/+0x218 cutoff/reso/morph, +0x220 curve kind, +0x134 mouse
   mode: 0 sends CC 34 through +0x238, 1 moves the attached sliders). API: 0x1006647B0 / 0x100664818 /
   0x100664880 attach the cutoff / reso / morph juce::Slider (it listens to them), 0x1006648E8 setType(0–7;
-  curve kinds 0 1 0 1 2 4 3 5 at +0x220), 0x100664ED8 re-read sliders and repaint. The glue attaches none
-  and writes the three values itself.
+  curve kinds 0 1 0 1 2 4 3 5 at +0x220), 0x100664ED8 re-read sliders and repaint. The glue attaches the
+  filter section's three sliders and also writes the values itself.
 - **Carbon filter section** (ctor 0x10098000C, vtable 0x102AF56B8: 31 paint 0x100981468, 40 resized
   0x100981524): ValueTree "GraphTree" (FilterType 0x2A, Cutoff 0x22, Resonance 0x23, Warp 0x21,
   FilterCutoffScaling 0xC5). Knobs Cutoff +0x1A8, Reso +0x1B0, Warp +0x1B8 (make_unique 0x1007E74C4, 0x308

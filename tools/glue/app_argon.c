@@ -15,18 +15,29 @@
  * CC 62 / 63: argon_osc_listener sends it as NRPN 36:15 / 36:16 instead; argon_midi takes them from the
  * synth. argon_osc_graph replaces the oscillator section's waveform update (0x1009C8598): the graph's
  * Argon mode (0) draws a bank with its Wave (the Contour knob, the graph's first parameter) and WavMod
- * (Param B, 0-127 over 33 values), modes 3-6 PWM, Clocked Noise, Sine Noise and Square Noise.
+ * (Param B, 0-127 over 33 values), modes 3-6 PWM, Clocked Noise, Sine Noise and Square Noise. Where Param B
+ * is a WavMod (the banks and Square Noise), a WavMod menu (the Core menus' class, 33 names) takes the
+ * Param B knob's place: argon_osc_attach makes them (state at section + 0x2B0), argon_osc_graph shows
+ * the menu or the knob, the menu sends Param B (the lowest value that picks its WavMod) and follows the
+ * knob's value (argon_wavmod).
  *
  * Filter Types 38-45 and Distortion (argon-filters). The filter section (allocated 0x10 bytes larger,
  * extension at +0x210) gets a Distortion knob, sent and received as NRPN 36:17, and an ArgonFilterGraph
  * (the Argon editor's filter graph) over its Carbon filter graph, shown for Types 38-45 and fed with the
- * Carbon graph's own values (argon_filter_render, from the Carbon graph's renderer stub). No sliders are
- * attached to it, so dragging on it does nothing (its drag code checks them).
+ * Carbon graph's own values (argon_filter_render, from the Carbon graph's renderer stub). It builds its
+ * curve only with Cutoff and Reso sliders attached, so the section's Cutoff, Reso and Warp sliders are
+ * attached to it; it doesn't take mouse clicks (its drag would set them without notifying, or send
+ * through a sender it doesn't have), which go to the Carbon graph beneath. It strokes its curve in its
+ * LookAndFeel's colour 0x21070013, which the Carbon editor's LookAndFeel doesn't set (black): its paint's
+ * lookup of it goes through argon_graph_colour, which gives our graphs the Carbon graph's curve colour.
  *
  * Entry points (installed by modalapp_patch_macos.py):
  *   argon_dump            replaces the patch dump decoder 0x100BFAA00 (dump_stock is its stock code)
  *   argon_osc_graph       replaces the oscillator section's waveform update 0x1009C8598 (osc_graph_stock)
  *   argon_osc_listener    called by the Param B listener stub for the other sliders; 1 = handled
+ *   argon_osc_attach      called by the Param B constructor stub after the knobs are made
+ *   argon_osc_detach      called by the Param B destructor stub
+ *   argon_osc_cells       called by the Param B layout stubs: the WavMod menus' cells
  *   argon_wavmod          called by the Param B stubs when a Param B knob moves
  *   argon_midi            called by the router stub with each CC 99/98/6/38 the Carbon editor gets
  *   argon_filter_new      replaces the filter section's operator new(0x210)
@@ -35,10 +46,12 @@
  *   argon_filter_layout   called by the layout stubs in place of the filter section's grid layout
  *   argon_cell_*          replace the Type and Cutoff Scaling menus' grid cells
  *   argon_filter_render   called by the Carbon filter renderer stub; 1 = drawn by the Argon graph
+ *   argon_graph_colour    replaces ArgonFilterGraph::paint's LookAndFeel::findColour(curve colour)
  */
 #include <stdint.h>
 
 typedef uint8_t u8;
+typedef uint32_t u32;
 typedef uint64_t u64;
 typedef unsigned long size_t;
 
@@ -84,6 +97,15 @@ extern void grid_layout(void *grid, struct pair bounds);
 extern void afg_ctor(void *g, void *sender);
 extern void afg_set_type(void *g, int type);
 extern void afg_update(void *g);
+extern void afg_attach_cutoff(void *g, void *slider);
+extern void afg_attach_reso(void *g, void *slider);
+extern void afg_attach_morph(void *g, void *slider);
+extern void slider_remove_listener(void *s, void *listener);
+extern void set_intercepts_mouse(void *c, int clicks, int child_clicks);
+extern void *menu_ctor(void *m);
+extern void menu_add_item(void *m, int index, struct string *s);
+extern void graph_param(void *widget, double value, int notify, int slot);
+extern u32 laf_find_colour(void *laf, int id);
 /* the stock code of the two hooked entry points (trampolines placed by the tool) */
 extern u8 dump_stock(void *dev, const u8 *msg, int flag);
 extern void osc_graph_stock(void *section, int osc, int core);
@@ -102,11 +124,13 @@ extern u8 argon_globals[];                  /* zero-filled end of __DATA */
 #define OSC_WIDGETS    0x188                /* unique_ptr: the Contour knob with the waveform graph */
 #define OSC_MENUS      0x1E8                /* unique_ptr: the Core menus */
 #define OSC_KNOBS      0x298                /* unique_ptr: the Param B knobs (feature param-b) */
+#define OSC_EXT        0x2B0                /* struct oext * (the Param B allocation stub zeroes it) */
 #define WIDGET_GRAPH   0x1C8
 #define GRAPH_MODE     0x537C
 /* filter section (editor + 0x288) */
 #define EDITOR_FILTER  0x288
 #define FILTER_PLOTTER 0x1A0
+#define FILTER_KNOBS   0x1A8                /* unique_ptr: Cutoff, Reso, Warp (Slider at +0x18) */
 #define FILTER_EXT     0x210                /* struct fext * (the stock size) */
 /* knobs (ArgonRotarySlider) */
 #define KNOB_SLIDER    0x18
@@ -120,11 +144,30 @@ extern u8 argon_globals[];                  /* zero-filled end of __DATA */
 #define AFG_CUTOFF     0x210
 #define AFG_RESO       0x214
 #define AFG_MORPH      0x218
+#define AFG_LISTENER   0xF8
+#define AFG_SLIDERS    0x1E8                /* Cutoff, Reso, Morph slider pointers */
+#define CARBON_CURVE   0x21070036           /* the Carbon filter graph's curve colour */
+/* menus (ArgonTextSlider, the Core menus' class) */
+#define MENU_SIZE      0x2B0
+#define MENU_TITLE     0x1C0
 
 enum { FIRST_ARGON = 96, FIRST_X2 = 132, LAST_TYPE = 135, GRAPH_ARGON = 0, GRAPH_PWM = 3 };
 enum { FIRST_ARGON_FILTER = 38, N_ARGON_FILTERS = 8 };
 enum { NRPN_MSB = 36, NRPN_TYPE1 = 15, NRPN_DIST = 17 };
-enum { MAX_SECTIONS = 4 };
+enum { MAX_SECTIONS = 4, N_WAVMODS = 33 };
+
+static const char wavmod_names[N_WAVMODS][13] = {     /* Argon's, as Iron's panel shows them */
+    "Off", "Derez 1", "Derez 2", "Derez 3", "Crush 1", "Crush 2", "Resample 1", "Resample 2", "Resample 3",
+    "Simplify 1", "Simplify 2", "Dual Rect 1", "Dual Rect 2", "Tri Fold", "Sine Fold", "Shaper 1", "Shaper 2",
+    "Shaper 3", "Cubic PS", "Scrunch PS", "SineReadPS", "Ror PS", "Rubber", "WinAmpSyn", "Reso Sync", "HalfRect",
+    "HalfRectInv", "Shaped RM", "Symm Signs", "Mirror", "Half Rev", "Digital Wrap", "Sign Sub",
+};
+
+struct oext {
+    void *listener;                         /* juce::Slider::Listener: its vtable pointer (first) */
+    void *section;
+    void *menu[2];
+};
 
 struct fext {
     void *listener;                         /* juce::Slider::Listener: its vtable pointer (first) */
@@ -133,6 +176,7 @@ struct fext {
 
 struct globals {
     void *listener_vt[7];                   /* offset-to-top, typeinfo, then the Listener's 5 slots */
+    void *menu_vt[7];                       /* the same for the WavMod menus' listener */
     struct fext *fx[MAX_SECTIONS];          /* live filter sections, for the renderer stub */
     u8 nrpn_msb, nrpn_lsb;
 };
@@ -194,6 +238,25 @@ u8 argon_dump(void **devp, const u8 *msg, int flag)
 
 /* ---- oscillator types 96-135 ---- */
 
+static void listener_nothing(void *listener)
+{
+    (void)listener;
+}
+
+static void **make_listener_vt(void **vt, void *changed)
+{
+    if (!vt[2]) {
+        vt[0] = 0;
+        vt[1] = 0;
+        vt[2] = (void *)listener_nothing;
+        vt[3] = (void *)listener_nothing;
+        vt[4] = changed;
+        vt[5] = (void *)slider_drag_started;
+        vt[6] = (void *)slider_drag_ended;
+    }
+    return vt + 2;
+}
+
 static void *osc_graph(void *section, int osc)
 {
     void *widget = AT(section, OSC_WIDGETS + 8 * osc);
@@ -205,8 +268,32 @@ static int wavmod(int param_b)
     return (param_b & 0x7F) * 33 >> 7;
 }
 
+static int has_wavmod(int core)
+{
+    return (core >= FIRST_ARGON && core < FIRST_X2) || core == LAST_TYPE;
+}
+
+static void set_visible(void *c, int visible)
+{
+    ((void (*)(void *, int))VT(c)[VT_SET_VISIBLE])(c, visible);
+}
+
+/* the WavMod menu where Param B is a WavMod, the Param B knob elsewhere */
+static void show_wavmod(void *section, int osc, int core)
+{
+    struct oext *x = AT(section, OSC_EXT);
+    void *knob = AT(section, OSC_KNOBS + 8 * osc);
+    if (!x || !x->menu[osc] || !knob)
+        return;
+    int menu = has_wavmod(core);
+    set_visible((u8 *)knob + KNOB_SLIDER, !menu);
+    set_visible(x->menu[osc], menu);
+}
+
 void argon_osc_graph(void *section, int osc, int core)
 {
+    if (on(F_CORES))
+        show_wavmod(section, osc, core);
     if (!on(F_CORES) || core < FIRST_ARGON) {
         osc_graph_stock(section, osc, core);
         return;
@@ -225,9 +312,37 @@ void argon_osc_graph(void *section, int osc, int core)
 
 void argon_wavmod(void *section, int osc, int value)
 {
+    if (!on(F_CORES))
+        return;
     void *g = osc_graph(section, osc);
-    if (on(F_CORES) && g && *(int *)((u8 *)g + GRAPH_MODE) == GRAPH_ARGON)
+    if (g && *(int *)((u8 *)g + GRAPH_MODE) == GRAPH_ARGON)
         graph_wavmod(g, wavmod(value));
+    struct oext *x = AT(section, OSC_EXT);
+    if (x && x->menu[osc])
+        menu_set(x->menu[osc], 0, (double)wavmod(value));
+}
+
+/* a WavMod menu changed: Param B = the lowest value that picks that WavMod (Iron: value * 33 >> 7) */
+static void wavmod_changed(void *listener, void *slider)
+{
+    struct oext *x = listener;
+    for (int osc = 0; osc < 2; osc++) {
+        if (slider != x->menu[osc])
+            continue;
+        int w = (int)slider_value(slider);
+        int value = (w * 128 + N_WAVMODS - 1) / N_WAVMODS;
+        void *section = x->section;
+        void *knob = AT(section, OSC_KNOBS + 8 * osc);
+        if (knob)
+            knob_set(knob, value);
+        send_nrpn_value(AT(section, OSC_SENDER), 13 + osc, 0, value);
+        void *widget = AT(section, OSC_WIDGETS + 8 * osc);
+        if (widget)
+            graph_param(widget, (double)value, 0, 1);
+        void *g = osc_graph(section, osc);
+        if (g && *(int *)((u8 *)g + GRAPH_MODE) == GRAPH_ARGON)
+            graph_wavmod(g, w);
+    }
 }
 
 int argon_osc_listener(void *section, void *slider)
@@ -248,12 +363,67 @@ int argon_osc_listener(void *section, void *slider)
     return 0;
 }
 
-/* ---- filter section: Distortion knob and Argon filter graph ---- */
-
-static void listener_nothing(void *listener)
+static void set_title(void *label, const char *text)
 {
-    (void)listener;
+    struct string s;
+    string_ctor(&s, text);
+    label_set_text(label, &s, 0);
+    string_dtor(&s);
 }
+
+void argon_osc_attach(void *section)
+{
+    if (!on(F_CORES))
+        return;
+    struct oext *x = op_new(sizeof *x);
+    x->listener = make_listener_vt(G->menu_vt, (void *)wavmod_changed);
+    x->section = section;
+    for (int osc = 0; osc < 2; osc++) {
+        void *m = menu_ctor(op_new(MENU_SIZE));
+        x->menu[osc] = m;
+        set_title(AT(m, MENU_TITLE), osc ? "WavMod 2" : "WavMod 1");
+        for (int i = 0; i < N_WAVMODS; i++) {
+            struct string s;
+            string_ctor(&s, wavmod_names[i]);
+            menu_add_item(m, i, &s);
+            string_dtor(&s);
+        }
+        slider_set_range(m, 0.0, (double)(N_WAVMODS - 1), 1.0);
+        add_child(section, m, -1);
+        slider_add_listener(m, &x->listener);
+    }
+    AT(section, OSC_EXT) = x;
+}
+
+void argon_osc_detach(void *section)
+{
+    struct oext *x = AT(section, OSC_EXT);
+    if (!x)
+        return;
+    for (int osc = 0; osc < 2; osc++)
+        if (x->menu[osc])
+            ((void (*)(void *))VT(x->menu[osc])[VT_DELETE])(x->menu[osc]);
+    op_delete(x);
+    AT(section, OSC_EXT) = 0;
+}
+
+/* in the Param B knobs' place (desktop: the Core menus' height, centred on the knob) */
+void argon_osc_cells(void *grid, void *section, int desktop)
+{
+    struct oext *x = AT(section, OSC_EXT);
+    if (!x)
+        return;
+    for (int osc = 0; osc < 2; osc++) {
+        if (!x->menu[osc])
+            continue;
+        if (desktop)
+            grid_add(grid, x->menu[osc], 17.0, osc ? 32.0 : 0.0, 8.0, 12.0);
+        else
+            grid_add(grid, x->menu[osc], 9.0, osc ? 18.0 : 8.0, 4.0, 6.0);
+    }
+}
+
+/* ---- filter section: Distortion knob and Argon filter graph ---- */
 
 static void knob_changed(void *listener, void *slider)
 {
@@ -262,20 +432,6 @@ static void knob_changed(void *listener, void *slider)
         send_nrpn_value(x->editor, NRPN_DIST, 0, (int)slider_value(slider));
 }
 
-static void **listener_vt(void)
-{
-    void **vt = G->listener_vt;
-    if (!vt[2]) {
-        vt[0] = 0;
-        vt[1] = 0;
-        vt[2] = (void *)listener_nothing;
-        vt[3] = (void *)listener_nothing;
-        vt[4] = (void *)knob_changed;
-        vt[5] = (void *)slider_drag_started;
-        vt[6] = (void *)slider_drag_ended;
-    }
-    return vt + 2;
-}
 
 void *argon_filter_new(size_t n)
 {
@@ -285,21 +441,13 @@ void *argon_filter_new(size_t n)
     return s;
 }
 
-static void set_title(void *knob, const char *text)
-{
-    struct string s;
-    string_ctor(&s, text);
-    label_set_text(AT(knob, KNOB_TITLE), &s, 0);
-    string_dtor(&s);
-}
-
 void *argon_filter_make(void *section, void *editor, int i, void *tree)
 {
     void *ret = filter_make_stock(section, editor, i, tree);
     if (!on(F_FILTERS))
         return ret;
     struct fext *x = op_new(sizeof *x);
-    x->listener = listener_vt();
+    x->listener = make_listener_vt(G->listener_vt, (void *)knob_changed);
     x->section = section;
     x->editor = editor;
     x->knob = make_knob().p[0];
@@ -311,12 +459,21 @@ void *argon_filter_make(void *section, void *editor, int i, void *tree)
         slider_set_range(s, 0.0, 127.0, 1.0);
         knob_set(x->knob, 0);
         slider_add_listener(s, &x->listener);
-        set_title(x->knob, "Distortion");
+        set_title(AT(x->knob, KNOB_TITLE), "Distortion");
     }
     void *plotter = AT(section, FILTER_PLOTTER);
     if (plotter) {
         void *g = op_new(AFG_SIZE);
         afg_ctor(g, 0);
+        void *knob[3];
+        for (int k = 0; k < 3; k++)
+            knob[k] = AT(section, FILTER_KNOBS + 8 * k);
+        if (knob[0] && knob[1] && knob[2]) {          /* it draws nothing without them */
+            afg_attach_cutoff(g, (u8 *)knob[0] + KNOB_SLIDER);
+            afg_attach_reso(g, (u8 *)knob[1] + KNOB_SLIDER);
+            afg_attach_morph(g, (u8 *)knob[2] + KNOB_SLIDER);
+        }
+        set_intercepts_mouse(g, 0, 0);
         add_child(plotter, g, -1);
         x->graph = g;
     }
@@ -335,8 +492,14 @@ void argon_filter_dtor(void *section)
         for (int k = 0; k < MAX_SECTIONS; k++)
             if (G->fx[k] == x)
                 G->fx[k] = 0;
-        if (x->graph)
+        if (x->graph) {                               /* its destructor doesn't stop listening */
+            for (int k = 0; k < 3; k++) {
+                void *s = AT(x->graph, AFG_SLIDERS + 8 * k);
+                if (s)
+                    slider_remove_listener(s, (u8 *)x->graph + AFG_LISTENER);
+            }
             ((void (*)(void *))VT(x->graph)[VT_DELETE])(x->graph);
+        }
         if (x->knob)
             uptr_delete(&x->knob);
         op_delete(x);
@@ -396,7 +559,6 @@ int argon_filter_render(void *plotter, int type, int cutoff, int reso, int warp)
     if (!x || !x->graph)
         return 0;
     void *g = x->graph;
-    void (*set_visible)(void *, int) = (void (*)(void *, int))VT(g)[VT_SET_VISIBLE];
     if (type < FIRST_ARGON_FILTER) {
         set_visible(g, 0);
         return 0;
@@ -410,6 +572,15 @@ int argon_filter_render(void *plotter, int type, int cutoff, int reso, int warp)
     set_visible(g, 1);
     repaint(g);
     return 1;
+}
+
+/* the Argon graph's curve colour: Carbon's on our graphs, the stock lookup on the Argon editor's */
+u32 argon_graph_colour(void *laf, int id, void *graph)
+{
+    for (int k = 0; k < MAX_SECTIONS; k++)
+        if (G->fx[k] && G->fx[k]->graph == graph)
+            return laf_find_colour(laf, CARBON_CURVE);
+    return laf_find_colour(laf, id);
 }
 
 /* ---- MIDI from the synth: a CC 99/98/6/38 for the Carbon editor ---- */

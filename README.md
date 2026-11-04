@@ -434,8 +434,10 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
   +0x02; that also leaves out `argon-cores` and `argon-filters`.
 - `argon-cores` (needs `cobalt-cores`, `param-b` and `dump-layout`) makes the editor follow Iron's types
   96–135: Argon's 36 wavetable banks (VA … Retro 2), then PWM, Clocked Noise, Sine Noise and Square Noise.
-  The Core menus list them under Iron's names, the Contour knob is titled `Wave`, and Param B `WavMod` (on the
-  banks and Square Noise). The waveform is drawn by the app's own Argon renderer: the bank's wave at the
+  The Core menus list them under Iron's names and the Contour knob is titled `Wave`. On the banks and Square
+  Noise, where Param B picks a WavMod, a `WavMod` menu with Argon's 33 WavMod names (Off, Derez 1 … Sign Sub)
+  takes the Param B knob's place. It sends Param B (the lowest value that picks that WavMod) and follows the
+  synth's Param B. The waveform is drawn by the app's own Argon renderer: the bank's wave at the
   Wave position, with the WavMod picked by Param B (0–127 over Argon's 33). PWM and the noises use the
   renderer's PWM and noise drawings. Types above 127 go out and come in as NRPN 36:15 / 36:16, as Iron sends
   them; 0–127 stay on CC 62 / 63.
@@ -445,14 +447,16 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
   Notch, Classic, Classic Notch, Ladder, Ladder Hybrid, Ladder Phaser, Sallen-Key) and a **Distortion** knob
   beside Cutoff (NRPN 36:17 both ways, also set from patch dumps). For Types 38–45 the filter graph is the
   one from the app's Argon editor, laid over the Carbon graph and drawn with Cutoff, Resonance and Warp
-  (Argon's Morph). Dragging on that graph does nothing; use the knobs. To make room, the Type and Cutoff
+  (Argon's Morph), in the Carbon graph's line colour. It follows the Cutoff, Resonance and Warp knobs; clicks on it go to the Carbon graph
+  beneath, as on the other Types. To make room, the Type and Cutoff
   Scaling menus share the row under the graph.
 
   The glue for these four features is `tools/glue/app_argon.c` (compiled as `app_argon.json`), in the
   added segment. Checked offline only (2026-11-04): the copy builds and is signed, and in an emulator, with
   the app functions it calls stubbed, the new code sends and decodes the NRPNs above, decodes a patch dump
   in Iron's layout, builds the name lists (136 types, 12 XCores, 46 filter Types), picks the waveform modes
-  and the Param B titles, and creates, lays out, feeds and deletes the knob and the Argon graph. Not yet
+  and the Param B titles, shows the WavMod menus in place of the knob and maps them to Param B, and creates,
+  lays out, feeds and deletes the Distortion knob and the Argon graph. Not yet
   launched or tried with the synth, so how the knob, the moved menus and the Argon graph look in the
   Carbon editor isn't checked.
 
