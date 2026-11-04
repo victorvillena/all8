@@ -154,7 +154,7 @@ python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
   are built by Argon's own code, so they are Argon's; they're played at Carbon's 96 kHz with Argon's
   octave mip selection. Changing the bank or WavMod rebuilds them, with an estimated 25 ms of silence on that
   oscillator. The waveform display shows the bank's waves with the WavMod applied, computed by Argon's own
-  panel code (copied into the master). Argon's OscMod modes are XCore 6–11 (below); Spread isn't ported.
+  panel code (copied into the master). Argon's OscMod modes are XCore 6–11, and its Spread is below.
 - **Argon PWM and noises** (2026-11-03, checked in emulation only, not yet on hardware): types 132–135 are
   Argon's Osc2-only extras, here on either oscillator: **PWM**, **Clocked Noise**, **Sine Noise** and
   **Square Noise**, named as on the Argon8. **Contour** is Argon's Wave for them too:
@@ -238,7 +238,19 @@ python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
   menu, Patch+XMod, MIDI). A stock Carbon patch with Free Run on (+0x02 = 1, that bit clear) loads as
   Free Run on and Distortion 0; the one patch this misreads is an Iron patch saved before Cutoff Scaling
   moved (below) with Free Run off and Distortion exactly 1, which loads with Free Run on and Distortion 0.
-- **Cutoff Scaling** moved from +0x63 to bit 3 of the LFO Syncs' byte (+0x27), leaving +0x63 free for Spread.
+- **Spread** (2026-11-04, the first hardware test overloaded the slaves; the fix is checked in emulation only): Argon's Spread, on every oscillator type
+  and every XCore. It is a second copy of both oscillators at a pitch ratio, averaged with the first, as on the
+  Argon8. In the Osc menu after XMod, or hold **Patch** and turn **Level2** (the knob Spread has on an Argon8). From 1 to
+  63 it detunes the copy flat, up to 32 cents; from 64 it plays an interval, in steps of 8 values: Maj 3rd, 4th, 5th,
+  Oct, Oct 5th, 5th- (a fourth down), Oct-, Oct--. Saved in the patch, NRPN 36:18 (value in CC 38), and mod destination
+  **Osc Spread**, after Osc XMod, for every source (or Patch+Level2 while choosing a destination); modulation stays
+  within 0–63 or 64–127, as on the Argon8. As on the Argon8, the noise part of Sine and Square Noise and all of Clocked
+  Noise don't spread. Spread 0 changes nothing and costs nothing.
+  **A slave doesn't have the time for Spread on all its voices**, so it's limited by polyphony: up to four notes all
+  have it, of five or six notes two do, the newest on each slave, and seven or eight notes play without it. In Multi,
+  each part has it on up to two notes, on one of three, and not on four. A voice losing it fades out over a block and
+  sounds a little louder. The patched MODALapp doesn't show it yet.
+- **Cutoff Scaling** moved from +0x63 to bit 3 of the LFO Syncs' byte (+0x27), leaving +0x63 for Spread.
   It works as before (Filter menu, MIDI). Bit 4 of that byte marks a patch as saved in this layout, and any
   other patch, stock or from an older Iron, is converted when it loads. Patches saved now lose Cutoff Scaling
   on an older Iron or stock Carbon.

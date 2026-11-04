@@ -27,15 +27,19 @@ Balanced Phase (Cobalt types 0-3). Types 38-45 are Argon's Standard, Standard No
 Notch, Ladder, Ladder Hybrid, Ladder Phaser and Sallen-Key (Argon types 0-7), with Warp as Argon's Morph and
 a new Distortion parameter (patch +0x02, ID 0xC1, Filter menu, Patch+Warp, NRPN 36:17): Argon's drive into
 the ladders and the Sallen-Key, and its Distortion stage after Standard and Classic. Distortion is mod
-destination 59 (after Filter Warp in the Dest list; Carbon's per-destination tables grow to 60 entries
-on all three processors). Free Run, which held
+destination 59 (after Filter Warp in the Dest list; Carbon's per-destination tables grow to 61 entries
+on all three processors, with Spread's). Free Run, which held
 +0x02, is bit 6 of XCore's byte +0x65 now (ID 0xC3 as before); a patch with +0x02 = 1 and that bit clear (a
 stock Carbon patch with Free Run on) loads as Free Run on, Distortion 0. Cutoff, Reso, Warp, their mod
 destinations, key tracking, Cutoff Scaling and Vintage drive types 34-45 as on Carbon's types.
 
-Patch byte +0x63 is free: Cutoff Scaling is bit 3 of the LFO Syncs' byte +0x27 (ID 0xC5 as before), and
-+0x27 bit 4 marks a record as being in Iron's layout. Patch apply converts a record without that bit (stock,
-or from an older Iron): Cutoff Scaling and Free Run go to their bits, and +0x63 becomes 0.
+Cutoff Scaling is bit 3 of the LFO Syncs' byte +0x27 (ID 0xC5 as before), and +0x27 bit 4 marks a record as
+being in Iron's layout. Patch apply converts a record without that bit (stock, or from an older Iron): Cutoff
+Scaling and Free Run go to their bits, and +0x63 becomes 0.
+
+Patch byte +0x63 is Argon's Spread (ID 0xC2, 0-127, Osc menu after XMod, Patch+Level2, NRPN 36:18, mod destination
+60 "Osc Spread"), on every oscillator type and XCore: a second instance of both oscillators at t0[Spread] times
+the pitch, averaged with the first per pair, as on Argon. 1-63 detune, 64-127 are 8 intervals.
 
 How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
   slave   The Cobalt algorithms (0x416B44-0x439490 of the Cobalt slave) and their tables are copied
@@ -66,12 +70,18 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           (a per-voice history of osc 2 read at a moving or jumping position plays it at any phase).
           Hooks: the block function's entry, the note-on reset's callers, the dispatcher's pitch setup
           (Hard / Wind Sync play osc 2 at 1-6 times its pitch); XCore clamp raised to 11.
+          Spread (same glue, NOTES.md "Argon Spread on Iron"): the pitch stub gives the dispatcher a second state,
+          and Cobalt's and the extras' glue a second set, for the second instances, which om_render2 renders
+          during osc 2's pass; osc 1's render call goes through om_render1 for its contour. XCore 0-3 run in
+          the glue on both pairs, and a stub at the combine's XCore read then asks for a plain sum. There's only
+          time for four pairs a block, so with Spread on silent voices don't render and sounding ones share that.
+          Argon's wave slots 8, 9 moved to the part of Carbon's mip pool it doesn't use, which is the RAM for all this.
   master  Core clamps raised to 127; ID 0xB4 stores +0x66 (0xB7 already stores +0x67); both are
           readable through the parameter getter; patch loads apply +0x66 like any other byte.
           Filter Type clamp raised to 45. XCore clamp raised to 11. ID 0xC1 stores +0x02, ID 0xC3 bit 6
           of +0x65 (XCore edits and patch loads keep it); patch apply converts a stock Free Run (glue
           am_apply, and the multi's part loader); the last-value getter follows; mutate leaves +0x65 alone.
-          ID 0xC5 stores bit 3 of +0x27; panel edits of ID 0x34 keep bits 3-4 (am_cc_in).
+          ID 0xC5 stores bit 3 of +0x27; panel edits of ID 0x34 keep bits 3-4 (am_cc_in). ID 0xC2 stores +0x63.
           Argon (tools/glue/argon_master.c): IDs 0xDA / 0xDB set the type bits in +0x65 and go on
           to the slaves; XCore edits keep them; previews of types 96-135 come from Argon's panel table,
           through Argon's panel WavMod (copied) when Param B sets one on a bank; PWM's is a pulse.
@@ -87,7 +97,8 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           and Patch+Warp turns Distortion; every ID switch reads Free Run from bit 6 of +0x65 and XCore
           from bits 0-3 (the setter's stores are put back by ap_setter), the knob handler too.
           ap_setter splits a patch's ID 0x34 into the LFO Syncs and Cutoff Scaling, which stays at +0x63
-          of the panel's copy, as it does on the slaves (ar_setter).
+          of the panel's copy, as it does on the slaves (ar_setter). So Spread is a RAM byte here (SPREAD_RAM),
+          with cases of its own in the ID switches; Patch+Level2 turns it, and ap_format names the intervals.
           Argon (tools/glue/argon_panel.c): the panel keeps 8-bit types; hooks on the queue to the
           master, the setter, MIDI out and the value text convert them (see the glue).
 
@@ -184,8 +195,16 @@ OFF_DIST = 0x02
 # Distortion as mod destination 59. Carbon's destinations are 0-57 and 58 is "-" (no destination: the
 # panel lists it first, the slave's mod engine skips it); its per-destination tables have 59 entries.
 DEST_DIST = 0x3B
-N_DESTS = 0x3B
+N_DESTS = 0x3B                             # Carbon's entries per destination table
 NRPN_DIST = (0x24, 17)                     # (MSB, LSB) on MIDI out and in
+# Spread: Argon's second oscillator pair at a pitch ratio. Patch +0x63 in records; the panel's and the slaves'
+# copies keep Cutoff Scaling there, so it has a RAM byte on the panel and a glue variable on the slaves
+ID_SPREAD = 0xC2                           # Argon's Osc2 Tune Mode; unused by Carbon 1.1
+OFF_SPREAD = 0x63
+DEST_SPREAD = 0x3C                         # mod destination 60 (Argon's 0x1F, "Osc Spread")
+EXTRA_DESTS = 2                            # Distortion, Spread
+NRPN_SPREAD = (0x24, 18)
+SPREAD_INTERVALS = ["Maj 3rd", "4th", "5th", "Oct", "Oct 5th", "5th-", "Oct-", "Oct--"]   # 64-71, ... 120-127
 ID_FREE_RUN = 0xC3                         # Free Run: was patch +0x02, now bit 6 of +0x65
 FREE_RUN_BIT = 0x40
 OFF_LFO_SYNC = 0x27                        # bits 0-2: LFO1/2/3 Sync (ID 0x34); 3: Cutoff Scaling; 4: LAYOUT_BIT
@@ -193,7 +212,6 @@ ID_LFO_SYNC = 0x34
 LFO_SYNC_BITS = 0x07
 ID_CUTOFF_SCALING = 0xC5                   # Cutoff Scaling: was patch +0x63, now bit 3 of +0x27
 CUTOFF_SCALING_BIT = 0x08
-OFF_FREE = 0x63                            # free in saved records; the panel's and slaves' copies keep Cutoff Scaling there
 ID_PARAM_B = (0xB4, 0xB7)                  # osc 1, osc 2
 OFF_PARAM_B = (0x66, 0x67)
 NRPN_PARAM_B = ((0x24, 13), (0x24, 14))    # (MSB, LSB) on MIDI out and in; unused by Carbon 1.1
@@ -326,8 +344,13 @@ class CarbonSlave:
     ARGON_AT = 0x4A8000                    # glue, then the copied Argon code and data
     ARGON_GLUE_SIZE = 0x2000
     FLASH_END = 0x500000                   # 1 MB part (ATSAMV70Q20)
-    ARGON_RAM = (0x20431AB0, 0x20440000)   # builder scratch + 2 wave slots (above the stack top 0x20431AA8)
+    ARGON_RAM = (0x20431AB0, 0x2043F3C0)   # builder scratch, then free (above the stack top 0x20431AA8)
     ARGON_BSS = (0x20445000, 0x2045F000)   # glue .bss: 8 wave slots (audio DMA buffer at 0x2045F000)
+    # Carbon's mip pool 0x20413594: 50 KB per osc, of which it only ever reads and writes the first 10 KB
+    # (+ 2 bytes): all 55 loading Cores on both oscs at Contours 0-127 and pitches 30 Hz-8 kHz. The Argon slots
+    # 8, 9 (osc 2's waves 3, 4) go in the rest of osc 2's half, which frees 24 KB for Spread
+    MIP_POOL, MIP_HALF, MIP_USED = 0x20413594, 0xC800, 0x2802
+    ARGON_TAB = (MIP_POOL + MIP_HALF + 0x2800 + 0xF) & ~0xF
     # Argon OscMod modes as XCore 6-11 (tools/glue/oscmod_glue.c)
     BLOCK_FN = 0x41EF38                    # block function(out[4][256]): push.w {r4-r11,lr}
     OSC2_RENDERS = (0x41F274, 0x41F654)    # literals = dispatcher 0x41A131, used only by osc 2's two render
@@ -340,21 +363,29 @@ class CarbonSlave:
     XMOD, XMOD_MOD, XMOD_MOD_ON = 0x20412B34, 0x20412F34, 0x20410AAB   # XMod per control sample (with mod)
     XCORE_CLAMP = 0x4298D6                 # cmp r1,#5 ; ldr ; it ge ; movge r4,#5 (ID 0xC6)
     OSCMOD_HIST = 1792 * 2 * 2             # int16 history of 2 voices
+    # Spread (tools/glue/oscmod_glue.c)
+    OSC1_RENDER = 0x41FA90                 # the third literal = dispatcher: osc 1's render call
+    COMBINE_READ = 0x41F492                # combine: ldrb.w r1,[r2,#0x65] (XCore)
+    XCORE_LP, XCORE_LPF = 0x204066F4, 0x2040217C   # XCore 2: filter per voice, coefficient table
+    AMP_ENV = 0x20403ED8                   # float[4][128]: the VCA's gain of this block, before the block function
+    COBALT_SUB = 0x2043F3C0                # Cobalt's second instances: 4 x 0x290 state, 4 x 0x80 history
     FREE_RUN_TEST = 0x41ED8C               # note-on 0x41ED84: ldrb r3,[r4,#2] ; cmp r3,#0 (Free Run off: reset phases)
     # mod engine: per-destination tables (59 entries, destinations 0-58)
     MOD_PAIRS = 0x44B5A8                   # allowed (source, destination): word [src + 12 * dst]
     MOD_FLAGS = 0x44B444                   # word per destination; bit 1: computed per voice (filter, osc ...)
     MOD_DEST_IDS = 0x44B530                # parameter ID per destination, re-applied when its last slot goes
-    MOD_ZERO_AT_59 = (0x44B3CC, 0x44B56C)  # byte per destination (compute passes): 0 for the filter ones
+    MOD_PASSES = (0x44B3CC, 0x44B56C)      # byte per destination (compute passes): 0 for the filter ones
     MOD_RAM_AT_59 = (0x20410964, 0x20410A44)   # MEG polarity bytes per destination (0x424FD4 writes them)
     MOD_ROUTE = 0x204020B8                 # int16 per destination: the first slot routed to it (.data)
     MOD_ROUTE59_LITERALS = (0x429C28, 0x42B7C0)   # the int16 after it (patch +0x53's depth, .data 0x7FFF)
-    MOD_LIMITS = (                         # destination <= 0x3A -> <= 0x3B
-        (0x4250E0, "3a2d", "3b2d"),        # route add 0x425040: cmp r5,#0x3a
-        (0x42B562, "3a2e", "3b2e"),        # source setter: cmp r6,#0x3a (re-adds the route)
-        (0x42B5FC, "3a29", "3b29"),        # destination setter 0x42B5FC: cmp r1,#0x3a
-        (0x42ADB0, "03f17602", "03f17802"),   # clear all: route[0..58] = 0x7F -> [0..59] (add.w r2,r3,#0x76)
-        (0x42BC24, "03f17602", "03f17802"),   # mod init 0x42BC18: the same loop
+    MOD_ROUTE60_VAR = (0x20402130, 13)     # the float route[60] and [61] overlap (.data), its literals
+    MOD_POLARITY_VARS = ((0x204109A0, 2), (0x20410A80, 2))   # .bss variables at polarity[60] of the two arrays
+    MOD_LIMITS = (                         # destination <= 0x3A -> <= 0x3C
+        (0x4250E0, "3a2d", "3c2d"),        # route add 0x425040: cmp r5,#0x3a
+        (0x42B562, "3a2e", "3c2e"),        # source setter: cmp r6,#0x3a (re-adds the route)
+        (0x42B5FC, "3a29", "3c29"),        # destination setter 0x42B5FC: cmp r1,#0x3a
+        (0x42ADB0, "03f17602", "03f17a02"),   # clear all: route[0..58] = 0x7F -> [0..60] (add.w r2,r3,#0x76)
+        (0x42BC24, "03f17602", "03f17a02"),   # mod init 0x42BC18: the same loop
     )
     MAIN_LITERAL, MAIN = 0x410248, 0x42BD15   # reset handler: ldr r3,=main ; blx r3
     # Argon filters as types 38-45 (tools/glue/argon_filter.c): Carbon's filter globals, as its L
@@ -510,7 +541,7 @@ def place(at, src_addr, align=16):
     return at + ((src_addr - at) % align)
 
 
-def copy_argon_slave(img, argon):
+def copy_argon_slave(img, argon, co_sub):
     """Copy Argon's wavetable code and data into free flash, link the Argon glue, and relocate.
     Returns the glue's symbols (and a few more)."""
     C, A = CarbonSlave, ArgonSlave
@@ -536,8 +567,11 @@ def copy_argon_slave(img, argon):
         new = place(ram, lo)
         moved.append((lo, hi, new))
         ram = new + hi - lo
-    tab_a = (ram + 15) & ~15
-    check(tab_a + 2 * 2 * (3 * 1024 + 6 * 512) <= C.ARGON_RAM[1], "slave RAM (Argon scratch)")
+    tab_size = 2 * 2 * (3 * 1024 + 6 * 512)
+    tab_a = C.ARGON_TAB
+    check(tab_a >= C.MIP_POOL + C.MIP_HALF + C.MIP_USED and tab_a + tab_size <= C.MIP_POOL + 2 * C.MIP_HALF,
+          "slave RAM (Argon tables in the mip pool)")
+    check(ram <= C.ARGON_RAM[1], "slave RAM (Argon scratch)")
 
     def relocate(v):
         for lo, hi, new in moved:
@@ -572,7 +606,7 @@ def copy_argon_slave(img, argon):
         "ca_contour_mod_on": C.CONTOUR_MOD_ON, "ca_unipolar": C.UNIPOLAR,
         "ar_builder": relocate(A.BUILDER | 1), "ar_cfft": relocate(A.CFFT | 1), "ar_fft_inst": inst,
         "ar_norm": relocate(A.NORM | 1), "ar_mode": relocate(A.MODE), "ar_fixed_first": relocate(A.FIXED_FIRST),
-        "ar_fixed_rest": relocate(A.FIXED_REST), "ar_tab_a": tab_a, "ar_sine": relocate(A.SINE),
+        "ar_fixed_rest": relocate(A.FIXED_REST), "ar_tab_a": tab_a, "ar_sine": relocate(A.SINE), "co_sub": co_sub,
     }
     text, gsyms = thumb.link_object(glue, C.ARGON_AT, C.ARGON_BSS[0], externs)
     check(len(text) <= C.ARGON_GLUE_SIZE, "Argon glue size")
@@ -584,7 +618,7 @@ def copy_argon_slave(img, argon):
     syms.update(gsyms)
     syms.update(externs)
     syms["ar_window"] = relocate(A.WINDOW)
-    syms["ram_free"] = (tab_a + 2 * 2 * (3 * 1024 + 6 * 512), C.ARGON_RAM[1])
+    syms["ram_free"] = ((ram + 15) & ~15, C.ARGON_RAM[1])
     syms["bss_free"] = ((C.ARGON_BSS[0] + glue["sections"][".bss"][2] + 15) & ~15, C.ARGON_BSS[1])
     return syms
 
@@ -615,7 +649,9 @@ def patch_slave(carbon, cobalt, argon):
         "co_ratio": K.RATIO + data_delta, "co_nsub": K.NSUB + data_delta,
         "co_spread": K.SPREAD + data_delta, "co_b_aligned": K.B_ALIGNED + data_delta,
         "ca_filter_upper": C.FILTER_UPPER, "co_reso_filter": C.RESO_AT | 1,
+        "co_state2": C.COBALT_SUB, "co_hist2": C.COBALT_SUB + 4 * 0x290,
     }
+    check(C.COBALT_SUB >= C.ARGON_RAM[1] and C.COBALT_SUB + 4 * (0x290 + 0x80) <= C.RAM_AT, "slave RAM (Cobalt Spread)")
     text, gsyms = thumb.link_object(glue, text_at, C.RAM_AT, externs)
     check(C.RAM_AT + glue["sections"][".bss"][2] <= C.RAM_END, "glue RAM")
     syms.update(externs)
@@ -644,7 +680,7 @@ def patch_slave(carbon, cobalt, argon):
     stub_at = (text_at + len(text) + 0xFF) & ~0xFF
     render = gsyms["cobalt_render"]
 
-    asyms = copy_argon_slave(img, argon)
+    asyms = copy_argon_slave(img, argon, gsyms["co_sub"])
     syms["argon"] = asyms
 
     # 1. render dispatcher: Cores 56-95 go to cobalt_render(state=r4, out=r7, contour=r8, osc=r6),
@@ -729,36 +765,42 @@ def patch_slave(carbon, cobalt, argon):
           "slave offset -> ID table")
     img[C.OFFSET_TO_ID + OFF_PARAM_B[0] - BASE] = ID_PARAM_B[0]
 
-    # 6. Argon's OscMod modes as XCore 6-11: glue after the Argon copy, its .bss after the Cobalt glue's,
-    # the two history buffers in the free RAM after the Argon scratch and the Argon glue's .bss
+    # 6. Argon's OscMod modes as XCore 6-11 and Spread: glue after the Argon copy, its .bss and the history
+    # buffers in the free RAM after the Argon scratch, one buffer after the Argon glue's .bss
     om = load_glue("oscmod_glue")
     om_at = (asyms["argon_end"] + 0xFF) & ~0xFF
-    om_bss = (C.RAM_AT + glue["sections"][".bss"][2] + 15) & ~15
     hist_a = (asyms["ram_free"][0] + 15) & ~15
+    hist_c = hist_a + C.OSCMOD_HIST
+    om_bss = hist_c + 2 * C.OSCMOD_HIST
     hist_b = (asyms["bss_free"][0] + 15) & ~15
-    check(hist_a + C.OSCMOD_HIST <= asyms["ram_free"][1], "slave RAM (OscMod history a)")
+    check(om_bss + om["sections"][".bss"][2] <= asyms["ram_free"][1], "slave RAM (OscMod glue)")
     check(hist_b + C.OSCMOD_HIST <= asyms["bss_free"][1], "slave RAM (OscMod history b)")
     om_tramp = stub_at
     om_externs = {
         "ca_patch": C.PATCH, "ca_core": C.CORE, "ca_xmod": C.XMOD, "ca_xmod_mod": C.XMOD_MOD,
         "ca_xmod_mod_on": C.XMOD_MOD_ON, "ca_dispatch": C.DISPATCH | 1, "ca_note_reset": C.NOTE_RESET | 1,
         "om_orig_block": om_tramp | 1, "ar_window": asyms["ar_window"], "om_hist_a": hist_a, "om_hist_b": hist_b,
+        "om_hist_c": hist_c, "co_ratio": externs["co_ratio"], "ca_xcore_lp": C.XCORE_LP, "ca_xcore_lpf": C.XCORE_LPF, "ca_amp_env": C.AMP_ENV,
+        "ca_route": C.ROUTE, "ca_unipolar": C.UNIPOLAR, "ca_mod_ctrl": C.MOD_CTRL, "ca_mod_a": C.MOD_A,
+        "ca_mod_b": C.MOD_B, "ar_spread": asyms["ar_spread"], "xs_rng": asyms["xs_rng"], "co_sub": gsyms["co_sub"],
+        "co_sub_sync": gsyms["co_sub_sync"] | 1, "ar_sub_sync": asyms["ar_sub_sync"] | 1,
     }
     text, osyms = thumb.link_object(om, om_at, om_bss, om_externs)
-    check(om_bss + om["sections"][".bss"][2] <= C.ARGON_BSS[0], "slave RAM (OscMod glue)")
     check(om_at + len(text) <= C.FLASH_END, "slave flash (OscMod glue)")
     put(img, om_at, text)
     syms.update({k: v for k, v in osyms.items()})
-    syms.update(om_hist_a=hist_a, om_hist_b=hist_b, oscmod_end=om_at + len(text))
+    syms.update(om_hist_a=hist_a, om_hist_b=hist_b, om_hist_c=hist_c, oscmod_end=om_at + len(text))
     # block function entry -> om_block, which calls the trampoline
     stub_at = (hook(img, C.BLOCK_FN, "2de9f04f", osyms["om_block"], om_tramp) & ~1) + 8
     stub_at = (stub_at + 15) & ~15
     # osc 2's render calls -> om_render2; the note-on reset's callers -> om_note
     for lit in C.OSC2_RENDERS:
         repoint(img, lit, C.DISPATCH | 1, osyms["om_render2"] | 1, f"osc 2 render literal {lit:#x}")
+    repoint(img, C.OSC1_RENDER, C.DISPATCH | 1, osyms["om_render1"] | 1, "osc 1 render literal")
     for lit in C.NOTE_RESET_LITERALS:
         repoint(img, lit, C.NOTE_RESET | 1, osyms["om_note"] | 1, f"note-on reset literal {lit:#x}")
-    # the dispatcher's pitch setup gets the note frequency through om_pitch(f, osc, state)
+    # the dispatcher's pitch setup gets the note frequency through om_pitch(f, osc, state), and from here on
+    # the dispatcher works on om_sub_state instead of its own state when that is set (Spread)
     expect(img, C.PITCH_CALL, "93ed080a20469047", "dispatcher pitch setup call")
     s = Asm(stub_at)
     s.raw(bytes.fromhex("93ed080a"))                  # vldr s0, [r3, #32]
@@ -767,6 +809,10 @@ def patch_slave(carbon, cobalt, argon):
     s.mov("r1", "r4")                                 # state
     s.bl(osyms["om_pitch"])
     s.pop(["r1", "r2"])
+    s.mov32("r0", osyms["om_sub_state"])
+    s.ldr("r0", "r0")
+    s.cmp("r0", 0)
+    s.h(0xBF18, 0x4604)                               # it ne ; movne r4, r0
     s.mov("r0", "r4")
     s.blx("r2")
     s.b(C.PITCH_RESUME)
@@ -774,6 +820,17 @@ def patch_slave(carbon, cobalt, argon):
     put(img, stub_at, stub)
     put(img, C.PITCH_CALL, thumb.enc_b_w(C.PITCH_CALL, stub_at) + b"\x00\xbf\x00\xbf")
     syms["stub_pitch"] = stub_at
+    stub_at = (stub_at + len(stub) + 15) & ~15
+    # the combine reads om_combine instead of XCore: om_render2 asks for a plain sum when it did XCore 0-3 itself
+    expect(img, C.COMBINE_READ, "92f86510", "combine's XCore read")
+    s = Asm(stub_at)
+    s.mov32("r1", osyms["om_combine"])
+    s.ldrb("r1", "r1", 0)
+    s.bx("lr")
+    stub = s.assemble()
+    put(img, stub_at, stub)
+    put(img, C.COMBINE_READ, thumb.enc_bl(C.COMBINE_READ, stub_at))   # the block function saved lr on entry
+    syms["stub_combine"] = stub_at
     stub_at = (stub_at + len(stub) + 15) & ~15
     # XCore clamp 5 -> 11
     expect(img, C.XCORE_CLAMP, "0529", "slave XCore clamp")
@@ -816,15 +873,15 @@ def patch_slave(carbon, cobalt, argon):
     put(img, C.TYPE_CLAMP, bytes([MAX_FILTER, 0x29]))
     put(img, C.TYPE_CLAMP + 6, bytes([MAX_FILTER, 0x24]))
 
-    # 8. Argon filters as types 38-45: the glue after the OscMod glue, then Argon's tables; its .bss after
-    # OscMod's first history buffer (the Argon scratch RAM). The filter dispatch goes to af_filter_block, which sends types below 38 on.
+    # 8. Argon filters as types 38-45: the glue after the OscMod glue, then Argon's tables; its .bss after the
+    # Cobalt glue's. The filter dispatch goes to af_filter_block, which sends types below 38 on.
     A = ArgonSlave
     for lit, name in C.FILTER_LITERALS.items():
         check(u32(img, lit) == C.FILTER_EXTERNS[name], f"Carbon L engine literal {lit:#x} ({name})")
     af = load_glue("argon_filter")
     af_at = (syms["oscmod_end"] + 0xFF) & ~0xFF
-    af_bss = (hist_a + C.OSCMOD_HIST + 15) & ~15
-    check(af_bss + af["sections"][".bss"][2] <= asyms["ram_free"][1], "slave RAM (Argon filter glue)")
+    af_bss = (C.RAM_AT + glue["sections"][".bss"][2] + 15) & ~15
+    check(af_bss + af["sections"][".bss"][2] + 16 <= C.ARGON_BSS[0], "slave RAM (Argon filter glue)")
     tab_at = (af_at + af["sections"][".text"][2] + 15) & ~15
     af_externs = dict(C.FILTER_EXTERNS, af_next=gsyms["cobalt_filter_block"])
     for name, (addr, n) in A.FILTER_TABLES.items():
@@ -852,50 +909,72 @@ def patch_slave(carbon, cobalt, argon):
     syms["stub_free_run"] = stub_at
     check(img[C.OFFSET_TO_ID + OFF_DIST - BASE] == ID_FREE_RUN, "slave offset -> ID table: +0x02")
     img[C.OFFSET_TO_ID + OFF_DIST - BASE] = ID_DIST
-    # Cutoff Scaling comes with the LFO Syncs' byte in patches (ar_setter), and as ID 0xC5 from edits
-    check(img[C.OFFSET_TO_ID + OFF_FREE - BASE] == ID_CUTOFF_SCALING, "slave offset -> ID table: +0x63")
-    img[C.OFFSET_TO_ID + OFF_FREE - BASE] = 0
+    # Cutoff Scaling comes with the LFO Syncs' byte in patches (ar_setter), and as ID 0xC5 from edits; +0x63 is
+    # Spread, which ar_setter keeps out of this copy
+    check(img[C.OFFSET_TO_ID + OFF_SPREAD - BASE] == ID_CUTOFF_SCALING, "slave offset -> ID table: +0x63")
+    img[C.OFFSET_TO_ID + OFF_SPREAD - BASE] = ID_SPREAD
     tab_at = stub_at + len(stub)
     check(tab_at <= C.FLASH_END, "slave flash (Free Run stub)")
 
-    # 10. Distortion as mod destination 59 (see NOTES.md, "Distortion as a mod destination")
+    # 10. Distortion and Spread as mod destinations 59, 60 (see NOTES.md, "Distortion as a mod destination" and
+    # "Argon Spread on Iron")
     end = BASE + len(carbon)
     at = (tab_at + 15) & ~15
-    at = extend_table(img, at, C.MOD_PAIRS, 12 * 4 * N_DESTS, struct.pack("<12I", *[1] * 12), 1, end,
+    n = N_DESTS + EXTRA_DESTS
+    at = extend_table(img, at, C.MOD_PAIRS, 12 * 4 * N_DESTS, struct.pack("<12I", *[1] * 12) * EXTRA_DESTS, 1, end,
                       "slave mod pairs")
-    at = extend_table(img, at, C.MOD_FLAGS, 4 * N_DESTS, struct.pack("<I", 2), 1, end, "slave mod flags")
-    at = extend_table(img, at, C.MOD_DEST_IDS, N_DESTS, [0x7F], 2, end, "slave mod dest -> ID")
-    for t in C.MOD_ZERO_AT_59:                            # per-destination bytes: 0 at 59 already (padding)
+    at = extend_table(img, at, C.MOD_FLAGS, 4 * N_DESTS, struct.pack("<I", 2) * EXTRA_DESTS, 1, end, "slave mod flags")
+    at = extend_table(img, at, C.MOD_DEST_IDS, N_DESTS, [0x7F] * EXTRA_DESTS, 2, end, "slave mod dest -> ID")
+    for t in C.MOD_PASSES:                                # [59] is padding, but [60] isn't free
         check(img[t + DEST_DIST - BASE] == 0, f"slave mod table {t:#x}[59]")
+        at = extend_table(img, at, t, N_DESTS + 1, [0], 1, end, f"slave mod table {t:#x}")
     for t in C.MOD_RAM_AT_59:                             # RAM bytes [59]: padding, not referenced
         check(not literal_refs(img, t + DEST_DIST, end) and not literal_refs(img, t + DEST_DIST - 3, end),
               f"slave RAM {t:#x}[59]")
     for a, old, new in C.MOD_LIMITS:
         bump(img, a, old, new, f"slave mod destination limit at {a:#x}")
     # the routing array (int16 per destination) is followed by an int16 that the setter of patch +0x53
-    # writes (.data value 0x7FFF): move it to free RAM, so route[59] is the halfword it leaves
+    # writes (.data value 0x7FFF), then a float, and bytes [60] of the two polarity arrays are variables too: all
+    # move to free RAM, so route[59], route[60] and those bytes are what they leave
     md_ram = (af_bss + af["sections"][".bss"][2] + 15) & ~15
-    check(md_ram + 4 <= asyms["ram_free"][1], "slave RAM (mod destination 59)")
+    check(md_ram + 16 <= C.ARGON_BSS[0], "slave RAM (mod destinations 59, 60)")
     route59 = C.MOD_ROUTE + 2 * DEST_DIST
+    route60 = C.MOD_ROUTE + 2 * DEST_SPREAD
     refs = literal_refs(img, route59, end)
     check(refs == list(C.MOD_ROUTE59_LITERALS), f"slave literals to {route59:#x}")
     for r in refs:
         struct.pack_into("<I", img, r - BASE, md_ram)
+    moved = [(C.MOD_ROUTE60_VAR, md_ram + 4)] + [(v, md_ram + 8 + 4 * i) for i, v in enumerate(C.MOD_POLARITY_VARS)]
+    check(C.MOD_ROUTE60_VAR[0] == route60, "slave route[60]")
+    for t, (var, _) in zip(C.MOD_RAM_AT_59, C.MOD_POLARITY_VARS):
+        check(var == t + DEST_SPREAD, f"slave polarity[60] of {t:#x}")
+    for (var, count), new in moved:
+        refs = literal_refs(img, var, end)
+        check(len(refs) == count, f"slave literals to {var:#x}")
+        for r in refs:
+            struct.pack_into("<I", img, r - BASE, new)
     check(u32(img, C.MAIN_LITERAL) == C.MAIN, "slave reset handler main literal")
     boot = at
     s = Asm(boot)
     s.mov32("r0", md_ram)
     s.movw("r1", 0x7FFF)
     s.h(0x8001)                                           # strh r1, [r0]
-    s.mov32("r0", route59)
+    s.movs("r1", 0)                                       # the polarity variables were .bss
+    s.str("r1", "r0", 8)
+    s.str("r1", "r0", 12)
+    s.mov32("r2", route60)                                # the float's .data value is there at boot
+    s.ldr("r1", "r2")
+    s.str("r1", "r0", 4)
     s.movs("r1", 0x7F)
+    s.h(0x8011)                                           # strh r1, [r2]
+    s.mov32("r0", route59)
     s.h(0x8001)
     s.b(C.MAIN & ~1)
     stub = s.assemble()
     put(img, boot, stub)
     struct.pack_into("<I", img, C.MAIN_LITERAL - BASE, boot | 1)
     tab_at = boot + len(stub)
-    check(tab_at <= C.FLASH_END, "slave flash (mod destination 59)")
+    check(tab_at <= C.FLASH_END, "slave flash (mod destinations 59, 60)")
     syms.update(mod_dest_boot=boot, mod_dest_ram=md_ram)
 
     syms["end"] = tab_at
@@ -959,19 +1038,21 @@ class CarbonMaster:
 
     # multi (tools/glue/multi_master.c)
     MULTI_RAM = 0x20454000                 # glue .bss (free RAM, above the preview scratch)
-    MOD_RAM = MULTI_RAM - 0x10             # the int16 moved out of route[59] (below the multi's .bss)
+    MOD_RAM = MULTI_RAM - 0x10             # moved out of the routing array: route[59]'s int16, route[60]'s word
     # mod engine (a copy of the slave's on the edit buffer): per-destination tables, 59 entries
     MOD_PAIRS = 0x4521F8                   # allowed (source, destination): word [src + 12 * dst]
     MOD_FLAGS = 0x452070                   # word per destination; bit 0: computed here (FX destinations)
     MOD_DEST_IDS = 0x45215C                # parameter ID per destination
-    MOD_ZERO_AT_59 = (0x452198,)
+    MOD_PASSES = (0x452198,)               # byte per destination: [59] is padding, a string starts at [60]
     MOD_ROUTE = 0x2040075C                 # int16 per destination (.data)
     MOD_ROUTE59_LITERALS = (0x43162C, 0x435CD8, 0x4391F8, 0x439AF8, 0x440664)   # the int16 after it
+    MOD_ROUTE60_VAR = (0x204007D4, 20)     # the word route[60] and [61] overlap (.data), its literals
     MOD_LIMITS = (
-        (0x4260FA, "3a29", "3b29"),        # find slot (source, destination) 0x4260F4: cmp r1,#0x3a
-        (0x42DE6C, "3a2f", "3b2f"),        # route add 0x42DDC4: cmp r7,#0x3a
-        (0x43CD5C, "3a29", "3b29"),        # destination setter: cmp r1,#0x3a
+        (0x4260FA, "3a29", "3c29"),        # find slot (source, destination) 0x4260F4: cmp r1,#0x3a
+        (0x42DE6C, "3a2f", "3c2f"),        # route add 0x42DDC4: cmp r7,#0x3a
+        (0x43CD5C, "3a29", "3c29"),        # destination setter: cmp r1,#0x3a
     )
+    SEQ_LANE_IDS = 0x44CE7C                # per parameter ID: nonzero = sequencer parameter lanes may record it
     MAIN_LITERAL = 0x410374                # reset handler: ldr r3,=main ; blx r3
     MAIN = 0x443A09
     HOOKS = {                              # glue function: (stock function, its first 4 bytes, trampoline)
@@ -1266,8 +1347,15 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     s.h(0xBFC8, 0xF042, 0x0200 | CUTOFF_SCALING_BIT)  # it gt ; orrgt r2, r2, #8
     s.strb("r2", "r3", OFF_LFO_SYNC)
     s.b(M.SETTER_DONE)
+    s.label("spread")
+    s.mov32("r3", M.EDIT)
+    s.strb("r6", "r3", OFF_SPREAD)
+    s.b(M.SETTER_DONE)
     s.label("get_dist")
     s.h(0xF89A, 0x2000 | OFF_DIST)                    # ldrb.w r2, [r10, #2]
+    s.b(M.GETTER_DONE)
+    s.label("get_spread")
+    s.h(0xF89A, 0x2000 | OFF_SPREAD)                  # ldrb.w r2, [r10, #0x63]
     s.b(M.GETTER_DONE)
     s.label("get_free_run")
     s.h(0xF89A, 0x2065, 0xF3C2, 0x1280)               # ldrb.w r2, [r10, #0x65] ; ubfx r2, r2, #6, #1
@@ -1290,13 +1378,18 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     cs_case = u32(img, M.SETTER_TABLE + 4 * (ID_CUTOFF_SCALING - 3)) & ~1
     expect(img, cs_case, "012ea8bf01260e4b83f86360", "master Cutoff Scaling case")   # ... ; strb.w r6,[r3,#0x63]
     struct.pack_into("<I", img, M.SETTER_TABLE + 4 * (ID_CUTOFF_SCALING - 3) - BASE, s.labels["cutoff_scaling"] | 1)
-    for pid, off, label in ((ID_DIST, None, "get_dist"), (ID_FREE_RUN, OFF_DIST, "get_free_run"),
+    entry = M.SETTER_TABLE + 4 * (ID_SPREAD - 3)
+    check(u32(img, entry) == M.SETTER_DONE | 1, "master setter: ID 0xC2 unused")
+    struct.pack_into("<I", img, entry - BASE, s.labels["spread"] | 1)
+    check(img[M.SEQ_LANE_IDS + ID_SPREAD - BASE] == 0, "master: ID 0xC2 not recorded by the sequencer's lanes")
+    for pid, off, label in ((ID_DIST, None, "get_dist"), (ID_SPREAD, None, "get_spread"),
+                            (ID_FREE_RUN, OFF_DIST, "get_free_run"),
                             (ID_XCORE, 0x65, "get_xcore"), (ID_LFO_SYNC, OFF_LFO_SYNC, "get_lfo_sync"),
-                            (ID_CUTOFF_SCALING, OFF_FREE, "get_cutoff_scaling")):
+                            (ID_CUTOFF_SCALING, OFF_SPREAD, "get_cutoff_scaling")):
         g = M.GETTER_TABLE + 4 * (pid - 3)
         case = u32(img, g) & ~1
         if off is None:
-            check(case == M.GETTER_NONE, "master getter: ID 0xC1 unused")
+            check(case == M.GETTER_NONE, f"master getter: ID {pid:#x} unused")
         else:
             expect(img, case, bytes([0x9A, 0xF8, off, 0x20]).hex(), f"master getter case {pid:#x}")
         struct.pack_into("<I", img, g - BASE, s.labels[label] | 1)
@@ -1305,11 +1398,11 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     check(at <= M.FREE_END, "master free flash (Distortion)")
     check(img[M.OFFSET_TO_ID + OFF_DIST - BASE] == ID_FREE_RUN, "master offset -> ID table: +0x02")
     img[M.OFFSET_TO_ID + OFF_DIST - BASE] = ID_DIST
-    # 5c. Cutoff Scaling (ID 0xC5) sets bit 3 of +0x27, which patch loads apply with the LFO Syncs (ID 0x34):
-    # +0x63 is free. Mutate leaves both bytes alone already
-    check(img[M.OFFSET_TO_ID + OFF_FREE - BASE] == ID_CUTOFF_SCALING, "master offset -> ID table: +0x63")
-    img[M.OFFSET_TO_ID + OFF_FREE - BASE] = 0
-    check(img[M.MUTATE_MODES + OFF_LFO_SYNC - BASE] == 0 and img[M.MUTATE_MODES + OFF_FREE - BASE] == 0,
+    # 5c. Cutoff Scaling (ID 0xC5) sets bit 3 of +0x27, which patch loads apply with the LFO Syncs (ID 0x34), and
+    # +0x63 is Spread (ID 0xC2). Mutate leaves both bytes alone already
+    check(img[M.OFFSET_TO_ID + OFF_SPREAD - BASE] == ID_CUTOFF_SCALING, "master offset -> ID table: +0x63")
+    img[M.OFFSET_TO_ID + OFF_SPREAD - BASE] = ID_SPREAD
+    check(img[M.MUTATE_MODES + OFF_LFO_SYNC - BASE] == 0 and img[M.MUTATE_MODES + OFF_SPREAD - BASE] == 0,
           "master mutate modes of +0x27, +0x63")
     check(img[M.MUTATE_MODES + 0x65 - BASE] == 2, "master mutate mode of +0x65")
     img[M.MUTATE_MODES + 0x65 - BASE] = 0
@@ -1319,37 +1412,49 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
         syms.update(patch_master_multi(img, (at + 0xFF) & ~0xFF, hooked, asyms["am_convert"]))
         at = syms["multi_end"]
 
-    # 7. Distortion as mod destination 59: the master accepts and keeps it (its own mod engine only
-    # computes the FX destinations, flag bit 0)
+    # 7. Distortion and Spread as mod destinations 59, 60: the master accepts and keeps them (its own mod engine
+    # only computes the FX destinations, flag bit 0)
     end = BASE + len(master)
     at = (at + 15) & ~15
-    at = extend_table(img, at, M.MOD_PAIRS, 12 * 4 * N_DESTS, struct.pack("<12I", *[1] * 12), 1, end,
+    at = extend_table(img, at, M.MOD_PAIRS, 12 * 4 * N_DESTS, struct.pack("<12I", *[1] * 12) * EXTRA_DESTS, 1, end,
                       "master mod pairs")
-    at = extend_table(img, at, M.MOD_FLAGS, 4 * N_DESTS, struct.pack("<I", 2), 1, end, "master mod flags")
-    at = extend_table(img, at, M.MOD_DEST_IDS, N_DESTS, [0x7F], 2, end, "master mod dest -> ID")
-    for t in M.MOD_ZERO_AT_59:
+    at = extend_table(img, at, M.MOD_FLAGS, 4 * N_DESTS, struct.pack("<I", 2) * EXTRA_DESTS, 1, end, "master mod flags")
+    at = extend_table(img, at, M.MOD_DEST_IDS, N_DESTS, [0x7F] * EXTRA_DESTS, 2, end, "master mod dest -> ID")
+    for t in M.MOD_PASSES:
         check(img[t + DEST_DIST - BASE] == 0, f"master mod table {t:#x}[59]")
+        at = extend_table(img, at, t, N_DESTS + 1, [0], 1, end, f"master mod table {t:#x}")
     for a, old, new in M.MOD_LIMITS:
         bump(img, a, old, new, f"master mod destination limit at {a:#x}")
     route59 = M.MOD_ROUTE + 2 * DEST_DIST
+    route60 = M.MOD_ROUTE + 2 * DEST_SPREAD
     refs = literal_refs(img, route59, end)
     check(refs == list(M.MOD_ROUTE59_LITERALS), f"master literals to {route59:#x}")
     for r in refs:
         struct.pack_into("<I", img, r - BASE, M.MOD_RAM)
+    var, count = M.MOD_ROUTE60_VAR
+    check(var == route60, "master route[60]")
+    refs = literal_refs(img, var, end)
+    check(len(refs) == count, f"master literals to {var:#x}")
+    for r in refs:
+        struct.pack_into("<I", img, r - BASE, M.MOD_RAM + 4)
     boot, main = at, u32(img, M.MAIN_LITERAL)             # main, or the multi's boot stub
     s = Asm(boot)
     s.mov32("r0", M.MOD_RAM)
     s.movw("r1", 0x7FFF)
     s.h(0x8001)                                           # strh r1, [r0]
-    s.mov32("r0", route59)
+    s.mov32("r2", route60)                                # the word's .data value is there at boot
+    s.ldr("r1", "r2")
+    s.str("r1", "r0", 4)
     s.movs("r1", 0x7F)
+    s.h(0x8011)                                           # strh r1, [r2]
+    s.mov32("r0", route59)
     s.h(0x8001)
     s.b(main & ~1)
     stub = s.assemble()
     put(img, boot, stub)
     struct.pack_into("<I", img, M.MAIN_LITERAL - BASE, boot | 1)
     at = boot + len(stub)
-    check(at <= M.FREE_END, "master free flash (mod destination 59)")
+    check(at <= M.FREE_END, "master free flash (mod destinations 59, 60)")
     syms.update(mod_dest_boot=boot)
 
     img.extend(b"\xff" * ((-len(img)) % PAGE))
@@ -1501,6 +1606,9 @@ class CarbonPanel:
     OFFSET_TO_ID = 0x4455EC                # patch receive 0x428D34: setter(id of byte, value, 1)
     FILTER_MENU = 0x44BB40                 # Filter menu (.data image): Cutoff, Reso, Warp, Type, Cutoff Scaling
     WARP_RECORD, FILTER_GROUP = 13, 4
+    OSC_MENU = 0x44BB04                    # Osc menu (.data image): XCore, XMod, Drift, Free Run
+    XMOD_RECORD, OSC_GROUP = 4, 3
+    SPREAD_RAM = 0x2001FFF0                # Spread: +0x63 of this panel's copy is Cutoff Scaling (old heap top, free)
     FREE_RUN_KNOB = 0x435FF6               # knob handler, Patch+XMod: ldrb.w r9,[r2,#2] (Free Run), then ID 0xC3
     XCORE_KNOB = 0x436972                  # knob handler, XCore: ldrb.w r9,[r3,#0x65]
     # knob handler 0x435DE0: one case per knob loads r9 = value, r0 = max, r10 = ID, then goes to KNOB_SET
@@ -1515,16 +1623,20 @@ class CarbonPanel:
     MOD_ORDER = 0x446A08                   # encoder: position -> destination (58 "-" first, then Filter ...)
     MOD_POSITION = 0x446490                # destination -> position
     MOD_ORDER_AT = 4                       # Distortion's position: after Filter Cutoff, Reso, Warp
+    MOD_ORDER_AFTER = 2                    # Spread's: after Osc XMod, the last oscillator destination
     MOD_DEST_OF_ID = 0x444364              # word per parameter ID: its destination (knob mod assign)
     MOD_DEST_NAME = 0x41B420               # (destination, out): push {r4,r5} ; mov r3,r1 ; cmp r0,#0x7f
     MOD_LIMITS = (
-        (0x4161CC, "3a29", "3b29"),        # allowed(source, destination) 0x4161C8: cmp r1,#0x3a
-        (0x42663C, "3a29", "3b29"),        # destination setter: cmp r1,#0x3a (else only 0x7F)
-        (0x435ECE, "3a2e", "3b2e"),        # knob handler, mod assign: cmp r6,#0x3a
-        (0x42D54E, "3a28a8bf3a20", "3b28a8bf3b20"),   # encoder: cmp r0,#0x3a ; it ge ; movge r0,#0x3a
+        (0x4161CC, "3a29", "3c29"),        # allowed(source, destination) 0x4161C8: cmp r1,#0x3a
+        (0x42663C, "3a29", "3c29"),        # destination setter: cmp r1,#0x3a (else only 0x7F)
+        (0x435ECE, "3a2e", "3c2e"),        # knob handler, mod assign: cmp r6,#0x3a
+        (0x42D54E, "3a28a8bf3a20", "3c28a8bf3c20"),   # encoder: cmp r0,#0x3a ; it ge ; movge r0,#0x3a
     )
     WARP_KNOB = 0x43627C                   # Warp case (knob 18): ldr r3,=patch ; movs r0,#0x7f ;
                                            # ldrb.w r9,[r3,#0x17] ; mov.w r10,#0x21 ; b KNOB_SET (no other layer)
+    LEVEL2_KNOB = 0x436190                 # Level2 case (knob 16): ldr r3,=UI ; ldr r3,[r3] ; ldrb r3,[r3] ;
+                                           # cmp r3,#0 ; beq.w Level2 (else the shift layer: Drift). Argon's Spread
+                                           # is this ID (0x14), so this knob's place on an Argon8
     KNOB_SET = 0x435EA4
     # wave screen: records of display type 4 (Contour, Core) draw the 128-point wave the master sends.
     # Record change 0x41F1FC (r4 = new record, [r5] = current one): stock wave records are 2, 3, 4, 9, 10,
@@ -1662,11 +1774,23 @@ def id_case(img, kind, table, pid):
     return u32(img, table + 4 * (pid - 3)) & ~1
 
 
-def clone_case(img, src, s, offset, src_offset=CarbonPanel.TEMPLATE_OFFSET, post=None):
+def clone_case(img, src, s, offset, src_offset=CarbonPanel.TEMPLATE_OFFSET, post=None, ram=None):
     """Copy the case at src into Asm s, changing its patch offset `src_offset` (default: the template's
     0x08) to `offset`, up to and including its first unconditional branch. With `post`, the case must
-    load that byte, and post(s, rt) adds instructions after the load. Only the instruction forms the
-    panel's cases use are accepted; anything else stops the build."""
+    load that byte, and post(s, rt) adds instructions after the load. With `ram`, the byte is at that
+    address instead of in the patch; a load goes through its own target register, and a store puts the
+    patch's address back, so the case leaves the registers as the original does. Only the instruction
+    forms the panel's cases use are accepted; anything else stops the build."""
+    def access(load, rt, rn):
+        if ram is None:
+            (s.ldrb if load else s.strb)(rt, rn, offset)
+        elif load:
+            s.mov32(rt, ram)
+            s.ldrb(rt, rt)
+        else:
+            s.mov32(rn, ram)
+            s.strb(rt, rn)
+            s.mov32(rn, CarbonPanel.PATCH)
     a, changed = src, 0
     while True:
         h1, = struct.unpack_from("<H", img, a - BASE)
@@ -1675,20 +1799,20 @@ def clone_case(img, src, s, offset, src_offset=CarbonPanel.TEMPLATE_OFFSET, post
             s.mov32(h1 >> 8 & 7, u32(img, ((a + 4) & ~3) + (h1 & 0xFF) * 4))
             a += 2
         elif h1 & 0xF800 == 0x7800 and h1 >> 6 & 0x1F == src_offset:   # ldrb rt,[rn,#off]
-            s.ldrb(h1 & 7, h1 >> 3 & 7, offset)
+            access(True, h1 & 7, h1 >> 3 & 7)
             if post:
                 post(s, h1 & 7)
             a += 2
             changed += 1
         elif h1 & 0xF800 == 0x7000 and h1 >> 6 & 0x1F == src_offset:   # strb rt,[rn,#off]
             check(post is None, f"store in case at {src:#x}")
-            s.strb(h1 & 7, h1 >> 3 & 7, offset)
+            access(False, h1 & 7, h1 >> 3 & 7)
             a += 2
             changed += 1
         elif h1 & 0xFFF0 in (0xF890, 0xF880) and h2 & 0xFFF == src_offset:   # ldrb.w/strb.w
             load = h1 & 0xFFF0 == 0xF890
             check(post is None or load, f"store in case at {src:#x}")
-            (s.ldrb if load else s.strb)(h2 >> 12, h1 & 0xF, offset)
+            access(load, h2 >> 12, h1 & 0xF)
             if post:
                 post(s, h2 >> 12)
             a += 4
@@ -1759,6 +1883,8 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
         recs[32 * i + 5] = MULTI_SLOTS - 1
     dist_index = len(recs) // 32                          # Distortion (Filter menu, after Warp)
     recs += bytes([1, 0, ID_DIST, 0, 0, 127, 3, 0xFF, P.FILTER_GROUP]) + b"Distortion".ljust(23, b"\0")
+    spread_index = len(recs) // 32                        # Spread (Osc menu, after XMod)
+    recs += bytes([1, 0, ID_SPREAD, 0, 0, 127, 3, 0xFF, P.OSC_GROUP]) + b"Spread".ljust(23, b"\0")
     n_records = len(recs) // 32
     rec_image = emit(bytes(recs))
     check(P.NEW_RECORDS + len(recs) <= P.MULTI_RAM, "record RAM")
@@ -1768,11 +1894,14 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     names = b"".join(n.encode().ljust(13, b"\0") for n in ARGON_WAVMODS)
     wavmod_names = emit(names)
     b_records = emit(struct.pack("<2H", new_index[1], new_index[2]))
+    check(all(len(n) < 8 for n in SPREAD_INTERVALS), "Spread interval name length")
+    spread_names = emit(b"".join(n.encode().ljust(8, b"\0") for n in SPREAD_INTERVALS))
+    spread_record = emit(struct.pack("<H", spread_index))
     send_tramp = emit(bytes(16), 16)
     tramps = {name: emit(bytes(8), 8) for name in ("setter", "midi_out", "format")}
     glue = load_glue("argon_panel")
     externs = {"ap_patch": P.PATCH, "ap_wavmod_names": wavmod_names, "ap_param_b_records": b_records,
-               "ap_orig_send": send_tramp | 1}
+               "ap_orig_send": send_tramp | 1, "ap_spread_names": spread_names, "ap_spread_record": spread_record}
     hooks = {"setter": (P.SETTER, "2de9f043", "ap_setter", "ap_orig_setter"),
              "midi_out": (P.MIDI_OUT, "2de9f043", "ap_midi_out", "ap_orig_midi_out"),
              "format": (P.FORMAT, "70b50b46", "ap_format", "ap_orig_format")}
@@ -1857,6 +1986,9 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     s.bcond("ne", "copy")
     if multi:
         s.bl(syms["multi_glue"]["mp_init"])
+    s.mov32("r0", P.SPREAD_RAM)
+    s.movs("r1", 0)
+    s.strb("r1", "r0")
     s.b(P.MAIN & ~1)
     init = emit(s.assemble(), 16)
     struct.pack_into("<I", img, P.MAIN_LITERAL - BASE, init | 1)
@@ -1883,6 +2015,10 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     check(get(img, P.FILTER_MENU + 12, 2) == bytes(2), "Filter menu slot")
     put(img, P.FILTER_MENU, struct.pack("<7H", 14, 15, P.WARP_RECORD, dist_index, P.TYPE_RECORD, 17, 0xFFFF))
     syms["dist_record"] = dist_index
+    items = list(struct.unpack_from("<5H", img, P.OSC_MENU - BASE))
+    check(items == [P.XCORE_RECORD, P.XMOD_RECORD, 127, 11, 0xFFFF], "Osc menu")
+    put(img, P.OSC_MENU, struct.pack("<6H", P.XCORE_RECORD, P.XMOD_RECORD, spread_index, 127, 11, 0xFFFF))
+    syms["spread_record"] = spread_index
 
     # 3. type names and per-type Contour names for types 56-135 (Argon: the bank name, Contour = Wave)
     core_names = get(img, P.CORE_NAMES, 17 * N_CARBON_CORES)
@@ -1962,8 +2098,9 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     put(img, P.TITLE_NAME, thumb.enc_b_w(P.TITLE_NAME, syms["title_stub"]))
 
     # 4. ID switches: 0xB4 / 0xB7 / 0xC1 behave like an ordinary 0-127 parameter at +0x66 / +0x67 / +0x02
-    # (copies of ID 0x12's case, XMod +0x08). Free Run (0xC3) reads bit 6 of +0x65 and XCore (0xC6) its
-    # bits 0-3 (copies of their own cases); the setter's switch stores them, and ap_setter fixes that up.
+    # (copies of ID 0x12's case, XMod +0x08), and 0xC2 at SPREAD_RAM. Free Run (0xC3) reads bit 6 of +0x65 and
+    # XCore (0xC6) its bits 0-3 (copies of their own cases); the setter's switch stores them, and ap_setter
+    # fixes that up.
     plain = list(zip(ID_PARAM_B, OFF_PARAM_B)) + [(ID_DIST, OFF_DIST)]
     def post_free_run(s, rt):                             # ubfx rt, rt, #6, #1
         s.h(0xF3C0 | thumb.reg(rt), 1 << 12 | thumb.reg(rt) << 8 | 2 << 6)
@@ -1975,10 +2112,12 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
         cases = []
         for pid, off in plain:
             check(id_case(img, kind, table, pid) == default, f"switch {sw:#x}: ID {pid:#x} in use")
-            cases.append((pid, template, P.TEMPLATE_OFFSET, off, None))
+            cases.append((pid, template, P.TEMPLATE_OFFSET, off, None, None))
+        check(id_case(img, kind, table, ID_SPREAD) == default, f"switch {sw:#x}: ID {ID_SPREAD:#x} in use")
+        cases.append((ID_SPREAD, template, P.TEMPLATE_OFFSET, None, None, P.SPREAD_RAM))
         if sw != P.SETTER_SWITCH:
-            cases.append((ID_FREE_RUN, id_case(img, kind, table, ID_FREE_RUN), OFF_DIST, 0x65, post_free_run))
-            cases.append((ID_XCORE, id_case(img, kind, table, ID_XCORE), 0x65, 0x65, post_xcore))
+            cases.append((ID_FREE_RUN, id_case(img, kind, table, ID_FREE_RUN), OFF_DIST, 0x65, post_free_run, None))
+            cases.append((ID_XCORE, id_case(img, kind, table, ID_XCORE), 0x65, 0x65, post_xcore, None))
         s = Asm((at + 15) & ~15)
         if kind == "tbh":
             for pid, *_ in cases:
@@ -1987,9 +2126,9 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
             s.cmp(rn, 0xC3)
             s.bcond("hi", default)
             s.b(disp)
-        for pid, src, src_off, off, post in cases:
+        for pid, src, src_off, off, post, ram in cases:
             s.label(f"id{pid:x}")
-            clone_case(img, src, s, off, src_off, post)
+            clone_case(img, src, s, off, src_off, post, ram)
         stub = s.assemble()
         stub_at = emit(stub, 16)
         if kind == "tbh":
@@ -2015,9 +2154,10 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     check(img[P.OFFSET_TO_ID + OFF_DIST - BASE] == ID_FREE_RUN and img[P.OFFSET_TO_ID + 0x65 - BASE] == ID_XCORE,
           "panel offset -> ID table")
     img[P.OFFSET_TO_ID + OFF_DIST - BASE] = ID_DIST
-    # Cutoff Scaling comes with the LFO Syncs' byte (ap_setter); it stays at +0x63 of the panel's copy
-    check(img[P.OFFSET_TO_ID + OFF_FREE - BASE] == ID_CUTOFF_SCALING, "panel offset -> ID table: +0x63")
-    img[P.OFFSET_TO_ID + OFF_FREE - BASE] = 0
+    # Cutoff Scaling comes with the LFO Syncs' byte (ap_setter); it stays at +0x63 of the panel's copy, and a
+    # record's +0x63 is Spread, which goes to SPREAD_RAM
+    check(img[P.OFFSET_TO_ID + OFF_SPREAD - BASE] == ID_CUTOFF_SCALING, "panel offset -> ID table: +0x63")
+    img[P.OFFSET_TO_ID + OFF_SPREAD - BASE] = ID_SPREAD
 
     # 5. Patch+Contour1 / Patch+Contour2 turn Param B, like the stock Patch+XMod (Free Run) case
     for a, knob_id, pid, off in zip(P.CONTOUR_KNOBS, P.CONTOUR_IDS, ID_PARAM_B, OFF_PARAM_B):
@@ -2072,32 +2212,67 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     put(img, a, thumb.enc_b_w(a, stub_at))
     syms["warp_knob"] = stub_at
 
-    # 5b'. Distortion as mod destination 59: allowed for every source, listed after Filter Warp, named
-    # "Distortion"; Patch+Warp's mod assign goes to it
+    # 5a'. Patch+Level2 turns Spread, as Patch+Contour turns Param B; Level2 and Shift+Level2 are unchanged
+    a = P.LEVEL2_KNOB
+    h, = struct.unpack_from("<H", img, a - BASE)
+    check(h >> 8 == 0x4B and u32(img, ((a + 4) & ~3) + (h & 0xFF) * 4) == P.UI, "Level2 knob: ldr r3,=UI")
+    expect(img, a + 2, "1b681b78002b", "Level2 knob")
+    plain = thumb.decode_branch(*struct.unpack_from("<HH", img, a + 8 - BASE), a + 8)
+    expect(img, plain + 8, bytes([0x4F, 0xF0, 0x14, 0x0A]).hex(), "Level2 knob: ID")     # mov.w r10,#0x14
+    s = Asm((at + 15) & ~15)
+    s.mov32("r3", P.UI)
+    s.ldrb("r2", "r3", P.UI_PATCH_HELD)
+    s.cmp("r2", 0)
+    s.bcond("ne", "patch")
+    s.ldr("r3", "r3")
+    s.b(a + 4)
+    s.label("patch")
+    s.mov32("r3", P.SPREAD_RAM)
+    s.ldrb("r9", "r3")
+    s.mov32("r3", P.PATCH_USED)
+    s.movs("r0", 1)
+    s.strb("r0", "r3")
+    s.movs("r0", 127)
+    s.movw("r10", ID_SPREAD)
+    s.b(P.KNOB_SET)
+    stub_at = emit(s.assemble(), 16)
+    put(img, a, thumb.enc_b_w(a, stub_at))
+    syms["level2_knob"] = stub_at
+
+    # 5b'. Distortion and Spread as mod destinations 59, 60: allowed for every source (as on Argon), listed after
+    # Filter Warp and Osc XMod, named as on Argon; Patch+Warp's and Patch+Level2's mod assign go to them
     end = BASE + len(panel)
     at = (at + 15) & ~15
-    at = extend_table(img, at, P.MOD_PAIRS, 12 * 4 * N_DESTS, struct.pack("<12I", *[1] * 12), 2, end,
+    at = extend_table(img, at, P.MOD_PAIRS, 12 * 4 * N_DESTS, struct.pack("<12I", *[1] * 12) * EXTRA_DESTS, 2, end,
                       "panel mod pairs")
     order = list(get(img, P.MOD_ORDER, N_DESTS))
     position = list(get(img, P.MOD_POSITION, N_DESTS))
     check(sorted(order) == list(range(N_DESTS)) and all(position[d] == i for i, d in enumerate(order)),
           "panel mod destination order")
     order.insert(P.MOD_ORDER_AT, DEST_DIST)
-    position = [order.index(d) for d in range(N_DESTS + 1)]
+    order.insert(order.index(P.MOD_ORDER_AFTER) + 1, DEST_SPREAD)
+    position = [order.index(d) for d in range(N_DESTS + EXTRA_DESTS)]
     at = extend_table(img, at, P.MOD_ORDER, 0, order, 1, end, "panel mod destination order")
     at = extend_table(img, at, P.MOD_POSITION, 0, position, 2, end, "panel mod destination positions")
     for a, old, new in P.MOD_LIMITS:
         bump(img, a, old, new, f"panel mod destination limit at {a:#x}")
-    e = P.MOD_DEST_OF_ID + 4 * ID_DIST
-    check(img[e - BASE] == 0x7F, "panel mod destination of ID 0xC1")
-    img[e - BASE] = DEST_DIST
+    for pid, dest in ((ID_DIST, DEST_DIST), (ID_SPREAD, DEST_SPREAD)):
+        e = P.MOD_DEST_OF_ID + 4 * pid
+        check(img[e - BASE] == 0x7F, f"panel mod destination of ID {pid:#x}")
+        img[e - BASE] = dest
     expect(img, P.MOD_DEST_NAME, "30b40b467f28", "panel mod destination names")
     name_at = at
-    put(img, name_at, b"Distortion\0")
-    at = (name_at + 16 + 15) & ~15
+    put(img, name_at, b"Distortion\0".ljust(16, b"\0") + b"Osc Spread\0".ljust(16, b"\0"))
+    at = name_at + 32
     s = Asm(at)
     s.cmp("r0", DEST_DIST)
+    s.bcond("eq", "dist")
+    s.cmp("r0", DEST_SPREAD)
     s.bcond("ne", "stock")
+    s.mov("r0", "r1")
+    s.mov32("r1", name_at + 16)
+    s.b(P.STRCPY & ~1)
+    s.label("dist")
     s.mov("r0", "r1")
     s.mov32("r1", name_at)
     s.b(P.STRCPY & ~1)
@@ -2304,14 +2479,18 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     syms["graph_stub"] = emit(s.assemble(), 16)
     put(img, P.GRAPH, thumb.enc_b_w(P.GRAPH, syms["graph_stub"]))
 
-    # 7. MIDI: Param B and Distortion go out and come in as NRPN 36:13 / 36:14 / 36:17 (value in CC 38), so
-    # editors see them; they are also forwarded like the stock parameters (FORWARD_IDS)
+    # 7. MIDI: Param B, Distortion and Spread go out and come in as NRPN 36:13 / 36:14 / 36:17 / 36:18 (value in
+    # CC 38), so editors see them; they are also forwarded like the stock parameters (FORWARD_IDS, where 0xC2
+    # is set already)
     for pid in ID_PARAM_B + (ID_DIST,):
         check(img[P.FORWARD_IDS + pid - BASE] == 0, f"forward ID table: ID {pid:#x}")
         img[P.FORWARD_IDS + pid - BASE] = 1
+    check(img[P.FORWARD_IDS + ID_SPREAD - BASE] == 1, "forward ID table: ID 0xC2")
     nrpn_out = ((ID_PARAM_B[0], NRPN_PARAM_B[0], 0), (ID_PARAM_B[1], NRPN_PARAM_B[1], 0), (ID_DIST, NRPN_DIST, 0),
+                (ID_SPREAD, NRPN_SPREAD, 0),
                 (ID_TYPE_HI[0], NRPN_TYPE[0], 1), (ID_TYPE_HI[1], NRPN_TYPE[1], 1))   # a type sent as 0xDA/0xDB is >= 128
-    nrpn_in = ((ID_PARAM_B[0], NRPN_PARAM_B[0]), (ID_PARAM_B[1], NRPN_PARAM_B[1]), (ID_DIST, NRPN_DIST))
+    nrpn_in = ((ID_PARAM_B[0], NRPN_PARAM_B[0]), (ID_PARAM_B[1], NRPN_PARAM_B[1]), (ID_DIST, NRPN_DIST),
+               (ID_SPREAD, NRPN_SPREAD))
     expect(img, P.NRPN_OUT, "30b44378", "NRPN out")
     s = Asm((at + 15) & ~15)
     s.ldrb("r3", "r0", 1)

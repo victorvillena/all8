@@ -17,6 +17,9 @@
  * computed exactly as Carbon's cores do (contour + control mod + audio mod A + depth * audio mod B).
  * Parameter B comes from patch +0x66 (osc 1) / +0x67 (osc 2).
  * The output is upsampled 2x with a halfband FIR into Carbon's 96 kHz buffer.
+ *
+ * Spread (oscmod_glue.c) runs a second instance of each oscillator: with co_sub set, the render uses the
+ * second set of voice state and interpolator history. The view above is refilled on every call, so it is shared.
  */
 #include <stdint.h>
 
@@ -47,6 +50,10 @@ extern const uint8_t co_nsub[N_ALGS];        /* 0x456998: phase accumulators use
 extern const uint8_t co_spread[N_ALGS];      /* 0x456970: algorithm randomizes sub-osc phases */
 extern const uint8_t co_b_aligned[128];      /* 0x4511BC: Param B values that keep sub-oscs aligned */
 
+/* ---- Spread's second instances: free RAM, outside this file's .bss ---- */
+extern uint8_t co_state2[N_VOICES][COBALT_STATE_SIZE];
+extern float   co_hist2[N_VOICES][2][2 * HB_TAPS];
+
 /* ---- the Cobalt-shaped view the relocated algorithms read ---- */
 uint8_t cv_patch[128];
 int16_t cv_route[64];
@@ -57,9 +64,10 @@ float   cv_mod_a[3 * N_VOICES * BLOCK];      /* slot 0: zero, slot 1: osc 1 Para
 float   cv_mod_b[3 * N_VOICES * BLOCK];      /* stays zero */
 
 static uint8_t  cv_state[N_VOICES][COBALT_STATE_SIZE] __attribute__((aligned(8)));
-static int8_t   cv_alg[N_VOICES][2];
+static int8_t   cv_alg[2 * N_VOICES][2];     /* [voice + N_VOICES]: the second instances */
 static float    cv_hist[N_VOICES][2][2 * HB_TAPS];
 static uint32_t cv_rand;
+uint8_t co_sub;                              /* rendering a second instance */
 /* Carbon's startup doesn't clear this RAM, so the view is set up on first use, keyed on a magic word.
    volatile keeps the full 32-bit compare: as a plain static, clang assumes it starts at zero and shrinks
    it to a one-byte flag, which random RAM after power-on almost always passes. */
@@ -102,14 +110,17 @@ static void init_view(void)
     clear(cv_mod_b, sizeof cv_mod_b);
     clear(cv_state, sizeof cv_state);
     clear(cv_hist, sizeof cv_hist);
+    clear(co_state2, sizeof co_state2);
+    clear(co_hist2, sizeof co_hist2);
     cv_route[0] = 1;                   /* Param A osc 1 -> slot 1 */
     cv_route[1] = 2;                   /* Param A osc 2 -> slot 2 */
     cv_mod_on_a1 = cv_mod_on_a2 = 1;   /* Param A always arrives through the mod input */
     cv_mod_on_b1 = cv_mod_on_b2 = 0;
     for (int v = 0; v < N_VOICES; v++) {
-        cv_state[v][0x234] = (uint8_t)v;
-        cv_alg[v][0] = cv_alg[v][1] = -1;
+        cv_state[v][0x234] = co_state2[v][0x234] = (uint8_t)v;
+        cv_alg[v][0] = cv_alg[v][1] = cv_alg[v + N_VOICES][0] = cv_alg[v + N_VOICES][1] = -1;
     }
+    co_sub = 0;
     cv_rand = 0x1234567u;
     cv_magic = MAGIC;
 }
@@ -147,6 +158,21 @@ static void note_reset(uint8_t *st, int osc, int alg, int b)
             *(float *)(st + k * ENTRY + 0x08) = (float)(rnd() >> 8) * (1.0f / 16777216.0f) * 0.25f;
 }
 
+/* Spread starts on this voice: the second instances carry on from the first */
+void co_sub_sync(int voice)
+{
+    if (cv_magic != MAGIC)
+        init_view();
+    const uint32_t *s = (const uint32_t *)cv_state[voice], *h = (const uint32_t *)cv_hist[voice];
+    uint32_t *d = (uint32_t *)co_state2[voice], *e = (uint32_t *)co_hist2[voice];
+    for (uint32_t i = 0; i < COBALT_STATE_SIZE / 4; i++)
+        d[i] = s[i];
+    for (uint32_t i = 0; i < sizeof cv_hist[0] / 4; i++)
+        e[i] = h[i];
+    cv_alg[voice + N_VOICES][0] = cv_alg[voice][0];
+    cv_alg[voice + N_VOICES][1] = cv_alg[voice][1];
+}
+
 void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
 {
     float x[BLOCK + 2 * HB_TAPS];
@@ -160,7 +186,8 @@ void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
         clear(out, 2 * BLOCK * sizeof(float));
         return;
     }
-    st = cv_state[voice];
+    st = co_sub ? co_state2[voice] : cv_state[voice];
+    int8_t *cur_alg = cv_alg[voice + (co_sub ? N_VOICES : 0)];
 
     int b = ca_patch[0x66 + osc] & 0x7f;
     cv_patch[9 + osc] = (uint8_t)b;
@@ -168,9 +195,9 @@ void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
     st[0x25c + osc] = (uint8_t)alg;
     st[0x264 + osc] = co_spread[alg];
 
-    if (cv_alg[voice][osc] != alg) {
+    if (cur_alg[osc] != alg) {
         reset_osc(st, osc);
-        cv_alg[voice][osc] = (int8_t)alg;
+        cur_alg[osc] = (int8_t)alg;
     }
     /* Carbon zeroes the oscillator state on note-on unless Free Run is set (0x410F88); the marker
        written at the end of every call tells us when that happened. */
@@ -205,7 +232,7 @@ void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
     cv_patch[6 + osc] = 0;
 
     /* render 128 samples at 48 kHz after the interpolator's history */
-    float *h = cv_hist[voice][osc];
+    float *h = co_sub ? co_hist2[voice][osc] : cv_hist[voice][osc];
     for (int i = 0; i < 2 * HB_TAPS; i++)
         x[i] = h[i];
     co_algs[alg](x + 2 * HB_TAPS, st, alg, osc);

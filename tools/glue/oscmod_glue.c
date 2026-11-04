@@ -28,6 +28,25 @@
  * samples (below 54 Hz) it holds means of 2, 4 or 8 samples. The current block is read as floats.
  * Argon's output gains are kept (Hard Sync 31000 / 32500, Sync RM 30000 / 32500, Shaper 32000 / 32768,
  * Inverter 0.91), and so is Sync RM's ring at half level (an int truncation on Argon, see NOTES.md).
+ *
+ * Spread (see NOTES.md, "Argon Spread on Iron") lives here too, as it needs the same hooks. Argon's Spread is
+ * a second copy of the oscillator pair at a pitch ratio, averaged with the first, on every oscillator type:
+ *   second instance  each oscillator has a second dispatcher state, picked by the stub at the dispatcher's
+ *                    pitch setup (sub_state), with Cobalt's and the osc 2 extras' state picked by co_sub.
+ *                    Only Tune and Fine (+0xE8, +0xEC) are written from outside, so they are copied per render
+ *   om_render1       osc 1's render call: keeps its contour (osc 2's overwrites it) and the noise generator
+ *   om_render2       renders osc 2's and then osc 1's second instances during osc 2's pass, at t0[Spread]
+ *   per pair         the two instances combine per pair and then average, as on Argon, so XCore 6-11 run a
+ *                    second struct om and history, and XCore 0-3, which aren't linear, run here for both pairs
+ *                    and the stock combine does a plain sum (om_combine, read by a stub at 0x41F492). XCore 4
+ *                    and 5 are linear in osc 2 and don't use osc 1, so they stay stock on the means
+ * Spread 0 without modulation runs none of this. Starting it copies the first instances into the second.
+ *
+ * The slave has no time for a second instance on every voice: a block over its deadline leaves one output half
+ * unwritten, so that block repeats until the load drops (see NOTES.md, "Spread and the block deadline"). Stock
+ * renders silent voices too, so with Spread on the silent ones are skipped and that pays for the second instances:
+ * sub_plan keeps first and second instances together at MAX_INSTANCES, the work of four voices at Spread 0. So one or
+ * two sounding voices have Spread, three have it on the newest, four don't. A voice losing it fades out over a block.
  */
 #include <stdint.h>
 
@@ -49,6 +68,16 @@
 #define INC_SCALE   (4294967296.0f / 96000.0f)
 #define FM_DEPTH    (0.05f * 44100.0f / 96000.0f)   /* Argon: 0.05 cycles per 44.1 kHz sample at full amount */
 #define MAX_SLAVE   9500.0f                 /* keep the scaled pitch under Carbon's 10 kHz cap */
+#define STATE_SIZE  0x148
+#define OFF_TUNE    0xE8                    /* the state's Tune and Fine factors, written by the setter */
+#define OFF_FINE    0xEC
+#define PLAIN_SUM   6                       /* any value above 4 makes the stock combine a plain sum */
+#define CTRL_SAMPLES (BLOCK / 2)
+#define DEST_SPREAD 60                      /* Iron's mod destination for Spread (Argon: 0x1F) */
+#define FIRST_INTERVAL 64                   /* Spread 0: subs equal, 1-63 detune, 64-127 intervals */
+#define CLOCKED_NOISE 133                   /* doesn't follow the pitch: Argon's Spread leaves it alone */
+#define MAX_INSTANCES 4                     /* oscillator pairs a block can render, as at Spread 0 */
+#define SILENT      1e-5f                   /* amp envelope below this: -100 dB */
 
 /* ---- Carbon 1.1 slave ---- */
 extern volatile uint8_t ca_patch[128];
@@ -62,6 +91,19 @@ extern void om_orig_block(float *buf);      /* the block function 0x41EF38, past
 extern const float ar_window[1024];         /* Argon 0x46CC30: sin(pi * i / 1024), Wind Sync's window */
 extern int16_t om_hist_a[2][HN];            /* free RAM: voices 0, 1 */
 extern int16_t om_hist_b[2][HN];            /* voices 2, 3 */
+extern int16_t om_hist_c[N_VOICES][HN];     /* free RAM: the second instances */
+extern const float co_ratio[128];           /* Cobalt 0x455D4C = Argon 0x48E748: t0, sub 1's ratio by Spread */
+extern const float ca_xcore_lpf[1024];      /* 0x2040217C: XCore 2's coefficient by (o1 + 1) / 2 * XMod */
+extern float ca_xcore_lp[N_VOICES];         /* 0x204066F4: XCore 2's filter, the stock combine's */
+extern const float ca_amp_env[N_VOICES][CTRL_SAMPLES];  /* 0x20403ED8: the VCA's gain, this block's, per voice */
+extern volatile int16_t ca_route[];
+extern volatile uint8_t ca_unipolar[];
+extern volatile float ca_mod_ctrl[], ca_mod_a[], ca_mod_b[];
+extern volatile uint8_t ar_spread;          /* argon_glue.c */
+extern uint32_t xs_rng;
+extern uint8_t co_sub;                      /* cobalt_glue.c */
+extern void co_sub_sync(int voice);
+extern void ar_sub_sync(int voice);
 
 struct om {
     uint32_t alpha;                         /* osc 2's phase, tracked from the note-on in every XCore mode */
@@ -76,16 +118,34 @@ struct om {
     float sign;                             /* Inverter: +1 / -1 */
     float acc;                              /* history: sum of the pending samples */
     float ratio;                            /* Hard / Wind Sync: the pitch factor of this block */
+    float lp;                               /* XCore 2's filter on the second pair */
     uint16_t w;                             /* history: next write index */
     uint8_t k, cnt;                         /* history: samples per entry, pending samples */
     uint8_t mode, fresh;
 };
 
-static struct om om[N_VOICES];
+static struct om om[2 * N_VOICES];          /* [voice]: the first pair, [voice + N_VOICES]: Spread's second */
 static float tmp[BLOCK + 1];                /* osc 2's block as rendered */
 static float *block_buf;                    /* the block function's output buffer: osc 1 per voice */
 static float pitch_ratio;                   /* applied by om_pitch to the next osc 2 pitch setup */
+static struct om *pitch_om;                 /* whose ratio that is */
 static volatile uint32_t magic;
+
+/* Spread */
+static uint8_t sub_states[2][N_VOICES][STATE_SIZE] __attribute__((aligned(8)));
+static float sub_o1[BLOCK], sub_o2[BLOCK];  /* the second pair: osc 1, and osc 2 after its mode */
+static float contour1[CTRL_SAMPLES];        /* osc 1's contour of this block */
+static uint32_t rng1[N_VOICES];             /* the noise generator before osc 1's render */
+static uint8_t sub_index[N_VOICES];         /* the Spread index in force, as Argon's voice +0x12 */
+static uint8_t sub_type[N_VOICES][2];       /* the types the second instances were last seeded for */
+static uint8_t sub_on, sub_mod;             /* second instances running; a slot routed to Spread */
+static uint8_t sub_sounding[N_VOICES];      /* the amp envelope is open: the voice renders */
+static uint8_t sub_live[N_VOICES];          /* it has a second instance */
+static uint8_t sub_fade[N_VOICES];          /* it loses that in this block */
+static uint32_t sub_age[N_VOICES], sub_clock;   /* the order the voices started in */
+uint8_t *om_sub_state;                      /* read by the pitch stub: the state to render instead */
+uint8_t om_combine;                         /* read by the combine's stub instead of XCore */
+static float sub_ratio;                     /* applied by om_pitch to the next pitch setup */
 
 static inline float clampf(float x, float lo, float hi)
 {
@@ -94,7 +154,26 @@ static inline float clampf(float x, float lo, float hi)
 
 static inline int16_t *hist(int voice)
 {
-    return voice < 2 ? om_hist_a[voice] : om_hist_b[voice - 2];
+    return voice >= N_VOICES ? om_hist_c[voice - N_VOICES] : voice < 2 ? om_hist_a[voice] : om_hist_b[voice - 2];
+}
+
+static inline uint8_t *state_of(int osc, int voice)
+{
+    return (uint8_t *)(STATE_BASE + (uint32_t)voice * STATE_SIZE + (uint32_t)osc * 0x520u);
+}
+
+static void copy_words(void *to, const void *from, uint32_t bytes)
+{
+    uint32_t *d = to;
+    const uint32_t *s = from;
+    for (bytes >>= 2; bytes; bytes--)
+        *d++ = *s++;
+}
+
+static void clear_block(float *out)
+{
+    for (int n = 0; n < BLOCK; n++)
+        out[n] = 0.0f;
 }
 
 static void clear_hist(struct om *v, int voice)
@@ -120,7 +199,7 @@ static void reset_mode(struct om *v)
 
 static void init(void)
 {
-    for (int i = 0; i < N_VOICES; i++) {
+    for (int i = 0; i < 2 * N_VOICES; i++) {
         struct om *v = &om[i];
         reset_mode(v);
         v->alpha = v->beta = v->mu = 0;
@@ -128,11 +207,81 @@ static void init(void)
         v->mode = 0;
         v->fresh = 0;
         v->ratio = 1.0f;
+        v->lp = 0.0f;
         clear_hist(v, i);
     }
     block_buf = 0;
     pitch_ratio = 1.0f;
+    pitch_om = om;
+    sub_ratio = 1.0f;
+    sub_on = sub_mod = 0;
+    sub_clock = 0;
+    for (int i = 0; i < N_VOICES; i++)
+        sub_sounding[i] = sub_live[i] = sub_fade[i] = 0;
+    om_sub_state = 0;
     magic = MAGIC;
+}
+
+/* a voice's second instances carry on from the first, so they start in phase */
+static void sub_seed(int i)
+{
+    copy_words(sub_states[0][i], state_of(0, i), STATE_SIZE);
+    copy_words(sub_states[1][i], state_of(1, i), STATE_SIZE);
+    co_sub_sync(i);
+    ar_sub_sync(i);
+    copy_words(&om[i + N_VOICES], &om[i], sizeof om[i]);
+    om[i + N_VOICES].lp = ca_xcore_lp[i];
+    copy_words(hist(i + N_VOICES), hist(i), HN * sizeof(int16_t));
+    sub_type[i][0] = sub_type[i][1] = 0xFF;          /* the first instances may not be valid: see om_note */
+}
+
+static void sub_start(void)
+{
+    for (int i = 0; i < N_VOICES; i++) {
+        sub_seed(i);
+        sub_sounding[i] = sub_live[i] = sub_fade[i] = 0;
+    }
+}
+
+/* this block's voices: which render, and which of those have a second instance. A voice starting takes up its
+   second instance where it stopped, as a note-on doesn't reset a detuned one; one already sounding has to carry on
+   from the first, as does any after a type change */
+static void sub_plan(void)
+{
+    int sounding = 0, live = 0;
+    uint8_t rose[N_VOICES];
+    for (int i = 0; i < N_VOICES; i++) {
+        int on = ca_amp_env[i][0] > SILENT || ca_amp_env[i][CTRL_SAMPLES - 1] > SILENT;
+        rose[i] = (uint8_t)(on && !sub_sounding[i]);
+        if (rose[i])
+            sub_age[i] = ++sub_clock;
+        sub_sounding[i] = (uint8_t)on;
+        sub_fade[i] = 0;
+        if (!on)
+            sub_live[i] = 0;
+        sounding += on;
+        live += sub_live[i];
+    }
+    int room = MAX_INSTANCES - sounding;
+    for (; live > room; live--) {                    /* the oldest go, most likely in their release */
+        int v = -1;
+        for (int i = 0; i < N_VOICES; i++)
+            if (sub_live[i] && (v < 0 || (int32_t)(sub_age[i] - sub_age[v]) < 0))
+                v = i;
+        sub_live[v] = 0;
+        sub_fade[v] = 1;
+    }
+    for (; live < room; live++) {                    /* the newest come first */
+        int v = -1;
+        for (int i = 0; i < N_VOICES; i++)
+            if (sub_sounding[i] && !sub_live[i] && !sub_fade[i] && (v < 0 || (int32_t)(sub_age[i] - sub_age[v]) > 0))
+                v = i;
+        if (v < 0)
+            break;
+        if (!rose[v] || sub_type[v][0] != (uint8_t)ca_core[0] || sub_type[v][1] != (uint8_t)ca_core[1])
+            sub_seed(v);
+        sub_live[v] = 1;
+    }
 }
 
 void om_block(float *buf)
@@ -140,8 +289,20 @@ void om_block(float *buf)
     if (magic != MAGIC)
         init();
     block_buf = buf;
+    sub_mod = 0;                            /* no flag for this destination, and route[] goes stale */
+    for (int n = 0; n < 8; n++)
+        if (ca_patch[0x68 + 3 * n] != 0x7F && ca_patch[0x69 + 3 * n] == DEST_SPREAD)
+            sub_mod = 1;
+    int on = ar_spread || sub_mod;
+    if (on && !sub_on)
+        sub_start();
+    sub_on = (uint8_t)on;
+    if (on)
+        sub_plan();
     om_orig_block(buf);
 }
+
+static float spread_ratio(int voice, int s);
 
 void om_note(int voice)
 {
@@ -153,15 +314,37 @@ void om_note(int voice)
     v->fresh = 1;
     reset_mode(v);
     clear_hist(v, voice & 3);
+    /* Argon: interval values start both subs at 0, detune values sub 1 anywhere (a pseudo-random phase).
+       Here a detuned second instance just runs on: it has drifted from the first since the last note. It can't
+       after a type change though: engines read each other's state words differently (an Argon bank's uint32
+       phase is a huge float to a Carbon Core), and only a note-on clears that. So then it starts from the
+       first instance as well */
+    int i = voice & 3;
+    sub_age[i] = ++sub_clock;
+    if (sub_on)
+        spread_ratio(i, ar_spread);         /* sub_index: a voice without a second instance doesn't keep it up */
+    if (sub_on && (sub_index[i] == 0 || sub_index[i] >= FIRST_INTERVAL ||
+                   sub_type[i][0] != (uint8_t)ca_core[0] || sub_type[i][1] != (uint8_t)ca_core[1])) {
+        struct om *s = &om[i + N_VOICES];
+        sub_type[i][0] = (uint8_t)ca_core[0];
+        sub_type[i][1] = (uint8_t)ca_core[1];
+        copy_words(sub_states[0][i], state_of(0, i), STATE_SIZE);
+        copy_words(sub_states[1][i], state_of(1, i), STATE_SIZE);
+        s->alpha = s->beta = s->mu = 0;
+        s->fresh = 1;
+        reset_mode(s);
+        clear_hist(s, i + N_VOICES);
+    }
 }
 
 float om_pitch(float f, int osc, const uint8_t *state)
 {
     if (magic != MAGIC)
         init();
+    f *= sub_ratio;
     if (osc != 1 || pitch_ratio == 1.0f)
         return f;
-    struct om *v = &om[state[0xE4] & 3];
+    struct om *v = pitch_om;
     float pre = f * *(const float *)(state + 0xE8) * *(const float *)(state + 0xEC);
     float r = pitch_ratio;
     if (pre * r > MAX_SLAVE)
@@ -453,25 +636,46 @@ __attribute__((noinline)) static void inverter(struct om *v, const int16_t *h, f
     v->t3 = c3;
 }
 
-void om_render2(float *out, int osc, int voice, const float *contour)
+/* Carbon's XCore 0-3 on one pair (0x41F49A, 0x41F7C0, 0x41F832, 0x41F8EA), on osc 2's samples in place */
+static void xcore(float *restrict o2, const float *restrict o1, const float *restrict x, int mode, float *lp)
 {
-    if (magic != MAGIC)
-        init();
-    voice &= 3;
-    struct om *v = &om[voice];
-    int mode = ca_patch[0x65] & 0x0F;
-    const float *x = ca_xmod_mod_on ? ca_xmod_mod : ca_xmod;
-    if (mode == HARD_SYNC || mode == WIND_SYNC)
-        pitch_ratio = 1.0f + 5.0f * clampf(x[0], 0.0f, 1.0f);
-    v->ratio = 1.0f;
-    int known = mode >= FIRST_MODE && mode <= LAST_MODE && block_buf;
-    ca_dispatch(known ? tmp : out, osc, voice, contour);
-    pitch_ratio = 1.0f;
+    float st = *lp;
+    for (int n = 0; n < BLOCK; n++) {
+        float a = o1[n], b = o2[n], m = x[n >> 1];
+        switch (mode) {
+        case 0:
+            o2[n] = b + m * (a * b - b);
+            break;
+        case 1: {
+            float c = a + 2.0f * (1.0f - m) * (1.0f - m);
+            o2[n] = b <= c ? b : c;
+            break;
+        }
+        case 2: {
+            float p = clampf((a + 1.0f) * 0.5f, 0.0f, 1.0f) * m * 1022.0f;
+            int i = (int)p;
+            float c = ca_xcore_lpf[i] + (p - (float)i) * (ca_xcore_lpf[i + 1] - ca_xcore_lpf[i]);
+            float d = c * (b - st);
+            st += d;
+            o2[n] = st;
+            st += d;
+            break;
+        }
+        default:
+            o2[n] = b + clampf((a + 1.0f) * 0.5f, 0.0f, 1.0f) * m * (b * b - b);
+            break;
+        }
+    }
+    *lp = st;
+}
 
-    const uint8_t *st = (const uint8_t *)(STATE_BASE + voice * 0x148u + 0x520u);
+/* one pair's XCore 6-11 and phase tracking, with osc 2's samples in tmp when `known`; st: the pair's osc 2
+   state, st1 its osc 1 state, b its osc 1 samples */
+static void pair(struct om *v, int16_t *h, float *out, const float *b, const float *x, int mode, int known,
+                 const uint8_t *st, const uint8_t *st1)
+{
     float fe = *(const float *)(st + 0x10);
     uint32_t inc = phase_inc(fe);
-    const uint8_t *st1 = st - 0x520;
     uint32_t inc1 = phase_inc(*(const float *)(st1 + 0x10));
     uint32_t inc_m = phase_inc(fe / v->ratio);
     if (known && v->mode != mode) {         /* entering a mode: Hard / Wind Sync's master starts with osc 2 */
@@ -493,9 +697,7 @@ void om_render2(float *out, int osc, int voice, const float *contour)
         return;
     }
     tmp[BLOCK] = tmp[BLOCK - 1];
-    int16_t *h = hist(voice);
     struct reader r;
-    const float *b = block_buf + voice * BLOCK;      /* osc 1 */
     float p = 96000.0f / fe;                         /* osc 2's period, samples */
 
     switch (mode) {
@@ -531,4 +733,147 @@ void om_render2(float *out, int osc, int voice, const float *contour)
     }
     v->alpha += inc * BLOCK;
     v->beta += inc1 * BLOCK;
+}
+
+/* the second instances' pitch ratio for this voice: t0[Spread], or with Argon's modulation (0x4402F8). Below
+   64 it stays in 0-63 and interpolates, with Argon's 6-bit fraction of the 8-bit one; from 64 it stays in
+   64-127 in steps, and there LFO B counts double */
+static float spread_ratio(int voice, int s)
+{
+    int route = ca_route[DEST_SPREAD];
+    if (!sub_mod || route < 0 || route >= 8) {
+        sub_index[voice] = (uint8_t)s;
+        return co_ratio[s];
+    }
+    int slot = route * N_VOICES + voice;
+    float ctrl = ca_mod_ctrl[slot];
+    float depth = clampf((float)s * (1.0f / 128.0f) + ctrl, -1.0f, 1.0f);
+    if (ca_unipolar[DEST_SPREAD] == 0)
+        depth = 1.0f - depth;
+    float lfo_a = ca_mod_a[slot * CTRL_SAMPLES], lfo_b = depth * ca_mod_b[slot * CTRL_SAMPLES];
+    if (s >= FIRST_INTERVAL)
+        lfo_b *= 2.0f;
+    int v = (s << 8) + ((int)(clampf(ctrl + lfo_a + lfo_b, -1.0f, 32767.0f / 32768.0f) * 32768.0f) >> 1);
+    if (s >= FIRST_INTERVAL) {
+        v = v < 0x4000 ? 0x4000 : v > 0x7FFF ? 0x7FFF : v;
+        sub_index[voice] = (uint8_t)(v >> 8);
+        return co_ratio[v >> 8];
+    }
+    v = v < 0 ? 0 : v > 0x3FFF ? 0x3FFF : v;
+    int i = v >> 8, fr = v & 0x3F;
+    sub_index[voice] = (uint8_t)i;
+    if (i == FIRST_INTERVAL - 1)
+        return co_ratio[i];
+    return (co_ratio[i] * (float)(63 - fr) + co_ratio[i + 1] * (float)fr) * (1.0f / 63.0f);
+}
+
+/* a second instance into dst, at the note's pitch times ratio */
+static void render_sub(float *dst, int osc, int voice, const float *contour, float ratio)
+{
+    uint8_t *st = sub_states[osc][voice];
+    const uint8_t *first = state_of(osc, voice);
+    *(uint32_t *)(st + OFF_TUNE) = *(const uint32_t *)(first + OFF_TUNE);
+    *(uint32_t *)(st + OFF_FINE) = *(const uint32_t *)(first + OFF_FINE);
+    om_sub_state = st;
+    sub_ratio = ratio;
+    co_sub = 1;
+    ca_dispatch(dst, osc, voice, contour);
+    co_sub = 0;
+    sub_ratio = 1.0f;
+    om_sub_state = 0;
+}
+
+void om_render1(float *out, int osc, int voice, const float *contour)
+{
+    if (magic != MAGIC)
+        init();
+    if (sub_on) {
+        if (voice == 0)
+            copy_words(contour1, contour, sizeof contour1);
+        rng1[voice & 3] = xs_rng;
+        if (!sub_sounding[voice & 3]) {
+            clear_block(out);
+            return;
+        }
+    }
+    ca_dispatch(out, osc, voice, contour);
+}
+
+void om_render2(float *out, int osc, int voice, const float *contour)
+{
+    if (magic != MAGIC)
+        init();
+    voice &= 3;
+    struct om *v = &om[voice];
+    int mode = ca_patch[0x65] & 0x0F;
+    if (sub_on && !sub_sounding[voice]) {   /* the VCA is shut: nothing here can be heard */
+        clear_block(out);
+        om_combine = (uint8_t)mode;
+        return;
+    }
+    const float *x = ca_xmod_mod_on ? ca_xmod_mod : ca_xmod;
+    float slave = mode == HARD_SYNC || mode == WIND_SYNC ? 1.0f + 5.0f * clampf(x[0], 0.0f, 1.0f) : 1.0f;
+    int known = mode >= FIRST_MODE && mode <= LAST_MODE && block_buf;
+    int spread = sub_on && block_buf && (sub_live[voice] || sub_fade[voice]);
+    uint32_t rng2 = xs_rng;
+
+    pitch_ratio = slave;
+    pitch_om = v;
+    v->ratio = 1.0f;
+    ca_dispatch(known ? tmp : out, osc, voice, contour);
+    pitch_ratio = 1.0f;
+
+    const float *a1 = block_buf + voice * BLOCK;     /* osc 1 */
+    pair(v, hist(voice), out, a1, x, mode, known, state_of(1, voice), state_of(0, voice));
+    om_combine = (uint8_t)mode;
+    if (!spread)
+        return;
+
+    /* the second pair. Argon's noise part is the same in both subs, so they replay the same random numbers */
+    struct om *w = &om[voice + N_VOICES];
+    float ratio = spread_ratio(voice, ar_spread);
+    uint32_t rng = xs_rng;
+    float *o2 = known ? tmp : sub_o2;
+    const uint8_t *st2 = sub_states[1][voice], *st1 = sub_states[0][voice];
+    if (ca_core[1] == CLOCKED_NOISE) {      /* no second instance: the first stands in, pitch included */
+        st2 = state_of(1, voice);
+        w->ratio = v->ratio;
+        if (!known)
+            copy_words(sub_o2, out, sizeof sub_o2);
+    } else {
+        xs_rng = rng2;
+        pitch_ratio = slave;
+        pitch_om = w;
+        w->ratio = 1.0f;
+        render_sub(o2, 1, voice, contour, ratio);
+        pitch_ratio = 1.0f;
+    }
+    if (ca_core[0] == CLOCKED_NOISE) {
+        st1 = state_of(0, voice);
+        copy_words(sub_o1, a1, sizeof sub_o1);
+    } else {
+        xs_rng = rng1[voice];
+        render_sub(sub_o1, 0, voice, contour1, ratio);
+    }
+    xs_rng = rng;
+    pair(w, hist(voice + N_VOICES), sub_o2, sub_o1, x, mode, known, st2, st1);
+
+    if (mode < 4) {
+        xcore(out, a1, x, mode, &ca_xcore_lp[voice]);
+        xcore(sub_o2, sub_o1, x, mode, &w->lp);
+        om_combine = PLAIN_SUM;
+    }
+    float *m1 = block_buf + voice * BLOCK;
+    if (sub_fade[voice]) {                  /* from the mean to the first pair alone */
+        for (int n = 0; n < BLOCK; n++) {
+            float g = 0.5f - (0.5f / (float)BLOCK) * (float)n;
+            out[n] += g * (sub_o2[n] - out[n]);
+            m1[n] += g * (sub_o1[n] - m1[n]);
+        }
+        return;
+    }
+    for (int n = 0; n < BLOCK; n++) {
+        out[n] = 0.5f * (out[n] + sub_o2[n]);
+        m1[n] = 0.5f * (m1[n] + sub_o1[n]);
+    }
 }

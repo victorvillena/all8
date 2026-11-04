@@ -203,7 +203,7 @@ field: `min` is the bit position. The ID → offset mapping comes from each mast
 - **Iron** (`tools/iron.py`) changes Carbon's layout in five places. +0x02 is Distortion (ID 0xC1, Argon
   filters). +0x65 holds XCore (bits 0–3), the oscillator types' bit 7 (bits 4/5) and Free Run (bit 6,
   ID 0xC3). +0x66/+0x67 are Param B. +0x27 also holds Cutoff Scaling (bit 3, ID 0xC5) and a layout bit
-  (bit 4). +0x63 is free. See "Freeing +0x63" for how stock patches are read.
+  (bit 4). +0x63 is Spread (ID 0xC2). See "Freeing +0x63" for how stock patches are read.
 - **+0x66 is free in all three.** No master or slave code reads or writes it through the edit-buffer base.
   It is still saved, so stock patches hold 0 there.
 - **+0x67 is usable** (checked on Carbon 1.1; Argon and Cobalt have the same setter case):
@@ -724,8 +724,8 @@ bytes are saved masked to 0x7F, dumps are SysEx, and panel → master → slave 
   type ID; the type setter does the load using the stored bit. External CC 62/63 keep selecting 0–127 (panel
   clears bit 7); the full range needs an NRPN. Knob, encoder, setter clamps, names (17-byte table, 96 → 136+)
   and the patched MODALapp need the new range.
-- Argon Spread (7 bits) has no byte yet. **Deferred** until it's clear how Spread fits Carbon's oscillator
-  stage. Spare high bits: +0x02 and +0x63 (6 each), EG types +0x34–+0x36 (4 each), FX Mode +0x3A (5).
+- Argon Spread (7 bits) had no byte yet, and was deferred until it was clear how it fits Carbon's oscillator
+  stage. It is +0x63 now: see "Freeing +0x63" and "Argon Spread on Iron".
 
 **Free space in Iron** (image ends: slave 0x4A7400, master 0x48F000, panel 0x451A00).
 
@@ -804,7 +804,7 @@ Spread, and the OscMod renderers themselves.
 Status: checked in emulation (unicorn) only, not yet on hardware. Types 96–131 = Argon banks 0–35, with
 Contour = Wave and Param B = WavMod (`B·33 >> 7`, 0–32). Types 132–135 = PWM, Clocked, Sine and Square Noise
 (see "Argon PWM and noises" below); all three MCUs clamp to 135. The OscMod modes are XCore 6–11 (see "Argon
-OscMod on Iron" below). Not ported: Spread.
+OscMod on Iron" below) and Spread ("Argon Spread on Iron").
 `carbon_cobalt.py` was renamed `iron.py`; `build` now also takes the Argon8 3.2 directory.
 
 **Slave.**
@@ -950,7 +950,7 @@ Checked (unicorn):
   checked on hardware. Building its tables: 1.7 M instructions.
 
 Open: hardware test; whether the slave update path takes a 949 KB image (the earlier Iron slave was
-605 KB); Spread; CPU headroom for Square Noise on every voice.
+605 KB); CPU headroom for Square Noise on every voice.
 
 ### Argon OscMod vs Carbon XCore (2026-11-03)
 
@@ -993,7 +993,7 @@ Differences that remain:
 - Carbon's Levels go through its gain curve (0x452298) and are two knobs; Argon's Mix is one linear crossfade.
   The values above are gains, so a converted patch needs the curve inverted.
 - With Spread, Argon multiplies sub-oscillator pairs (`(a1·a2 + b1·b2)/2`) rather than the averaged
-  oscillators. Spread isn't ported, so this doesn't arise yet.
+  oscillators. So does Iron: see "Argon Spread on Iron".
 - Rate and format: Carbon combines float at 96 kHz, Argon int16 at 44.1 kHz.
 
 **What has to be ported** (done: see "Argon OscMod on Iron" below, which runs all six on every engine with
@@ -1096,8 +1096,9 @@ MODALapp names XCore 6–11 (`oscmod`).
 
 ### Argon Spread: how it works, and how it fits Iron (2026-11-04)
 
-Status: analysis only, nothing ported. Evidence: the Ghidra decompile, Argon's own voice function and all 24
-renderers run in unicorn, and experiments on the current Iron slave (`scratchpad/sp/`).
+The analysis the port is based on. Evidence: the Ghidra decompile, Argon's own voice function and all 24
+renderers run in unicorn, and experiments on the Iron slave of the time (`scratchpad/sp/`). What was built
+differs in places: see "Argon Spread on Iron" below.
 
 **Conclusion: Spread should work on all oscillator types.** It isn't tied to wavetables: on Argon it is a second
 copy of the oscillator pair at a pitch ratio. Argon-only would save almost nothing (Argon banks are among the
@@ -1196,8 +1197,164 @@ fallbacks are skipping OscMod on sub 1 or limiting voices, not limiting engines.
 
 **Storage.** +0x63 is free for it: see "Freeing +0x63" below.
 
-**Open.** Hardware CPU test; which knob; whether Cobalt's Spread algorithms (their own 4 subs through
-the same table) should simply run twice like everything else, or take the second instance's cost into account.
+**Open at the time.** Hardware CPU test (still open); which knob (Patch+Level2); whether Cobalt's Spread
+algorithms (their own 4 subs through the same table) should simply run twice like everything else (they do).
+
+### Argon Spread on Iron (2026-11-04)
+
+Status: first hardware test failed (2026-11-04), on the block deadline: see "Spread and the block deadline". The fix is
+checked in emulation only, **not yet on hardware**. Spread is on every oscillator type and every XCore. Patch +0x63, ID 0xC2 (Argon's Osc2 Tune Mode, unused on Carbon), 0–127:
+Osc menu after XMod, Patch+Level2 (Level2 is ID 0x14, the knob Spread has on an Argon8), NRPN 36:18, mod
+destination 60 "Osc Spread" (after Osc XMod in the Dest list). Up to 63 it shows a number, then Argon's interval names.
+
+**Second instances without copying.** The dispatcher's state pointer is in r4 right where Iron already has the
+pitch stub, so the stub swaps it for `om_sub_state`: the second instance is a second state block, not a swap around
+each render (the analysis's estimate). That works because nothing else owns the state. Every literal into
+0x2042DBA4–0x2042E5E4 is one of the note-on reset, boot init, the dispatcher, or the Tune and Fine setters, so only
++0xE8 / +0xEC are copied, per render. Cobalt's and the osc 2 extras' state are selected by `co_sub`. Drift
+(0x412248) keeps its random walk in the state too, so each instance drifts on its own; they share the global RNG,
+so Spread changes the first instance's random draws, which is inaudible but means a run with Drift's fields compared
+to a run without Spread won't match bytewise there.
+
+**RAM.** The analysis planned on the mip pool being free only while an osc isn't on a Carbon wavetable Core. It's
+better than that. Across all 55 loading Cores, both oscs, Contour 0–127 and 30 Hz–8 kHz, Carbon only ever reads and
+writes the **first 10 KB (+2 bytes) of each 50 KB half**; the boot code sets up pointers to the other four slots, and
+nothing dereferences them. So Argon's slots 8 and 9 (osc 2's waves 3, 4) go at `0x2041FD94 + 0x2800`, clear of
+anything Carbon does, and `ar_tab_a` is the only change. `ready[]` is cleared on leaving for a Carbon type as well, so
+coming back rebuilds rather than relying on that measurement. That frees 24 KB:
+
+| Where | What |
+|---|---|
+| 0x20437AE0 | histories of voices 0, 1 (7 KB), then the second instances' four (14 KB), then the OscMod glue's `.bss` (6.9 KB) |
+| 0x2043F3C0 | Cobalt's second instances (3.1 KB) |
+| 0x204444C0 | Argon filter `.bss`, then the moved mod variables (where OscMod's `.bss` was) |
+| Argon glue `.bss` | `xs*` doubled (+0.5 KB); history of voices 2, 3 ends 16 bytes below the audio DMA buffer |
+
+Free now: 2.5 KB at 0x2043E9C0, 0.8 KB at 0x20444CA0. Flash: 12 KB left to 0x500000.
+
+**The block.** `om_render1` (third dispatcher literal 0x41FA90) keeps osc 1's contour, since osc 2's overwrites it,
+and the noise generator's value. `om_render2` then renders the first pair as before, then osc 2's and osc 1's second
+instances, runs the mode on the second pair and averages both oscillators. Per XCore:
+- 0–3 aren't linear, so they run in glue on both pairs, and `om_combine` (read by a stub at 0x41F492 instead of
+  XCore) makes the stock combine a plain sum. XCore 2's filter uses the stock variable for the first pair.
+- 4 and 5 are linear in osc 2 and don't use osc 1, so they stay stock on the means. Their sine follows the voice,
+  not the pair: with a second pair this isn't "two whole pairs", but Argon has no such mode to compare with.
+- 6–11 run a second `struct om` and history.
+
+**Differences from the analysis.**
+- *No pre-roll.* A detuned second instance simply isn't reset at note-on. It stopped wherever its last note left it,
+  while the first resets, which gives Argon's "pseudo-random phase" with no extra render on the note-on block, where
+  CPU is worst. Interval values and index 0 copy the freshly reset first instance, as on Argon.
+- *Not reset except after a type change.* Engines read each other's state words differently (below), so a second
+  instance that keeps running after one would stay corrupt where a note-on cures the first. `sub_type` records what it
+  was seeded for, and the first note-on after a change, or after Spread starts, copies the first instance.
+- *Clocked Noise* isn't rendered twice, and the first instance's state stands in for it, pitch and sync ratio included.
+
+**Argon's modulation** (0x4402F8, `m = ctrl + lfoA + depth·lfoB`, saturated): `(Spread << 8) + (m >> 1)`. Below 64
+it clamps to 0–0x3FFF, index + 6-bit fraction, `(t0[i]·(63 − fr) + t0[i+1]·fr) / 63`, t0[63] alone at index 63. From
+64 it clamps to 0x4000–0x7FFF with no interpolation, and **lfoB counts double**. Sampled per block, first sample of
+the LFO buffers. Argon's allowed sources for destination 0x1F are all of them, as Iron's row 60.
+
+**Destination 60** cost less than the how-to feared; see the updated "How to: add a mod destination".
+
+**Checked (emulation).** Whole block function 0x41EF38 unless noted; 17 oscillator pairs covering every family.
+- *Spread 0 is free:* all 204 (pair, XCore) combinations bit-identical to the build before Spread, Argon tables in
+  their new place included.
+- *The machinery at ratio 1:* a slot on destination 60 with no modulation at Spread 0 runs everything at t0 = 1.
+  Equal to no slot: exact for XCore 4–11, within 1.2e-7 for 0–3, so the glue copies of the stock combine match it.
+  With Param B 0, as Cobalt's Spread algorithms otherwise draw different random start phases per instance.
+- *Two independent pairs:* at Spread 80 (×1.5) and 112 (×0.5), output against the mean of two separate machines at
+  f and f·ratio, 15 pairs × 10 modes × 2: within 1.8e-7, except Hard and Wind Sync at ×1.5, within 9.1e-5, where
+  the ratio and the sync factor multiply in another order. The reference has to get its ratio through +0xE8: by the
+  note, it comes through the glide's rounding, 1–2 ULP away, which flips every rounding in the float phase accumulator
+  and leaves a constant 7e-6 cycle offset (1e-3 at output), which looks like a bug and isn't.
+- *Against Argon's own code:* all 127 ratios to 4e-8. Modulation against Argon's voice function with planted control
+  and LFO values, 1920 cases (10 Spreads × 6 × 4 × 4 × 2 polarities): same index every time, ratio within 5e-6.
+  Partial levels on a sine bank, Spread 30–112: 0.491 / 0.491 on Iron, 0.492 / 0.492 on Argon.
+- *Noise:* Clocked Noise at Spread 30, 80 identical to Spread 0; Sine and Square Noise's noise side within 1.2e-7.
+- *Stress:* 8 seeds, about 3200 blocks of random edits, types (with a note-on), notes, modulation: all finite, peak 3.1.
+- *After the deadline fix:* these whole-block checks are the same source built with `MAX_INSTANCES` 8 and an open
+  envelope planted, with the same results (204 of 204 at Spread 0 against the build before Spread). The real build,
+  84 cases (6 pairs × 7 XCore × 2 Spreads): sounding voices bit-identical to the uncapped build, silent ones exactly 0,
+  four sounding exactly Spread 0 after the fade block. Stress with voices opening and closing at random, 6 seeds: all
+  finite, peak 2.0.
+- *Control:* slave, master and panel tests extended to 60, both builds; panel names, encoder walk, text, knob, clamps,
+  Level2 and Shift+Level2 unchanged, mod assign, NRPN both ways, patch receive. Multi: an edit reaches only the
+  focused part's slave, parts carry their Spread. The earlier "Freeing +0x63" tests (300 factory patches through
+  master, slave, panel) still pass. MEG slots on 60 leave the moved variables alone.
+- *Stack:* 40 bytes deeper at most (1376 from the block function's entry, Spread Saw).
+
+**Spread and the block deadline (the first hardware test, 2026-11-04).** With a second instance on all four voices,
+moving Spread 0 → 1 on a held note left a fixed-pitch drone that outlived the note, ignored new notes and stopped only
+at Spread 0, and everything played sounded wrong. Nothing was wrong in the oscillators, which is why the whole-block tests
+above passed: **the audio task went over its deadline**, and this is how the slave fails when it does.
+- The tick (PIO pin handler 0x411268) flips the output halves unconditionally: write offset 0x20402054, DMA source, and
+  sets the request 0x2040671E. The main loop runs the task 0x425F74 and clears the request **after** it, so a tick during
+  a long task is lost. The VCA loop at the end of the task reads the write offset per sample.
+- So with a task of 1–2 periods, it starts on every other tick and its VCA loop always lands in the same half. **The
+  other half is never written again**: what it held when the overrun began plays every other tick, a 5.3 ms loop, so
+  187.5 Hz and its harmonics whatever is played. The VCA can't stop it, as it's past the VCA. A note must be sounding
+  when the overrun starts, or the frozen half is silence, and then only the live half is chopped at 187.5 Hz. Messages
+  still get through between tasks, so Spread going back to 0 cures it.
+- Reproduced with the real task under this tick model, real note messages, and a period Spread 0 fits and Spread 1
+  doesn't: held note 258 Hz, then 188 / 375 / 562 Hz with 29 of 60 blocks frozen; rms 0.165 with the amp envelope at 0
+  900 blocks after note-off; a new note buried under it; gone at Spread 0. Raising Spread with nothing sounding: 737 of
+  737 ticks lost, tail silent. For the harness: a partial boot leaves Tune, Fine and the voice's pitch at 0.
+- **The load table this section had was wrong.** It counted the oscillators and 168k for the filter. The whole task
+  at Spread 0 is 437k instructions on Carbon 20, of which the oscillators are 179k: envelopes, mod engine and filter are
+  258k. Second instances on all voices cost 1.49× the task at XCore 0 and 1.71× at Phase Mod. If 1.49× overran, stock
+  takes **more than 2/3 of the block**, whatever the clock and wait states are.
+
+So the budget is what the slave is known to manage, four oscillator pairs. Stock renders silent voices too, so with Spread
+on (`sub_plan`, in `om_block`; the amp envelope 0x20403ED8 is ready by then, from 0x421BB0) silent voices aren't rendered,
+which pays for second instances, up to `MAX_INSTANCES` = 4 first and second together:
+
+| Voices sounding on a slave | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| With a second instance | 1 | 2 | 1, the newest | 0 |
+| Steady cost / same patch at Spread 0 | 0.73–0.86 | ≤ 1.06 | ≤ 1.04 | ≤ 1.01 |
+
+Notes alternate between the slaves, so up to four notes all have Spread, five or six have two of them with it, seven or
+eight none. In Multi that's per part: two notes, then one of three, then none of four. A voice is silent with its
+envelope under 1e-5 at both ends of the block; a release tail counts as sounding. The oldest voice loses its second
+instance first, with one block's fade. It can gain one mid-note when there's room, from the first instance, so in
+phase and without a step. Without a second instance a voice is about 3 dB louder than the mean of two detuned ones.
+
+Costs are 9 oscillator pairs × 5 XCore (0, 2, 6, 7, 11). The 1.06 is XCore 2 at two voices, as XCore 0–3 run in glue
+then. Single blocks go over that: 1.18 when a voice fades (a fifth pair for a block), 1.26 at note-ons with XCore 6–11,
+where a note-on block costs more per pair: a four-note chord at Spread 0 costs 1.43 there. A single overrun repeats one
+block once. At a deadline of 1.07× Spread 0, chords built up and released lose 2 ticks (6 with XCore 6–11), the old
+build 737 of 737, and the tail is silent with nothing frozen.
+
+**Not known:** the real margin. The hardware may manage 5 or 6 pairs, which would give three notes per slave all of
+Spread. `MAX_INSTANCES` is the one number to try; 8 is the build that failed. The slave's busy pin (0x400E1000 +0x30 /
++0x34 around the task) would measure it directly. Spread 0 keeps stock's every-voice rendering, so Spread 0 is
+unaffected, and heavy oscillators at Spread 0 are as close to the deadline as they were: at the same cost per
+instruction Phase Mod on Square Noise may already be near it. A late block there would freeze a half the same way.
+
+**Limits.**
+- Free Run on: Argon copies sub 0's phase to sub 1 at each note-on for index 0 and ≥ 64. Iron doesn't: om_note
+  isn't called then, so they keep the relation they have.
+- Argon's Free Run off start phase is pseudo-random from a table; here it is whatever has accumulated.
+- Spread going to 0 with a note held drops the second pair at once (a step in timbre, as Spread isn't smoothed).
+- With Spread on, silent voices stop their phases and Drift, so Free Run's oscillators don't run on between notes
+  (inaudible in one voice; the voices' relation to each other differs from Spread 0).
+- Param B and Spread aren't randomised by Randomise Patch. The sequencer's lanes can't record it.
+- The waveform display shows the first instance. The patched MODALapp doesn't know Spread or destination 60 yet.
+
+**Found on the way, not Spread's, not fixed.**
+- **Going from an Argon type to a Carbon Core without a note-on can crash the slave.** Argon banks, Sine Noise and
+  Square Noise leave a uint32 phase in state word 0, and a Carbon Core reads it as a float (0x6CDD9000 = 2e27). On the
+  build before Spread, both oscs changed, 10 blocks: wild reads, so emulated crashes, for 96 → 0 (0x412B42), 110 → 13
+  (0x4153A4), 96 and 135 → 20 (0x4146A8); output peaks of 1e16–3e18 for 96 → 4, 8, 33 and 134 → 4. Clean: 96 → 47
+  and → 60, Carbon or Cobalt → Argon, Cobalt ↔ Carbon, PWM and Clocked Noise → Carbon. Every voice renders all the
+  time, so idle voices are affected, and it lasts until each voice's next note-on (for ever with Free Run on).
+  A Type knob going down doesn't show it: Cobalt's render writes 0.5 to that word on the way through types 95–56. A
+  **patch change** from an Argon patch straight to a Carbon one would. Not seen on hardware, where Argon types are
+  unproven. A fix would clear word 0 on that change, in `ar_set_core`.
+- **Odd Distortion values stop Cobalt types' note-on reset.** `cobalt_render` still tests `ca_patch[0x02] & 1` as
+  Free Run, and +0x02 is Distortion now, so Free Run off with Distortion 1, 3, … skips `note_reset`. It should read
+  `ar_free_run`. Output differs at Distortion 1 and not at 2.
 
 ### Freeing +0x63 (2026-11-04)
 
@@ -1248,8 +1405,8 @@ from now on keeps Distortion 1 with Free Run off. A patch saved earlier with tho
 Run on, Distortion 0.
 
 **Limits.** Going back to an older Iron or stock Carbon, a patch saved here loses Cutoff Scaling (they read
-+0x63). Until Spread is added, +0x63 has no ID: a value there is kept in the record that's loaded
-but never reaches the edit buffer, so it isn't saved again.
++0x63), and a stock Carbon would read Spread as Cutoff Scaling. +0x63 is Spread now (ID 0xC2 in the three offset →
+ID tables; see "Argon Spread on Iron").
 
 **Checked (emulation only).**
 - Master, both builds, a fresh emulator per record, apply run to its end (with SDRAM mapped): all 300 factory
@@ -1900,7 +2057,7 @@ layers `iron.py` adds.
 | 12, 13 | 0x436130, 0x43606C | LFO knobs, by the selected LFO (UI +0xE); not mapped | | 13: LFO Mode bits |
 | 14 | 0x436004 | Level1 (0x13, +0x09) | Glide (0x05, +0x00) | — (Iron used it until 2026-11-03) |
 | 15 | 0x435FE8 | XMod (0x12, +0x08) | XCore (0xC6, +0x65) | Free Run (0xC3) |
-| 16 | 0x436190 | Level2 (0x14, +0x0A) | Drift (0x97, +0x05) | — (Iron used it until 2026-11-03) |
+| 16 | 0x436190 | Level2 (0x14, +0x0A) | Drift (0x97, +0x05) | Iron: Spread (0xC2; Param B until 2026-11-03) |
 | 17 | 0x436174 | Reso (0x23, +0x19) | — | Cutoff Scaling (0xC5, +0x63) |
 | 18 | 0x43627C | Warp (0x21, +0x17) | — | Iron: Distortion (0xC1, +0x02) |
 | 19–23 | 0x43615E … 0x435FB0 | switch on UI +5, then jump into other cases; not mapped | | |
@@ -1908,7 +2065,7 @@ layers `iron.py` adds.
 | 25 | 0x435E88 | Arp Swing (0x4E, +0x30) | | Arp Gate (0x35, +0x5C) |
 | 26 | 0x435E38 | depends on UI +8; not mapped | | |
 
-The Patch layer is still free on 0, 3, 4, 7, 8–10, 14 and 16.
+The Patch layer is still free on 0, 3, 4, 7, 8–10 and 14.
 
 **Steps.**
 1. *The parameter must work without the knob.* It needs an ID that the setter 0x426D2C, the master and
@@ -1944,16 +2101,16 @@ The Patch layer is still free on 0, 3, 4, 7, 8–10, 14 and 16.
 
 ## How to: add a mod destination (all three processors, 2026-11-04)
 
-Worked example: Distortion as destination 59 (`iron.py` slave step 10, master step 7, panel step 5b';
-the section "Distortion as a mod destination" above has the addresses). The constants are DEST_DIST and
-N_DESTS. The helpers:
+Worked examples: Distortion as destination 59 and Spread as 60 (`iron.py` slave step 10, master step 7, panel
+step 5b'; the section "Distortion as a mod destination" above has the addresses). The constants are DEST_DIST,
+DEST_SPREAD, N_DESTS (Carbon's count) and EXTRA_DESTS. The helpers:
 - `extend_table(img, at, base, size, extra, n_refs, end)` copies a table plus `extra` to free flash. It
   repoints the literals and fails unless the stock image has exactly `n_refs` of them.
 - `bump(img, addr, old, new)` patches a limit after `expect()`ing its stock bytes.
 - `literal_refs(img, value, end)` lists the literals that point at an address.
 
 **Carbon's model.** A slot is (source, destination, depth) at patch +0x68 + 3·n. Destinations 0–57 are
-named, and 58 is "-". Every per-destination table has 59 entries (60 in Iron). The work splits by
+named, and 58 is "-". Every per-destination table has 59 entries (61 in Iron). The work splits by
 processor:
 - The panel lists and names the destinations, checks which sources may go to which, and maps a knob's
   ID to its destination for knob assign.
@@ -1963,7 +2120,7 @@ processor:
   block it fills those buffers: the control value at 0x204109C4 [slot·4 + v], and LFO A / LFO B at
   0x20408964 / 0x2040C964 [(slot·4 + v)·128 + i].
 
-**Every place that knows the count** (Iron's values, the stock `0x3A` is now `0x3B`):
+**Every place that knows the count** (Iron's values, the stock `0x3A` is now `0x3C`):
 
 | Processor | Table / limit | What to add for a new destination |
 |---|---|---|
@@ -1995,17 +2152,18 @@ The entries:
 - Per sample: `c + lfoA[s·128 + i] + depth·lfoB[s·128 + i]`, as Carbon's Reso / Warp front end
   0x421C70 does.
 
-**Destination 60 and up are harder than 59 was.** Index 59 was mostly padding; index 60 is not:
-- `route[60]` is a live variable on both: slave 0x20402130 (13 literals), master 0x204007D4 (20). Rather
-  than moving it, relocate the whole routing array, with room for several destinations: 74 literals to
-  0x204020B8 on the slave, 79 to 0x2040075C on the master. Then the int16 Iron moved for route[59] could
-  stay where it was.
-- The slave's polarity arrays are full at 60: literals point into 0x204109A0… and 0x20410A80…. Relocate
-  both (0x20410964 is loaded by 56 instructions, 0x20410A44 by 2).
-- The bytes at [60] aren't free in 0x44B3CC and 0x44B56C (slave; 1 there), or in 0x452198 (master; a
-  string starts there). Copy them too; each has 2 literals.
-- The code is written for one extra entry. Generalise DEST_DIST / N_DESTS to a list, so that each
-  `extend_table` appends one entry per new destination and the limits become `0x3A + count`.
+**What sits past the arrays.** Index 59 was padding, and 60 wasn't, but each case is a small variable that can
+move rather than the array around it. That's what Iron does for 60; the boot stubs copy the `.data` values from where
+they were, so no load address is needed:
+- `route[60]` and `[61]` overlap a word: slave 0x20402130 (a float, 13 literals), master 0x204007D4 (20 literals). Moved.
+- The polarity arrays have variables at [60]: 0x204109A0 and 0x20410A80 (2 literals each, `.bss`). Moved and zeroed. The
+  arrays themselves can stay: only 0x424FD4 writes them, by destination, for source 3 (MEG).
+- Bytes [60] of 0x44B3CC and 0x44B56C (slave; 1 there) and 0x452198 (master; a string starts there) aren't free. Each
+  table has one literal, used by two instructions, and is copied.
+
+**Destination 61 and up.** route[61] is free now that the word has moved. route[62] is 0x20402134 on the slave (13
+literals) and 0x204007D8 on the master (4), and the polarity arrays have variables at +0x3E (0x204109A2, 3 literals),
++0x40 (0x204109A4, 16) and 0x20410A84 (2). Past a couple more, relocating the routing array (74 / 79 literals) wins.
 
 **Steps.**
 1. Find how the source firmware does it (Argon: destination, route map, mod-active flag, formula).
@@ -2024,7 +2182,7 @@ The entries:
      destination with the same flags;
    - the consumer: zero mod equals no mod, a mod changes the output, the output stays finite;
    - panel names, the encoder walk and its clamps, and Patch/knob mod assign.
-7. The patched MODALapp has its own destination list; it doesn't know Iron's destination 59 yet.
+7. The patched MODALapp has its own destination list; it doesn't know Iron's destinations 59 and 60 yet.
 
 ## Multi: 2-part multitimbral mode on Carbon (`tools/iron.py`)
 
@@ -2511,7 +2669,7 @@ WavMod value names on the Param B knob; greying out Distortion on Types 0–37.
 - Types: banks → 96–131, with bit 7 in +0x65 bits 4/5; Argon's Osc2 extras → 132–135. Wave → Contour,
   WavMod → Param B (33 values onto 0–127), Mix → the two Levels (as for Cobalt).
 - Filter: Type + 38, Morph → Warp, Distortion stays at +0x02 (Iron applies Argon's scaling).
-- Not mapped yet: Argon has two LFOs, its own mod destination list and Spread (not ported).
+- Not mapped yet: Argon has two LFOs and its own mod destination list.
 
 **Findings** (stock 3.0 (51) arm64; what the glue relies on):
 

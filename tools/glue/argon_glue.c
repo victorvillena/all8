@@ -35,6 +35,14 @@
  *
  * Free Run is bit 6 of +0x65 in patches (patch +0x02 holds the Argon filters' Distortion, ID 0xC1):
  * this file keeps it in ar_free_run, from ID 0xC3 and from XCore's byte, for the note-on test.
+ *
+ * Spread is patch +0x63 in records. The slave's own copy keeps Cutoff Scaling there, so ID 0xC2 lands in
+ * ar_spread (read by oscmod_glue.c, which runs the second instances). With co_sub set, the osc 2 extras
+ * use the second instance's state; the banks keep theirs in the state Carbon's dispatcher hands them.
+ *
+ * Tables: wave slots 8 and 9 (osc 2's last two waves) sit in Carbon's mip pool, in the part of osc 2's half
+ * that no Carbon Core touches (see iron.py). ready[] is cleared on leaving for a Carbon type all the same, so
+ * coming back rebuilds rather than trusting what is there.
  */
 #include <stdint.h>
 #include "argon_x2.h"
@@ -61,6 +69,7 @@
 #define ID_DIST      0xC1                       /* Distortion: patch +0x02 (Argon filters) */
 #define ID_FREE_RUN  0xC3                       /* Free Run: bit 6 of +0x65 in patches */
 #define FREE_RUN_BIT 0x40
+#define ID_SPREAD    0xC2                       /* Spread: patch +0x63 in records, ar_spread here */
 #define ID_LFO_SYNC  0x34                       /* LFO Syncs, with Cutoff Scaling in patches: +0x27 */
 #define ID_CUTOFF_SCALING 0xC5                  /* edits; this slave keeps it at +0x63 of its own copy */
 #define LFO_SYNC_BITS 0x07
@@ -90,6 +99,7 @@ extern const float ar_fixed_first;                                       /* 0x41
 extern const float ar_fixed_rest[1023];                                  /* 0x483D18 */
 extern int16_t ar_tab_a[][WAVE_WORDS];                                   /* free RAM */
 extern const float ar_sine[1024];                                        /* 0x483D14 */
+extern uint8_t co_sub;                                                   /* cobalt_glue.c */
 
 static int16_t tab_b[N_SLOTS_B][WAVE_WORDS] __attribute__((aligned(8)));
 static volatile uint8_t hi;               /* bit 0: osc 1 type bit 7, bit 1: osc 2 */
@@ -97,11 +107,13 @@ static volatile int16_t built[2];         /* bank * 64 + WavMod in the tables, -
 static volatile uint8_t ready[2];
 static volatile uint32_t magic;
 volatile uint8_t ar_free_run;             /* read by the note-on test (0x41ED8C) instead of +0x02 */
-static struct x2 xs[N_VOICES][2];         /* osc 2 extras, per voice and osc */
-static uint8_t xs_type[N_VOICES][2];      /* the type xs was last used for (0xFF none) */
-static float xs_clock[N_VOICES][2];       /* 44.1 kHz clock: fraction of an Argon sample */
-static float xs_n0[N_VOICES][2], xs_n1[N_VOICES][2];   /* the noise part's last two Argon samples */
-static uint32_t xs_rng;
+volatile uint8_t ar_spread;               /* Spread 0..127 */
+#define N_INST       (2 * N_VOICES)       /* [voice]: first instance, [voice + N_VOICES]: Spread's second */
+static struct x2 xs[N_INST][2];           /* osc 2 extras, per instance and osc */
+static uint8_t xs_type[N_INST][2];        /* the type xs was last used for (0xFF none) */
+static float xs_clock[N_INST][2];         /* 44.1 kHz clock: fraction of an Argon sample */
+static float xs_n0[N_INST][2], xs_n1[N_INST][2];   /* the noise part's last two Argon samples */
+uint32_t xs_rng;                          /* oscmod_glue.c replays it for the second instances */
 
 #define MAGIC 0xA4609B11u
 
@@ -114,9 +126,10 @@ static void init(void)
 {
     hi = 0;
     ar_free_run = 0;
+    ar_spread = 0;
     built[0] = built[1] = -1;
     ready[0] = ready[1] = 0;
-    for (int v = 0; v < N_VOICES; v++)
+    for (int v = 0; v < N_INST; v++)
         for (int o = 0; o < 2; o++)
             xs_type[v][o] = 0xFF;
     xs_rng = 1;
@@ -203,8 +216,10 @@ int ar_set_core(int core, int load, int osc)
         init();
     osc &= 1;
     int t = full_type(core, osc);
-    if (t < FIRST_COBALT)
+    if (t < FIRST_COBALT) {
+        ready[osc] = 0;
         return t;
+    }
     if (t > LAST_TYPE)
         t = LAST_TYPE;
     ca_core[osc] = t;
@@ -250,6 +265,9 @@ int ar_setter(int id, int val)
         return -1;
     case ID_FREE_RUN:
         ar_free_run = val > 0;
+        return -1;
+    case ID_SPREAD:
+        ar_spread = (uint8_t)(val & 0x7F);
         return -1;
     case ID_LFO_SYNC:
         if (val & LAYOUT_BIT)
@@ -328,7 +346,22 @@ static inline int wave16(float c)
 
 #define X2_CLOCK (44100.0f / 96000.0f)
 
-/* types 132..135: PWM and the three noises (argon_x2.h) */
+/* Spread starts on this voice: the second instances carry on from the first */
+void ar_sub_sync(int voice)
+{
+    if (magic != MAGIC)
+        init();
+    int v2 = voice + N_VOICES;
+    for (int o = 0; o < 2; o++) {
+        xs[v2][o] = xs[voice][o];
+        xs_type[v2][o] = xs_type[voice][o];
+        xs_clock[v2][o] = xs_clock[voice][o];
+        xs_n0[v2][o] = xs_n0[voice][o];
+        xs_n1[v2][o] = xs_n1[voice][o];
+    }
+}
+
+/* types 132..135: PWM and the three noises (argon_x2.h); voice here is the instance */
 static void render_x2(uint8_t *cstate, float *out, const float *wv, int osc, int voice, int t, float f)
 {
     struct x2 *s = &xs[voice][osc];
@@ -448,7 +481,7 @@ void argon_render(uint8_t *cstate, float *out, const float *contour, int osc)
     }
 
     if (t >= FIRST_X2) {
-        render_x2(cstate, out, wv, osc, voice, t, f);
+        render_x2(cstate, out, wv, osc, voice + (co_sub ? N_VOICES : 0), t, f);
         return;
     }
 
