@@ -1,0 +1,590 @@
+/*
+ * Argon8 3.2 filters as Iron filter types 38-45 (see NOTES.md, "Argon filters on Iron").
+ *
+ *   38 Standard        39 Standard Notch    40 Classic       41 Classic Notch
+ *   42 Ladder          43 Ladder Hybrid     44 Ladder Phaser 45 Sallen-Key
+ *
+ * Carbon's block function sends filter types > 7 to one function per block (the dispatch literal);
+ * the build points it here, and types below 38 go on to the Cobalt glue (cobalt_filter_block),
+ * which hands types below 34 to Carbon's own wrapper.
+ *
+ * Control: each type takes Cutoff, Reso and Warp the way Carbon's own engines do (front_end() is
+ * Carbon's L engine 0x421C70 in C: the cutoff smoother, AftT>Cutoff, Vintage, the filter envelope
+ * input, key tracking with Cutoff Scaling, and the cutoff / reso / warp mod destinations). Warp is
+ * Argon's Morph. Argon's Distortion is patch +0x02 (Iron moves Free Run to +0x65 bit 6).
+ *
+ * Audio: Argon's algorithms, ported from its slave (addresses there):
+ *   0x43BD68 Ladder, 0x43DD80 Ladder Hybrid, 0x43CDC0 Ladder Phaser: one 4-pole ladder (the same
+ *       core as Carbon's "L" engine) with Argon's drive, resonance scale and Morph-driven pole mix;
+ *   0x43ED98 Sallen-Key;
+ *   0x4396D8 Classic (and Notch), 0x4340B8 Standard (and Notch), both followed by 0x43FD5C, the
+ *       per-voice Distortion stage after the filter.
+ * Argon runs at 44.1 kHz and feeds its 2x engines (x[n-1] + x[n]) / 2, x[n]; here the 2x engines
+ * get Carbon's two 96 kHz samples and the 1x engine (Classic) runs at 48 kHz on the halfband-
+ * decimated buffer. Coefficients come from Carbon's cutoff table, which is Argon's (same Hz) for
+ * the other rate.
+ */
+#include <stdint.h>
+
+#define N_VOICES 4
+#define BLOCK 128                       /* output samples per block (48 kHz) */
+#define VOICE_BUF 256                   /* Carbon's voice buffer: 256 floats at 96 kHz */
+#define FIRST_TYPE 38
+#define AF_MAGIC 0xA4F17E45u
+
+enum { T_STANDARD, T_STANDARD_NOTCH, T_CLASSIC, T_CLASSIC_NOTCH, T_LADDER, T_HYBRID, T_PHASER, T_SK };
+
+/* --------------------------------------------------------------------------- Carbon globals */
+
+extern uint8_t ca_patch[];              /* 0x20413134: the patch (Cutoff +0x18, Reso +0x19, Warp +0x17) */
+extern int16_t ca_route[];              /* 0x204020B8: mod slot per destination (byte offset 0x26/28/2A) */
+extern uint8_t ca_unipolar[];           /* 0x20410964: per destination (+0x14 reso, +0x15 warp) */
+extern float ca_mod_ctrl[];             /* 0x204109C4: control-rate value per (slot * 4 + voice) */
+extern float ca_mod_a[], ca_mod_b[];    /* 0x20408964 / 0x2040C964: ((slot * 4 + voice) * 128 + i) */
+extern uint8_t ca_mod_on[];             /* 0x20406F28: [0] cutoff, [1] warp, [2] reso mod active */
+extern float ca_cut_in[];               /* 0x20406728: 128 floats per voice added to the cutoff */
+extern int32_t ca_aft[];                /* 0x204046D8: aftertouch per voice */
+extern uint8_t ca_vintage_on[];         /* 0x2040328C: [1] = 0 when Vintage is off */
+extern uint8_t ca_vintage_row;          /* 0x20403CD4 */
+extern float ca_vintage_amount;         /* 0x204115C8 */
+extern const float ca_vintage[];        /* 0x4692D0 */
+extern float ca_kt_a[], ca_kt_b[], ca_kt_c[];   /* 0x20402058 / 68 / 78: key tracking, float per voice */
+extern float ca_glide[];                /* 0x20406F2C: per voice */
+extern int32_t ca_note[];               /* 0x20410B00: note per voice */
+extern const float ca_note_hz[];        /* 0x20403CD8 */
+extern const float ca_scaling[];        /* 0x20402170: Cutoff Scaling factors */
+extern const float ca_cutoff[];         /* 0x449850: cutoff -> coefficient at 96 kHz, 1025 floats */
+extern void af_next(float *buf);        /* cobalt_filter_block: types 8..37 */
+
+/* ------------------------------------------------------------------------------- utilities */
+
+static inline float vsqrt(float x)
+{
+    float r;
+    __asm__("vsqrt.f32 %0, %1" : "=t"(r) : "t"(x));
+    return r;
+}
+static inline float clamp01(float x) { return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x; }
+static inline int finite(float x)
+{
+    union { float f; uint32_t u; } v = { x };
+    return (v.u & 0x7F800000u) != 0x7F800000u;
+}
+
+/* the 16-tap symmetric decimator of all the 2x engines (Argon 0x43C4D4.., Carbon 0x422554..),
+   by age of the 96 kHz sample: newest first */
+static const float FIR[8] = { -0.0063566901f, -0.0197123047f, -0.0005263500f, 0.0422717854f,
+                              -0.0147928894f, -0.1015522331f, 0.1018861234f, 0.4837936163f };
+
+static inline float fir(const float *h, unsigned pos)   /* pos = index of the newest sample */
+{
+    float acc = 0.0f;
+    for (int a = 0; a < 8; a++)
+        acc += (h[(pos - a) & 15] + h[(pos - 15 + a) & 15]) * FIR[a];
+    return acc;
+}
+
+/* ------------------------------------------------------------------------------ front end */
+
+/* Per voice and block: everything Carbon's L engine computes before its ladder. */
+typedef struct {
+    float cut_s;                        /* cutoff smoother (Carbon's state +0x64) */
+    float reso_s, warp_s;               /* Carbon's wrapper ramps (0.99 per sample) */
+    float dist_s;                       /* Distortion (Argon's smoother, 3 ms) */
+} ctl_state;
+
+typedef struct {
+    float g[BLOCK];                     /* coefficient at 96 kHz (Carbon's table) */
+    float reso[BLOCK], warp[BLOCK];
+    float d0, dt;                       /* Distortion: d[i] = dt + d[i-1] * DIST_POLE, from d0 */
+} ctl;
+
+#define DIST_POLE 0.99236f              /* Argon's Distortion smoother (0xFE0B / 65536, 3 ms) */
+
+static float kt_note(int v)             /* the key-tracked cutoff offset (before Note>Cutoff) */
+{
+    float x = ca_kt_a[v] * ca_kt_c[v], cur = 0.0f, rel = 0.0f;
+    if (x >= 0.0f) {
+        cur = 10000.0f; rel = 22.727272f;
+        if (x <= 10000.0f) { cur = x; rel = x / 440.0f; }
+    }
+    float tgt = ca_kt_a[v] * ca_note_hz[ca_note[v]];
+    if (!(tgt >= 0.0f)) tgt = 0.0f;
+    else if (tgt > 10000.0f) tgt = 10000.0f;
+    float p = ca_glide[v], p2 = p + ca_kt_b[v];
+    if (!(p2 < 1.0f)) p2 = 1.0f;
+    ca_glide[v] = p2;
+    float f = ((tgt / cur - 1.0f) * p + 1.0f) * rel;
+    union { float f; uint32_t u; } b = { f };
+    union { uint32_t u; float f; } mm = { (b.u & 0x807FFFFFu) | 0x3F800000u };
+    float m = mm.f - 1.0f, m2 = m * m;
+    float e = (float)(int)(((b.u & 0x7FFFFFFFu) >> 23) - 127);
+    float poly = (m + m2 * (m * (m * 0.30555555f + m2 * 0.018121693f + 1.3055556f) + 2.0f))
+               / ((2.2222222f + m2 * 0.11904762f) * m2 + m * (m2 * (0.83333331f + m2 * 0.0039682540f) + 2.5f) + 1.0f);
+    return (69.0f + (e + poly * 1.4426950f) * 12.0f + ca_scaling[ca_patch[0x63] != 0]) / 135.50400f;
+}
+
+static void front_end(int v, ctl_state *st, ctl *c, int standard)
+{
+    const uint8_t *p = ca_patch;
+    /* the knob as Argon scales it (Cutoff << 8, 127 -> 0x7FFF, over 32767); Carbon's engines use / 127 */
+    float cut = p[0x18] >= 127 ? 1.0f : (float)(p[0x18] << 8) * (1.0f / 32767.0f), tgt;
+    if (standard)   /* Standard smooths it with (x * 500 + s * 0xFE0B) >> 16, which settles at 0.998 x - 130.8 */
+        cut = cut * 0.99800399f - 0.0039917f;
+    unsigned at = p[0x5A];
+    if (at - 0x3Fu > 1u) {
+        float a = (float)at * 0.0078740157f, t = (float)ca_aft[v];
+        if (a >= 0.5f) cut += ((a - 0.5f) + (a - 0.5f)) * t * 3.0518509e-05f;
+        else           cut -= ((0.5f - a) + (0.5f - a)) * t * 3.0518509e-05f;
+    }
+    if (ca_vintage_on[1] == 0) {
+        tgt = cut * 0.0005f;
+    } else {
+        cut = ((ca_vintage[16 + ((v + ca_vintage_row * 4) & 0xFF)] - 1.0f) * ca_vintage_amount + 1.0f) * cut;
+        tgt = cut < 0.0f ? 0.0f : cut >= 1.0f ? 0.0005f : cut * 0.0005f;
+    }
+    unsigned nk = p[0x58];
+    float kt_amt = nk < 0x40 ? (float)(0x3F - nk) * -0.015873017f : (float)(nk - 0x40) * 0.015873017f;
+    float kt = kt_amt * kt_note(v);
+
+    int cm = ca_mod_on[0], wm = ca_mod_on[1], rm = ca_mod_on[2];
+    int cs = ca_route[0x26 / 2] * 4 + v, rs = ca_route[0x28 / 2] * 4 + v, ws = ca_route[0x2A / 2] * 4 + v;
+    float cd = cm ? ca_mod_ctrl[cs] : 0.0f;
+    float rd = 0.0f, rdep = 0.0f, wd = 0.0f, wdep = 0.0f;
+    if (rm) {
+        rd = ca_mod_ctrl[rs];
+        rdep = clamp01((float)p[0x19] / 127.0f + rd);
+        if (ca_unipolar[0x14] == 0) rdep = 1.0f - rdep;
+    }
+    if (wm) {
+        wd = ca_mod_ctrl[ws];
+        wdep = clamp01((float)p[0x17] / 127.0f + wd);
+        if (ca_unipolar[0x15] == 0) wdep = 1.0f - wdep;
+    }
+    const float reso_t = (float)p[0x19] * 0.0078740157f * 0.01f, warp_t = (float)p[0x17] * 0.0078740157f * 0.01f;
+    const float dist_t = (float)p[0x02] * (1.0f / 127.0f) * (1.0f - DIST_POLE);
+    c->d0 = st->dist_s;
+    c->dt = dist_t;
+    const float *in = ca_cut_in + v * BLOCK;
+    for (int i = 0; i < BLOCK; i++) {
+        st->cut_s = tgt + st->cut_s * 0.9995f;
+        float x = st->cut_s + in[i];
+        if (cm) x += cd + ca_mod_a[cs * BLOCK + i];
+        x += kt;
+        float g;
+        if (x < 0.0f) g = ca_cutoff[0];
+        else if (x >= 1.0f) g = ca_cutoff[1023];
+        else {
+            float f = x * 1023.0f;
+            int k = (int)f;
+            g = ca_cutoff[k] + (f - (float)k) * (ca_cutoff[k + 1] - ca_cutoff[k]);
+        }
+        c->g[i] = g;
+        st->reso_s = reso_t + st->reso_s * 0.99f;
+        st->warp_s = warp_t + st->warp_s * 0.99f;
+        float r = st->reso_s, w = st->warp_s;
+        if (rm) r = clamp01(rd + r + ca_mod_a[rs * BLOCK + i] + rdep * ca_mod_b[rs * BLOCK + i]);
+        if (wm) w = clamp01(wd + w + ca_mod_a[ws * BLOCK + i] + wdep * ca_mod_b[ws * BLOCK + i]);
+        c->reso[i] = r;
+        c->warp[i] = w;
+        st->dist_s = dist_t + st->dist_s * DIST_POLE;
+    }
+}
+
+/* Argon smooths Reso, Morph and Distortion in its float engines and in Classic with
+   s = (s * 0xFE0B + v * 0x1F400) >> 16 (v the 0-127 byte), which settles below the target:
+   s = 255.49 v - 130.8 (127 -> 0.986, 64 -> 0.495 of 32768). The same mapping on Carbon's 0-1 value. */
+static inline float argon_scale(float x)
+{
+    float y = x * 0.99023438f - 0.0039914f;
+    return y > 0.0f ? y : 0.0f;
+}
+
+/* ---------------------------------------------------------------------------- the ladders */
+
+typedef struct {
+    float s[4];                         /* the four stages' states */
+    float h[16];                        /* 96 kHz output history for the decimator */
+    unsigned pos;
+} ladder_t;
+
+/* output gain of the ladders by drive (Argon 0x45DF20: 1 / (1 + 2.8 d)), 129 entries */
+extern const float af_drive_gain[];
+
+static inline float ladder_mix(int type, float u, float y1, float y2, float y3, float y4, float m)
+{
+    if (type == T_LADDER) {             /* 24 LP -> (y2 - 2 y3 + y4) -> 24 HP */
+        float bp = y2 + y4 - y3 * 2.0f;
+        if (m < 0.5f) return y4 + (m + m) * (bp - y4);
+        return bp + ((m - 0.5f) + (m - 0.5f)) * ((u + y4 - (y1 + y3) * 4.0f + y2 * 6.0f) - bp);
+    }
+    if (type == T_HYBRID) {             /* (0, -1, 2, -2, 0) -> (1, -3, 4, -2, 0) */
+        float a = -y1 + (y2 - y3) * 2.0f;
+        return a + m * ((u - y1 * 3.0f + y2 * 4.0f - y3 * 2.0f) - a);
+    }
+    /* Phaser: (1, -4 + m, 6, -4, 0) */
+    return u - y1 * 4.0f + m * y1 + y2 * 6.0f - y3 * 4.0f;
+}
+
+static void ladder(int type, ladder_t *L, float *buf, const ctl *c)
+{
+    const float kb = type == T_LADDER ? 0.46f : 0.378f;
+    const float ka = type == T_LADDER ? 5.6248031f : 5.6265101f;
+    float s1 = L->s[0], s2 = L->s[1], s3 = L->s[2], s4 = L->s[3];
+    unsigned pos = L->pos;
+    float dr = c->d0;
+    for (int i = 0; i < BLOCK; i++) {
+        dr = c->dt + dr * DIST_POLE;
+        float d = argon_scale(dr), m = c->warp[i], g = c->g[i];
+        float G1 = 1.0f / (g + 1.0f), G = g * G1, G4 = G * G * G * G;
+        float k = c->reso[i] * (ka + d * kb);
+        float drive = d * 6.0f + 1.0f;
+        for (int h = 0; h < 2; h++) {
+            float x = buf[2 * i + h] * drive, xn = x;
+#ifdef AF_ARGON_INPUT
+            /* tests only: Argon feeds its first half-step (x[n-1] + x[n]) / 2, but its unsaturated
+               branch uses x[n] (the mean is overwritten); here both get Carbon's 96 kHz sample */
+            if (h == 0) xn = buf[2 * i + 1] * drive;
+#endif
+            float S = (s4 + (s3 + (s2 + s1 * G) * G) * G) * G1, u;
+            if (s4 >= -2.0f) {
+                if (s4 <= 2.0f) {
+                    float kk = (0.75f - 0.0625f * s4 * s4) * k;
+                    u = (xn - S * kk) / (kk * G4 + 1.0f);
+                } else {
+                    u = (x * s4 - S * k) / (s4 + k * G4);
+                }
+            } else {
+                u = (k * S + x * s4) / (s4 - k * G4);
+            }
+            float y1 = s1 + (u - s1) * G;  s1 = y1 + (u - s1) * G;
+            float y2 = s2 + (y1 - s2) * G; s2 = y2 + (y1 - s2) * G;
+            float y3 = s3 + (y2 - s3) * G; s3 = y3 + (y2 - s3) * G;
+            float y4 = s4 + (y3 - s4) * G; s4 = y4 + (y3 - s4) * G;
+            pos = (pos + 1) & 15;
+            L->h[pos] = ladder_mix(type, u, y1, y2, y3, y4, m);
+        }
+        float gi = d * 127.0f;
+        int k2 = (int)gi;
+        float gain = af_drive_gain[k2] + (gi - (float)k2) * (af_drive_gain[k2 + 1] - af_drive_gain[k2]);
+        buf[i] = gain * fir(L->h, pos);
+    }
+    if (!finite(s1) || !finite(s2) || !finite(s3) || !finite(s4)) {
+        for (int i = 0; i < BLOCK; i++) buf[i] = 0.0f;
+        for (int i = 0; i < 16; i++) L->h[i] = 0.0f;
+        s1 = s2 = s3 = s4 = 0.0f;
+    }
+    L->s[0] = s1; L->s[1] = s2; L->s[2] = s3; L->s[3] = s4;
+    L->pos = pos;
+}
+
+/* ---------------------------------------------------------------------------- Sallen-Key */
+
+typedef struct {
+    float s0, s1, s2;                   /* input one-pole, second stage, feedback one-pole */
+    float h[16];
+    unsigned pos;
+} sk_t;
+
+static inline float sk_node(float y0, float a, float b, float fb, float G)
+{                                       /* the saturated feedback node (Argon 0x43ED98) */
+    if (fb >= -2.0f) {
+        if (fb <= 2.0f) {
+            float sat = 0.75f - fb * fb * 0.0625f;
+            return sat * ((y0 + a) / (1.0f - sat * b * G));
+        }
+        return (y0 + a) / (fb - b * G);
+    }
+    return (y0 + a) / (-fb - b * G);
+}
+
+static void sallen_key(sk_t *K, float *buf, const ctl *c)
+{
+    float s0 = K->s0, s1 = K->s1, s2 = K->s2;
+    unsigned pos = K->pos;
+    float dr = c->d0;
+    for (int i = 0; i < BLOCK; i++) {
+        dr = c->dt + dr * DIST_POLE;
+        float d = argon_scale(dr), m = c->warp[i], g = c->g[i];
+        float G1 = 1.0f / (g + 1.0f), G = g * G1, omg = 1.0f - G;
+        float k = c->reso[i] * 2.76f;
+        float kb = k * omg;
+        float drive = 0.7f + d * 1.8f;
+        for (int h = 0; h < 2; h++) {
+            float x = buf[2 * i + h] * drive;
+            float e = x - s0;
+            float y0 = s0 + e * G;
+            s0 = y0 + e * G;
+            float n = -s2 * G1;
+            float u = sk_node(y0, s1 * G1 * kb + n, kb, n + s1 * omg, G);
+            float y1 = s1 + (u - s1) * G;
+            s1 = y1 + (u - s1) * G;
+            s2 = s2 + (k * y1 - s2) * G * 2.0f;
+            pos = (pos + 1) & 15;
+            K->h[pos] = y1 + m * ((u - y1) - y1);
+        }
+        buf[i] = fir(K->h, pos) * 1.25f;
+    }
+    if (!finite(s0) || !finite(s1) || !finite(s2)) {
+        for (int i = 0; i < BLOCK; i++) buf[i] = 0.0f;
+        for (int i = 0; i < 16; i++) K->h[i] = 0.0f;
+        s0 = s1 = s2 = 0.0f;
+    }
+    K->s0 = s0; K->s1 = s1; K->s2 = s2;
+    K->pos = pos;
+}
+
+/* --------------------------------------------------------------------- Classic (1x, 48 kHz) */
+
+typedef struct {
+    float lp, bp, xprev;                /* Argon state +0x34, +0x30, +0x04 */
+    float h[16];                        /* the 96 kHz input history for the decimator */
+    unsigned pos;
+} classic_t;
+
+static void decimate(float *h, unsigned *pos, float *buf)   /* 96 kHz pairs -> 48 kHz, in place */
+{
+    unsigned p = *pos;
+    for (int i = 0; i < BLOCK; i++) {
+        p = (p + 1) & 15; h[p] = buf[2 * i];
+        p = (p + 1) & 15; h[p] = buf[2 * i + 1];
+        buf[i] = fir(h, p);
+    }
+    *pos = p;
+}
+
+static void classic(int notch, classic_t *S, float *buf, const ctl *c)   /* buf: 128 samples at 48 kHz */
+{
+    float lp = S->lp, bp = S->bp, xp = S->xprev;
+    for (int i = 0; i < BLOCK; i++) {
+        float x = buf[i];
+        /* Argon's table is tan(2 pi f / fs) at its own rate (0x486B18), Carbon's tan(2 pi f / 96000):
+           at 48 kHz that is tan(2 atan(g)) */
+        float g96 = c->g[i];
+        float g = (g96 + g96) / (1.0f - g96 * g96);
+        if (g > 5.7112732f) g = 5.7112732f;
+        float r = 1.0f - c->reso[i];
+        r = 1.0f - r * r;                                   /* 0x7fff - (0x7fff - r)^2 */
+        float R2 = 2.0f - (r + r);
+        float D = 1.0f / ((R2 + g) * g + 1.0f);
+        float a = ((R2 + g) * g - 1.0f) * D, b = D * g;
+        float t = (x - lp * 2.0f + xp) * b;
+        float bpr = t - a * bp;
+        float lpn = t * g + b * bp + b * bp + lp;
+        float bpc = bpr < -1.0f ? -1.0f : bpr > 1.0f ? 1.0f : bpr;
+        bpc = bpc - bpc * bpc * bpc * 0.33333001f;
+        float n = x - R2 * bpc;
+        float out[3] = { lpn, notch ? n : bpc, n - lpn };
+        lp = lpn; bp = bpc; xp = x;
+        float mi = c->warp[i] * 1.99f;
+        int k = (int)mi;
+        float y = (1.0f - r * 0.293f) * (out[k] + (mi - (float)k) * (out[k + 1] - out[k])) * 32000.0f;
+        if (y > 32767.0f) y = 32767.0f;                     /* Argon stores int16 */
+        if (y < -32768.0f) y = -32768.0f;
+        buf[i] = y;                                         /* int16 units until the Distortion stage */
+    }
+    if (!finite(lp) || !finite(bp)) {
+        for (int i = 0; i < BLOCK; i++) buf[i] = 0.0f;
+        lp = bp = xp = 0.0f;
+    }
+    S->lp = lp; S->bp = bp; S->xprev = xp;
+}
+
+/* -------------------------------------------------------------------- Standard (2x, Q fixed) */
+
+/* Argon's reso- and morph-indexed tables (copied by the build): 129 entries each */
+extern const uint16_t af_std_gain[];    /* 0x486614: input gain */
+extern const uint16_t af_std_blend[];   /* 0x47DA0C: raw / soft-clipped output blend */
+extern const int32_t af_std_q[];        /* 0x47DB10: damping (upper 16 bits used) */
+extern const uint16_t af_std_w_lp[], af_std_w_bp[], af_std_w_hp[];   /* 0x47231C, 0x458FEC, 0x46DC30 */
+
+typedef struct {
+    int32_t lp, bp;                     /* Argon state +0x34, +0x38 */
+    int32_t sr, sq, s_lp, s_bp, s_hp;   /* the per-sample int smoothers (563 / 32204) */
+} std_t;
+
+static inline int32_t sat(int32_t x, int bits)
+{
+    int32_t hi = (1 << (bits - 1)) - 1, lo = -(1 << (bits - 1));
+    return x > hi ? hi : x < lo ? lo : x;
+}
+static inline int32_t mulhi4(int32_t a, int32_t b)
+{
+    return (int32_t)(((int64_t)a * b + 0x80000000LL) >> 32) * 4;
+}
+static inline int32_t soft(int32_t v)  /* Argon's output shaper: 1.5 v - 0.5 v^3 inside +-1 */
+{
+    if (v <= -0x8001) return -0x8000;
+    if (v >= 0x8000) return 0x7FFF;
+    return (v * 0xBFFE >> 15) - (v * (v * v >> 15) >> 16);
+}
+static inline int32_t smooth(int32_t s, int32_t x) { return (563 * x + 32204 * s) >> 15; }
+static inline int32_t interp16(const uint16_t *t, uint32_t x, int lo_weight)
+{                                       /* x: 0..0x7FFF; Argon interpolates by the low byte */
+    uint32_t i = (x & 0xFFFF) >> 8, f = x & 0xFF;
+    if (lo_weight)                      /* the block function's form: ((0xff - f) a + f b) >> 8 */
+        return (int32_t)(((0xFF - f) * t[i] + f * t[i + 1]) >> 8);
+    return (int32_t)t[i] + ((int32_t)(f * (uint32_t)(t[i + 1] - t[i])) >> 8);
+}
+
+static void standard(int notch, std_t *S, float *buf, const ctl *c)
+{
+    int32_t lp = S->lp, bp = S->bp;
+    /* Argon caps the cutoff at F = 0.5 (7350 Hz in its units at 88.2 kHz); the same frequency here */
+    const float fmax = 0.46278f;
+    for (int i = 0; i < BLOCK; i++) {
+        /* Argon: (Reso << 8) * 0x7FFF >> 15 and a per-block Morph smoother that approaches Morph << 8 from
+           below: both settle one below Reso / Morph << 8, which picks the table entries */
+        int32_t r = (int32_t)(c->reso[i] * 32512.0f - 0.01f);
+        if (r < 0) r = 0;
+        S->sr = smooth(S->sr, r);
+        int32_t gain = interp16(af_std_gain, (uint32_t)S->sr, 0);
+        int32_t blend = interp16(af_std_blend, (uint32_t)S->sr, 0), unblend = 0x7FFF - blend;
+        S->sq = smooth(S->sq, (int32_t)((uint32_t)af_std_q[(uint32_t)r >> 8] >> 16));
+        int32_t Q = S->sq << 16;
+        int32_t m = (int32_t)(c->warp[i] * 32512.0f - 0.01f);
+        if (m < 0) m = 0;
+        int32_t wl = 0, wb = 0, wh = 0xFEFF;
+        if (m <= 0x7D00) {
+            wl = interp16(af_std_w_lp, (uint32_t)m, 1);
+            wb = interp16(af_std_w_bp, (uint32_t)m, 1);
+            wh = interp16(af_std_w_hp, (uint32_t)m, 1);
+        }
+        S->s_lp = smooth(S->s_lp, wl);
+        S->s_bp = smooth(S->s_bp, wb);
+        S->s_hp = smooth(S->s_hp, wh);
+        /* F = sin(2 pi f / fs) (Argon 0x45C0F0); from g = tan(2 pi f / 96000) */
+        float g = c->g[i];
+        float Ff = g / vsqrt(1.0f + g * g);
+        if (Ff > fmax) Ff = fmax;
+        int32_t F = (int32_t)(Ff * 2147483648.0f);
+
+        int32_t x0 = (int32_t)(buf[2 * i] * 32768.0f) * gain >> 15;
+        int32_t x1 = (int32_t)(buf[2 * i + 1] * 32768.0f) * gain >> 15;
+        int32_t b1 = sat(bp, 25);
+        int32_t lp1 = lp + mulhi4(F, b1);
+        int32_t t1 = x0 * 0x400 - mulhi4(Q, b1);
+        int32_t hp1 = t1 - lp1;
+        int32_t b1u = b1 + mulhi4(F, hp1);                  /* the BP output uses it unsaturated */
+        b1 = sat(b1u, 25);
+        int32_t lp2 = lp1 + mulhi4(F, b1);
+        int32_t t2 = x1 * 0x400 - mulhi4(Q, b1);
+        int32_t hp2 = t2 - lp2;
+        int32_t b2 = b1 + mulhi4(F, hp2);
+        lp = lp2; bp = b2;
+        int32_t vl = (lp1 + lp2) >> 11, vh = (hp1 + hp2) >> 11;
+        int32_t vm = notch ? (t1 + t2) >> 11 : (b2 + b1u) >> 11;
+        int32_t ol = (soft(vl) * unblend + sat(vl, 16) * blend) >> 15;
+        int32_t om = (soft(vm) * unblend + sat(vm, 16) * blend) >> 15;
+        int32_t oh = (soft(vh) * unblend + sat(vh, 16) * blend) >> 15;
+        buf[i] = (float)(int16_t)((S->s_hp * oh + ol * S->s_lp + om * S->s_bp) >> 16);   /* int16 units */
+    }
+    S->lp = lp; S->bp = bp;
+}
+
+/* --------------------------------------------------------- Distortion after Standard / Classic */
+
+extern const uint16_t af_dist_gain[];   /* 0x45DC1C: output gain by drive, 129 entries */
+
+typedef struct { int32_t sd, sg; } dist_t;
+
+static float pitch_factor(float hz)     /* Argon 0x43FD5C: less drive above 450 Hz */
+{
+    if (!(hz > 450.0f)) return 1.0f;
+    if (hz < 0.0f) return 0.7f;
+    if (hz > 10000.0f) return 0.0f;
+    union { float f; int32_t i; } b = { hz };
+    float x = ((float)(b.i - 0x3F7893F5) * 8.26295832e-08f * 0.1f - 0.611064494f) * 2.57f * 1.3f;
+    if (x < 0.3f) return 0.7f;
+    if (x > 1.0f) return 0.0f;
+    return 1.0f - x;
+}
+
+static void distortion(dist_t *D, float *buf, const ctl *c, float hz)
+{
+    float pf = pitch_factor(hz), dist = c->d0;
+    for (int i = 0; i < BLOCK; i++) {
+        dist = c->dt + dist * DIST_POLE;
+        int32_t d = (int32_t)(dist * 32512.0f * pf);       /* Argon: Distortion << 8 */
+        D->sd = (250 * d + 32517 * D->sd) >> 15;
+        D->sg = (250 * (int32_t)af_dist_gain[(uint32_t)D->sd >> 8] + 32517 * D->sg) >> 15;
+        int32_t x = (int32_t)buf[i];
+        int32_t ax = x < 0 ? -x : x;
+        int32_t y = x * (D->sd + 0x800) / ((D->sd * ax >> 15) + 0x800);
+        buf[i] = (float)(int16_t)(D->sg * y >> 15) * (1.0f / 32768.0f);
+    }
+}
+
+/* ------------------------------------------------------------------------------ the block */
+
+static struct {
+    ctl_state cs;
+    dist_t dist;
+    union { ladder_t lad; sk_t sk; classic_t cl; std_t st; } f;
+} af_voice[N_VOICES];
+static ctl af_ctl;
+static int8_t af_type;                  /* the type running, + 1 (0: none) */
+static volatile uint32_t af_magic;
+
+static void clear(void *p, unsigned n)
+{
+    uint8_t *b = p;
+    while (n--) *b++ = 0;
+}
+
+float af_voice_hz(int v)                /* the voice's current pitch, as the key tracking has it */
+{
+    float x = ca_kt_a[v] * ca_kt_c[v];
+    return x > 0.0f ? x : 0.0f;
+}
+
+void af_filter_block(float *buf)
+{
+    int type = (int)ca_patch[0x33] - FIRST_TYPE;
+    if (type < 0) {
+        af_type = 0;
+        af_next(buf);
+        return;
+    }
+    if (af_magic != AF_MAGIC) {
+        clear(af_voice, sizeof af_voice);
+        af_magic = AF_MAGIC;
+        af_type = 0;
+    }
+    if (type > T_SK) type = T_SK;
+    if (af_type != type + 1) {              /* a new type starts from silence (Argon's type change does) */
+        for (int v = 0; v < N_VOICES; v++) {
+            ctl_state cs = af_voice[v].cs;
+            clear(&af_voice[v], sizeof af_voice[v]);
+            af_voice[v].cs = cs;
+        }
+        af_type = (int8_t)(type + 1);
+    }
+    for (int v = 0; v < N_VOICES; v++) {
+        float *b = buf + v * VOICE_BUF;
+        front_end(v, &af_voice[v].cs, &af_ctl, type <= T_STANDARD_NOTCH);
+        switch (type) {
+        case T_STANDARD: case T_STANDARD_NOTCH:
+            standard(type == T_STANDARD_NOTCH, &af_voice[v].f.st, b, &af_ctl);
+            distortion(&af_voice[v].dist, b, &af_ctl, af_voice_hz(v));
+            break;
+        case T_CLASSIC: case T_CLASSIC_NOTCH:
+            for (int i = 0; i < BLOCK; i++) {
+                af_ctl.reso[i] = argon_scale(af_ctl.reso[i]);
+                af_ctl.warp[i] = argon_scale(af_ctl.warp[i]);
+            }
+            decimate(af_voice[v].f.cl.h, &af_voice[v].f.cl.pos, b);
+            classic(type == T_CLASSIC_NOTCH, &af_voice[v].f.cl, b, &af_ctl);
+            distortion(&af_voice[v].dist, b, &af_ctl, af_voice_hz(v));
+            break;
+        default:
+            for (int i = 0; i < BLOCK; i++) {
+                af_ctl.reso[i] = argon_scale(af_ctl.reso[i]);
+                af_ctl.warp[i] = argon_scale(af_ctl.warp[i]);
+            }
+            if (type == T_SK) sallen_key(&af_voice[v].f.sk, b, &af_ctl);
+            else ladder(type, &af_voice[v].f.lad, b, &af_ctl);
+            break;
+        }
+    }
+}

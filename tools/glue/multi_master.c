@@ -369,6 +369,10 @@ static void load_part(int p, int n, int full)
     ma_eeprom_read((u32)(n + 4000) << 4, part_name[p], 16);
     for (int i = 0; i < 128; i++)
         part_buf[p][i] &= 0x7F;
+    if (!(part_buf[p][0x65] & 0x40) && part_buf[p][0x02] == 1) {   /* stock Carbon Free Run (argon_master.c) */
+        part_buf[p][0x65] |= 0x40;
+        part_buf[p][0x02] = 0;
+    }
     part_patch[p] = n;
     ma_send_patch(part_buf[p], n / 100, n % 100, p ? FLAG_SLAVE2 : FLAG_SLAVE1);
     if (p == focus) {

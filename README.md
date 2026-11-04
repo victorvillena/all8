@@ -108,23 +108,23 @@ rotated to start on a zero crossing, which only changes its starting phase.
 The output directory holds a complete set: the patched panel and slave plus the stock master. The
 tool only accepts the stock Argon8 3.2 panel and slave images (SHA-256 check).
 
-### `tools/iron.py`: Cobalt8 and Argon8 oscillators and Cobalt8 filters on Carbon8 1.1
+### `tools/iron.py`: Cobalt8 and Argon8 oscillators and filters on Carbon8 1.1
 
 (Called `carbon_cobalt.py` before the Argon oscillators were added, 2026-11-03.)
 
 > **Status:** the oscillators work on hardware (Argon8 unit crossflashed to Carbon, 2026-10-21). Builds
 > before 2026-10-21 killed the sound engine as soon as a Cobalt Core was selected (uninitialised RAM, see
-> NOTES.md, "Cobalt oscillators on Carbon"); rebuild any set made earlier. The filters (2026-10-29) are
-> checked in emulation only, not yet on hardware.
+> NOTES.md, "Cobalt oscillators on Carbon"); rebuild any set made earlier. The filters (Cobalt 2026-10-29,
+> Argon 2026-11-04) and the Distortion / Free Run change are checked in emulation only, not yet on hardware.
 
 Builds a Carbon8 1.1 set in which the 40 Cobalt8 2.1 oscillator algorithms and Argon8 3.2's oscillators (its
 36 wavetable banks, PWM and three noises) are extra oscillator types (Cores), Argon's OscMod modes are extra
-XCore modes, and the four Cobalt8 filters Carbon lacks are extra filter types:
+XCore modes, and the four Cobalt8 filters Carbon lacks and Argon8's eight filters are extra filter types:
 
 ```bash
 python3 tools/iron.py build firmwares/carbon firmwares/cobalt firmwares/argon out/
 python3 tools/iron.py cores      # type number of each Cobalt algorithm and Argon oscillator
-python3 tools/iron.py filters    # Type number of each Cobalt filter
+python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
 ```
 
 - Cores 0–55 are Carbon's own. Cores 56–95 are Cobalt's algorithms in Cobalt's order (56 VA Sweep …
@@ -206,7 +206,7 @@ python3 tools/iron.py filters    # Type number of each Cobalt filter
   bit 5 = Osc2), so saved patches and SysEx dumps stay 7-bit; stock patches have those bits clear. Over MIDI,
   CC 62 / 63 still select types 0–127, and types 128–135 go out and come in as NRPN 36:15 (Osc1) / 36:16
   (Osc2) with CC 6 = bit 7 and CC 38 = bits 0–6. The patched MODALapp doesn't know types above 95 yet.
-- The slave image is now 949 KB of the slaves' 1 MB flash (they are ATSAMV70Q20, see NOTES.md). Earlier
+- The slave image is now 962 KB of the slaves' 1 MB flash (they are ATSAMV70Q20, see NOTES.md). Earlier
   Iron slaves were 605 KB; that the update path takes the larger image is not yet checked on hardware.
 - Filter Types 0–33 are Carbon's own. Types 34–37 are Cobalt's **Reso LP**, **Balanced LP**, **Balanced HP**
   and **Balanced Phase**, named as on the Cobalt8. Cutoff, Reso, Warp (Cobalt's Morph; titled "Morph" on
@@ -216,6 +216,29 @@ python3 tools/iron.py filters    # Type number of each Cobalt filter
   setting 0 isn't reachable on these types, just as on Carbon's own.
 - The Cobalt filters run at their own gain: in their passband, Balanced HP is about 7.5 dB and Reso LP
   about 2 dB quieter than Carbon's L modes.
+- Types 38–45 are Argon's **Standard**, **Standard Notch**, **Classic**, **Classic Notch**, **Ladder**,
+  **Ladder Hybrid**, **Ladder Phaser** and **Sallen-Key**, named as on the Argon8, with the Argon8's
+  graphs. Warp is Argon's Morph on them (titled "Morph"). Cutoff, Reso, Warp, their mod destinations,
+  the filter envelope, key tracking, Cutoff Scaling and Vintage drive them through Carbon's own filter
+  front end (in C); Cutoff's knob scale is the Argon8's.
+- A new **Distortion** entry follows Warp in the Filter menu (patch +0x02, MIDI NRPN 36:17, value in
+  CC 38). It does what the Argon8's Distortion does: a drive into the filter on the three Ladders and
+  the Sallen-Key, a saturator after the filter on Standard and Classic (less of it on voices above
+  450 Hz, as on the Argon8). It has no effect on the other types and isn't a mod destination.
+- **Free Run** moved from +0x02 to bit 6 of XCore's byte (+0x65) to make room. It works as before (Osc
+  menu, Patch+XMod, MIDI). A stock Carbon patch with Free Run on (+0x02 = 1, that bit clear) loads as
+  Free Run on and Distortion 0; the one patch this misreads is an Iron patch saved with Free Run off and
+  Distortion exactly 1, which loads with Free Run on and Distortion 0.
+- The Argon filters are Argon's algorithms ported to C and run at Carbon's 96 kHz (Classic at 48 kHz).
+  Against the Argon8's own filters in emulation, at the same settings: frequency response within
+  0.2–0.6 dB RMS from 50 Hz to 10 kHz (up to ~1.4 dB at 10 kHz, where the rates differ), harmonics with
+  Distortion within ~1 dB. Argon's own quirks are kept (Morph 127 is 0.986, not 1; Standard's cutoff
+  settles slightly low). One isn't: Argon's ladders feed their first half-step the current sample instead
+  of the mean they compute, which Iron replaces with Carbon's true 96 kHz sample.
+- Their CPU cost is within the range of Carbon's own filters (138k–168k instructions per block, against
+  144k for the L modes and 176k for SVF).
+- The patched MODALapp doesn't know filter Types 38–45 or Distortion, and still reads patch byte +0x02 as
+  Free Run (its Free Run control itself works, as ID 0xC3).
 
 **Multi (replaces the sequencer).** By default the set also gets a 2-part multitimbral mode. Build with
 `--no-multi` to keep the sequencer instead:

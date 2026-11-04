@@ -5,8 +5,11 @@
  * for osc 2. The panel sends the bit as ID 0xDA / 0xDB (value 0 / 1) before the type itself, and
  * never sends those bits with XCore (ID 0xC6), so:
  *   am_cc_in     0x44027C parameter received from the panel: 0xDA / 0xDB set the bit in the edit
- *                buffer and go on to the slaves; XCore edits get the edit buffer's bits added, so the
- *                stored byte and the slaves keep them
+ *                buffer and go on to the slaves; XCore edits get the edit buffer's bits added (the type
+ *                bits and Free Run, bit 6), so the stored byte and the slaves keep them
+ *   am_apply     0x440980 patch apply: a stock Carbon patch keeps Free Run at +0x02 (0 / 1), where Iron
+ *                keeps Distortion; +0x02 = 1 with bit 6 of +0x65 clear is read as Free Run on, Distortion 0
+ *                (the record is changed in place when it is in RAM, else applied from a copy)
  *   am_preview   the 128-point wave the panel draws, for types 96..135: Argon's own preview table
  *                (Argon8 3.2 panel 0x44AAA8: 36 banks x 5 waves, then the noises' entries 37..39),
  *                crossfaded by Contour as Argon's panel does (wave c = Contour >> 5, weight
@@ -27,6 +30,7 @@ typedef uint64_t u64;
 #define ID_XCORE    0xC6
 #define ID_HI1      0xDA
 #define ID_HI2      0xDB
+#define FREE_RUN_BIT 0x40                                 /* Free Run in +0x65 (stock Carbon: +0x02) */
 #define FIRST_ARGON 96
 #define N_BANKS     36
 #define FIRST_X2    (FIRST_ARGON + N_BANKS)              /* 132 PWM, 133..135 the noises */
@@ -34,6 +38,7 @@ typedef uint64_t u64;
 
 extern volatile u8 am_edit[128];                          /* 0x2043B9E4 */
 extern void am_orig_cc_in(int port, u8 *msg);
+extern int am_orig_apply(const u8 *record);
 extern void am_cc_send(int ch, int id, int val, int flags); /* 0x42AF48 */
 extern const u8 am_waves[N_ENTRIES][5][128];
 extern void am_wavmod(float *buf, int len, int mode);    /* Argon8 panel 0x418AA0, copied */
@@ -83,8 +88,26 @@ void am_cc_in(int port, u8 *msg)
         return;
     }
     if (id == ID_XCORE)
-        msg[2] = (u8)((am_edit[0x65] & 0x30) | (msg[2] & 0x0F));
+        msg[2] = (u8)((am_edit[0x65] & (0x30 | FREE_RUN_BIT)) | (msg[2] & 0x0F));
     am_orig_cc_in(port, msg);
+}
+
+int am_apply(const u8 *record)
+{
+    if ((record[0x65] & FREE_RUN_BIT) || record[0x02] != 1)
+        return am_orig_apply(record);
+    if ((uintptr_t)record >= 0x20000000u) {
+        u8 *w = (u8 *)(uintptr_t)record;
+        w[0x65] |= FREE_RUN_BIT;
+        w[0x02] = 0;
+        return am_orig_apply(record);
+    }
+    u8 copy[128];
+    for (int i = 0; i < 128; i++)
+        copy[i] = record[i];
+    copy[0x65] |= FREE_RUN_BIT;
+    copy[0x02] = 0;
+    return am_orig_apply(copy);
 }
 
 void am_preview(u8 *out, int type, int osc)

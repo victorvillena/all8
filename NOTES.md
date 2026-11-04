@@ -200,6 +200,9 @@ field: `min` is the bit position. The ID → offset mapping comes from each mast
 | **+67** | **free**: ID 0xB7 is written by the master setter only, never read | = | = |
 | +68–+7F | mod matrix: 8 slots × 3 bytes (Source/Dest/Depth, IDs 0x58–0x73) | = | = |
 
+- **Iron** (`tools/iron.py`) changes Carbon's layout in three places. +0x02 is Distortion (ID 0xC1, Argon
+  filters). +0x65 holds XCore (bits 0–3), the oscillator types' bit 7 (bits 4/5) and Free Run (bit 6,
+  ID 0xC3). +0x66/+0x67 are Param B. See "Argon filters on Iron" for how stock patches' Free Run is read.
 - **+0x66 is free in all three.** No master or slave code reads or writes it through the edit-buffer base.
   It is still saved, so stock patches hold 0 there.
 - **+0x67 is usable** (checked on Carbon 1.1; Argon and Cobalt have the same setter case):
@@ -798,7 +801,7 @@ OscMod on Iron" below). Not ported: Spread.
   the 60 stored waves, the FFT instance 0x49366C and its twiddle/bit-reversal tables, whose two pointers are
   relocated too), and bank 0x1B's samples from the `.data` image (RAM 0x204005E8–0x20402DEC, never written).
   All at the same address mod 16, from 0x4AA000 (the glue's text before it, 8 KB since the PWM and noises);
-  the image ends 0x4F5A00 (then the OscMod glue, to 0x4F7C00: 33 KB left).
+  the image ends 0x4F5A00 (then the OscMod glue, to 0x4F7C00; the Argon filters follow, to 0x4FAAB0: 21 KB left).
 - Literals: 359 words in the copied code point into these ranges or into the code's RAM (builder spectrum
   0x20403920, complex buffer 0x2040A17C, wave buffer 0x2040C9C0, WavMod scratch 0x2040DA78, mode per osc
   0x2040A0D4, mapped to 0x20431AB0+). A by-value scan over the copies finds exactly the traced set plus two
@@ -1268,6 +1271,303 @@ SVF (Carbon 0–1) and the 25 L modes (Carbon 8–32, identical mix table).
   0x2000773F). A stub sends 34–37 to them and resumes at 0x4244BC. In 60 random patches they matched
   Cobalt's output.
 
+## Argon filters compared with Carbon and Cobalt (2026-11-03)
+
+Question: which Argon filter types could be served by an engine Iron already has, and is Argon's
+pre-filter drive the same as the Carbon/Cobalt filter drive? Method: reading the decompiled engines,
+then running them in emulation. Argon: the block function's filter section, from 0x44305A (after the
+oscillator render) to 0x4430E6 (where all types leave float output at sp+0x458…). This needs r6 = 0,
+r4 = patch, and the inits 0x433F88 / 0x439658, plus voice index v at word 0x1D of each float-engine
+state (0x20414E84 + 0x78·v). Carbon: the wrappers 0x424CFD / 0x423409 on a 96 kHz buffer. Parameters
+go through each slave's setter (Argon 0x44796C, Carbon 0x429720), with Note>Cutoff and AftT>Cutoff at
+64. With no note state, the keytrack path only works at the neutral setting. Small-signal impulse
+responses were compared on a 40 Hz–16 kHz log grid: Carbon's Cutoff/Reso (and Warp for SVF) were
+fitted to each Argon setting, and the result is the RMS / max dB difference after removing the level
+offset. The cutoff smoothers need about 100 blocks to settle (Carbon 0.9995 per sample); fewer blocks
+smear the steep slopes.
+
+*Correction (2026-11-04):* Carbon's 96 kHz test input was first made by FFT zero-padding, which wraps
+part of an impulse's pre-ringing to the end of the buffer. That made every Carbon-side response 2–3 dB
+too low and gave steep high-passes a false low-frequency floor. Re-measured with a windowed-sinc
+interpolator and the impulse inside the buffer: Carbon's L 24dB LP is within 0.4 dB of the level of
+Argon's Ladder at Morph 0, and Carbon's L 24dB HP falls at 24 dB/oct (−75 dB at 40 Hz with a ~1 kHz
+cutoff). The level and floor statements below are corrected. The RMS shape figures were taken after
+removing the level offset, and the drive results came from sines; both stand.
+
+**Argon setter IDs.** 0x21 Morph → +0x17 and 0x2040A14E (<<8); 0x22 Cutoff → +0x18 and 0x2040A136;
+0x23 Reso → +0x19 and 0x2040A150; 0xC5 Cutoff Scaling → +0x65 and the flag 0x2040C9A4; Distortion
+(0x0C) → +0x02, smoothed into 0x2040A15C each block. Mod slot 0x3C is Distortion's destination.
+
+**What each Argon type is.**
+
+| Argon type | engine | structure | where Distortion acts |
+|---|---|---|---|
+| 0 Standard, 1 Standard Notch | 0x4340B8 | Chamberlin SVF in 32-bit fixed point, 2× (half-sample average), outputs soft-clipped `1.5x − 0.5x³`. Morph crossfades LP → BP → HP (Notch instead of BP on type 1). | after the filter (0x43FD5C) |
+| 2 Classic, 3 Classic Notch | 0x4396D8 | trapezoidal SVF, float, 1× (44.1 kHz), int16 in/out. BP state clipped to ±1, then a cubic. Same LP → BP/Notch → HP crossfade. | after the filter (0x43FD5C) |
+| 4 Ladder | 0x43BD68 | the "L" ladder core, see below. Mix: Morph < ½ fades y4 → y2 − 2y3 + y4; ≥ ½ fades on to u − 4y1 + 6y2 − 4y3 + y4. | input of the ladder |
+| 5 Ladder Hybrid | 0x43DD80 | same core. Mix fades (0, −1, 2, −2, 0) → (1, −3, 4, −2, 0) with Morph. | input of the ladder |
+| 6 Ladder Phaser | 0x43CDC0 | same core. Mix (1, −4 + m, 6, −4, 0); y4 is only used in the feedback. | input of the ladder |
+| 7 Sallen-Key | 0x43ED98 | 2-pole Sallen-Key: a one-pole stage, then a second stage with saturated feedback through a one-pole. 2× with the same 16-tap FIR, output × 1.25. Morph fades LP2 → u − 2·y. | input of the filter |
+
+Mix vectors are (u, y1, y2, y3, y4), where u is the ladder input after feedback, as in Carbon's L table.
+
+**The three Argon ladders are Carbon's/Cobalt's L engine.** Same code shape, line for line:
+- the 4-pole TPT ladder, G = g/(1+g), with the feedback solved through G⁴;
+- run 2× per input sample, the first half fed (x + previous x)/2;
+- feedback k·(0.75 − y4²/16) for |y4| < 2, k/|y4| beyond. This is the only nonlinearity: the stages
+  are linear;
+- the same 16-tap symmetric decimator;
+- an output gain table indexed by drive.
+
+The differences:
+- the mix row: Argon computes it from Morph per sample; L takes a fixed row per type;
+- the resonance scale: Argon 5.6248 + 0.46·d (Ladder) or 5.6265 + 0.378·d (Hybrid, Phaser); Carbon and
+  Cobalt 4.3 × 1.38 = 5.934. In the fits Argon Reso r ≈ Carbon r − (0…20);
+- the input: Carbon adds +0.1 DC and clips |x| at 4; Argon does neither;
+- the drive constants (below);
+- the rate: Argon 2 × 44.1 kHz, Carbon real 2 × 48 kHz.
+
+Exact formula matches with L rows:
+
+| Argon setting | L row | measured (rms dB) |
+|---|---|---|
+| Ladder, Morph 0 | L 24dB LP | 0.25–0.9, same level within 0.4 dB |
+| Ladder, Morph ½ | L 12dB/12dB BP ÷ 4 | — |
+| Ladder, Morph 1 | L 24dB HP | — |
+| Hybrid, Morph 0 | L BP+Notch | 0.9–1.8 |
+| Hybrid, Morph 1 | L HP+Notch | 0.9–1.8 |
+| Phaser, Morph 0 | L Notch Alt | 0.6–1.4 |
+
+- The max errors (8–17 dB) sit in the notches, where a fraction of a step of cutoff mismatch counts.
+- The Morph ½ and Morph 1 rows can't be reached on Argon itself. Argon smooths Cutoff, Reso, Morph and
+  Distortion with `s = (s·0xFE0B + v·0x1F400) >> 16`. The truncation makes it settle below the target:
+  64 → 16221 (0.495), 127 → 32317 (0.986).
+- So Ladder at Morph 64 keeps an LP4 residue about −40 dB below its BP, which shows as a notch and an
+  LP floor below the band. At Morph 127 it keeps a BP residue about −31 dB down, so its HP flattens to
+  12 dB/oct far below cutoff.
+- Nothing else in Carbon or Cobalt matches the Phaser at Morph > 0. Adj Phaser and Balanced Phase use
+  `x − 4y1 + 4(w²+2)y2 …`; their best fits are 3.4–9.7 dB rms off.
+
+**Standard / Classic vs Carbon SVF LP/BP/HP and SVF LP/Notch/HP (types 0, 1).** These are the same kind
+of filter (2-pole multimode, crossfade LP → BP or Notch → HP), but not the same algorithm.
+- With Cutoff, Reso and Warp fitted, the small-signal match is 0.35–1.5 dB rms over most settings.
+  The HP end with resonance is worse: Standard 4.9–6.6, Standard Notch 2.3–5.6, Classic Notch 3.1.
+- Knob mappings differ. Argon Reso 0 ≈ Carbon Reso 21–58, and Argon's Morph positions don't line up
+  with Warp. Standard loses up to 12 dB of passband at high Reso (sine, Reso 115: −12.4 dB; Carbon's SVF
+  −1.5 dB).
+- They distort differently. At Reso 115, 110 Hz, amplitude 0.7, Standard's H3 is −56 dB and Classic's
+  −96 dB; Carbon SVF is −90 to −94 dB.
+- Their Distortion is a separate per-voice shaper after the filter, which Carbon doesn't have:
+  0x43FD5C, 794 bytes, int16. It is `y = x·(A+1)/(A·|x|+1) · g(A)` with A = Distortion·16 (pre-gain
+  1–17, +20.6 dB small signal at 127) and g from 0x45DC1C (0.977 → 0.629). The amount is reduced for
+  voices above 450 Hz.
+
+**Sallen-Key: no counterpart.**
+- At Morph 0, small signal, it is a plain 12 dB LP: Carbon SVF LP, Dual LP or L 12dB LP fit within
+  0.14–0.7 dB rms (L 12dB LP is worse with resonance: 1.3–3.6).
+- Its Morph end (u − 2y) matches nothing: 4–8 dB rms against L 12dB HP and SVF HP.
+- It saturates far more than Carbon's SVF at the same tuning: H3 −45 dB vs −90 dB at Reso 115,
+  amplitude 0.7.
+
+**Drive.**
+- Pre-filter drive exists only on the float types (Ladder, Hybrid, Phaser, Sallen-Key). On Standard and
+  Classic, Distortion acts after the filter.
+- On Carbon and Cobalt, only the L modes have a filter drive (Warp, titled "Drive"). Carbon's and
+  Cobalt's L drive are identical: constants 5.65 and 0.1, and the same gain table (Cobalt 0x44AB10 =
+  Carbon 0x441068, apart from a guard entry).
+
+Argon ladders vs L modes:
+
+| | Argon Ladder / Hybrid / Phaser | Carbon / Cobalt L modes |
+|---|---|---|
+| ladder input | x·(1 + 6d) | (clip(x, ±4) + 0.1)·(1 + 5.65w) |
+| output gain (table) | 1/(1 + 2.8d) (0x45DF20) | 1/(1 + 1.4125w) |
+| resonance | grows with drive (+8% / +6.7%) | independent of drive |
+
+- Both put the gain at the input of the feedback loop, and the feedback saturator is the only
+  nonlinearity. So **at Reso 0 neither drive distorts: it only changes level**.
+- Measured small-signal level at full drive: Argon +5.0 dB, Carbon +8.6 dB (formula +5.3 / +8.8).
+- With Reso 100 at the same tuning, 110 Hz, the odd harmonics agree within 0.5 dB at every drive (H3
+  −50.6 / −50.6 dB at amplitude 0.25 and full drive; −30.4 / −29.9 at 0.7).
+- Carbon adds even harmonics and DC from its +0.1 offset (H2 −44 dB at 0.25 and full drive, H4/H6 at
+  higher levels). Argon has none (H2 at the −85 dB floor).
+- Verdict: the same drive, apart from Carbon's offset, its stronger level rise and Argon's resonance
+  boost.
+
+Sallen-Key's drive is a different law: input × (0.7 + 1.8d), which is −3 dB at 0 and about +8 dB at
+127 (measured −4.0 → +7.0 dB), with no output compensation and a fixed resonance (2.76·reso).
+
+**What this meant for Iron.** See the next section for what was built. Reusing Carbon's L engine for the
+ladders was dropped: it would still need Morph per sample, the drive → resonance coupling, Distortion
+from +0x02 instead of Warp, and four of its constants changed, which leaves almost nothing reused. The
+ladders share one core in C instead, next to Carbon's front end in C.
+
+## Argon filters on Iron (types 38–45, `tools/glue/argon_filter.c`, 2026-11-04)
+
+Status: checked in emulation (unicorn) only, not on hardware.
+
+**Types and controls.**
+- 38 Standard, 39 Standard Notch, 40 Classic, 41 Classic Notch, 42 Ladder, 43 Ladder Hybrid,
+  44 Ladder Phaser, 45 Sallen-Key (Argon types 0–7).
+- Warp is Argon's Morph (titled "Morph": the panel's `type − 8 ≤ 24` test already gives that).
+- Distortion is new: ID 0xC1, patch +0x02, NRPN 36:17, Filter menu after Warp.
+- Free Run moved to bit 6 of +0x65 to free +0x02 (below).
+
+**Slave.**
+- The glue (9.5 KB) sits after the OscMod glue, then Argon's tables (8, 2.7 KB). Its .bss (2 KB) is after
+  OscMod's first history buffer, in the Argon scratch RAM.
+- The filter dispatch literal (types > 7) points at `af_filter_block`. Types below 38 go on to
+  `cobalt_filter_block` and from there to Carbon's wrapper. Type clamp 45.
+- The image is 961,536 bytes and ends at 0x4FAAB0, leaving 21 KB.
+
+**Front end.** `front_end()` is Carbon's L engine 0x421C70 up to its ladder, in C: cutoff knob smoother
+(0.9995), AftT>Cutoff, Vintage, the per-sample input 0x20406728 (envelope), the cutoff / reso / warp mod
+paths, key tracking with its log2 polynomial and Cutoff Scaling, and the glide state it advances. Reso
+and Warp use the wrapper's 0.99 ramps. All globals are checked against the engine's literal pool at
+build time (`CarbonSlave.FILTER_LITERALS`).
+- Checked: a test build adds Carbon's own ladder (its constants and mix rows) to the same front end. Over
+  24 random states (patch, flags, routing, ctrl and audio mod buffers, aftertouch, Vintage, key tracking,
+  envelope) it matched Carbon's wrapper 0x423409 within 1e-6 relative, including the glide state.
+- One change for the Argon types: the Cutoff knob uses Argon's scale (`Cutoff << 8` / 32767, 127 → 1)
+  instead of `/ 127`. Carbon's is up to 0.8 semitone higher at the top.
+
+**Coefficients.**
+- Every Argon table is `tan(2πf/fs)` at its engine's rate: 0x4709BC at 88.2 kHz, 0x486B18 (Classic) at
+  44.1 kHz. Carbon's 0x449850 is the same frequencies at 96 kHz. Verified to 4–5 digits.
+- Ladders and Sallen-Key use Carbon's g directly.
+- Classic, at 48 kHz, uses `tan(2·atan g)`, capped at 5.7113 as Argon's table is.
+- Standard's F table 0x45C0F0 is `sin(2πf/fs)`, converted to Q31, so it uses `g / √(1+g²)`. Its cap
+  (F = 0.5, i.e. f = 7350 Hz in Argon's units) becomes the same frequency at 96 kHz.
+
+**Cores** (Argon addresses):
+
+| core | Argon | port |
+|---|---|---|
+| Ladder / Hybrid / Phaser | 0x43BD68 / 0x43DD80 / 0x43CDC0 | shared code; per-type mix and reso scale (5.6248 + 0.46d, or 5.6265 + 0.378d); drive (1 + 6d); gain table 0x45DF20 |
+| Sallen-Key | 0x43ED98 | input × (0.7 + 1.8d), k = 2.76·reso, output × 1.25 |
+| Classic | 0x4396D8 | 1× at 48 kHz on the 96 kHz buffer decimated with the 16-tap FIR; reso curve 1 − (1 − r)², ×(1 − 0.293r) and ×32000 into int16 units, clamped as Argon stores it |
+| Standard | 0x4340B8 | the fixed-point loop as Argon has it: 25-bit state saturation, the 1.5x − 0.5x³ shaper, reso tables 0x486614 / 0x47DA0C / 0x47DB10, morph tables 0x47231C / 0x458FEC / 0x46DC30, its 563/32204 integer smoothers |
+| Distortion stage | 0x43FD5C | after Standard and Classic: integer smoothers 250/32517, gain table 0x45DC1C |
+
+- All 2× cores take Carbon's two 96 kHz samples and decimate with Argon's FIR (the same taps as Carbon's).
+- The Distortion stage's reduction above 450 Hz uses the voice's key-tracked pitch (key tracking
+  `A·C`). Argon weights osc 1 and osc 2 by Mix, and its osc 2 branch tests osc 2's pitch but computes the
+  factor from osc 1's (an Argon bug), so one pitch is as faithful as it gets.
+- A type change clears the filter states, as Argon's type change does.
+
+**Argon quirks reproduced.**
+- `argon_scale()`: Argon's `(s·0xFE0B + v·0x1F400) >> 16` smoother settles at `255.49v − 130.8`, so
+  Morph 127 is 0.986 and 64 is 0.495. It applies to Reso, Morph and Distortion in the ladders and the
+  Sallen-Key, and to Reso and Morph in Classic.
+- Standard's integer cutoff smoother settles at `0.998x − 130.8`, about 0.7 semitone low.
+- Standard's reso and morph integers settle one below `byte << 8`. This picks the table entries at
+  boundaries.
+
+**One Argon bug not reproduced.** Its ladders compute `(x[n−1] + x[n]) / 2` for the first half-step,
+but their unsaturated branch overwrites it and uses `x[n]`, so the ladder sees each sample twice. Iron
+gives every branch Carbon's true 96 kHz sample. A test-only switch (`AF_ARGON_INPUT`) reproduces it.
+
+**Checks** (all in emulation):
+- *Cores against Argon's filter section, same settled controls and input.*
+  - Ladders and Sallen-Key: 1e-4 relative at low resonance, 0.1–0.9% at high resonance and self-oscillation.
+  - Classic: 3e-4 to 2.5e-3 RMS.
+  - Standard: 3e-4 to 6e-3 RMS.
+  - Two traps: Argon's controls need about 1,500 blocks to settle (per-block smoothers 0.96 and 0.98),
+    and self-oscillating states carry over between cases unless cleared.
+- *Built slave against Argon, at the same knob values.*
+  - Multitone of 20 sines from 50 Hz to 10 kHz, 32k-point, small signal, 7 settings per type: Iron − Argon
+    is 0.16–0.6 dB RMS. The maximum is 0.3–1.4 dB, mostly at 10 kHz, where the rates differ (96 vs
+    88.2 kHz, and Argon's held input).
+  - Exceptions: Ladder and Phaser at Morph 127 with Reso 90 differ deep in the stopband, at Argon's
+    int16 noise floor.
+  - Harmonics, 110 Hz at 0.5, Distortion 0 / 64 / 127: H1 within 0.1–0.5 dB; H3–H7 within 0.3–1.4 dB
+    where above the noise floor.
+  - Sines at 40 / 100 / 400 Hz: within 0.03 dB.
+- *Robustness.* 720 blocks of random types (Carbon, Cobalt, Argon), settings, mod states and input up
+  to ±4: no non-finite output.
+  - Peaks of 20 on the Phaser and Hybrid at ±4 white noise with high drive (their high-pass-like mixes).
+    Carbon's L reaches 12 on the same input.
+  - Argon never sees more than ±1 at its filters (int16 oscillator buffers); Carbon's oscillator sum can.
+- *Regressions.* The panel, knob and wave tests and the master tests give the same output as before in
+  both builds.
+- *CPU* (instructions per block, 4 voices):
+
+  | type | instructions |
+  |---|---|
+  | Standard | 168k |
+  | Classic | 138k |
+  | Ladders | 156–161k |
+  | Sallen-Key | 138k |
+  | Carbon L | 144k |
+  | Carbon SVF | 176k |
+  | Carbon Dual | 99k |
+  | Cobalt Reso LP | 104k |
+
+**Free Run and Distortion.**
+- *Slave.*
+  - `ar_setter` (argon_glue.c): 0xC1 stores +0x02; 0xC3 and XCore's bit 6 set `ar_free_run`.
+  - The note-on test 0x41ED8C (`ldrb r3,[r4,#2] ; cmp r3,#0`) becomes a `bl` to a stub reading
+    `ar_free_run`.
+  - The offset → ID table maps +0x02 to 0xC1.
+- *Master.*
+  - Setter table: 0xC1 → stub storing +0x02. 0xC3 → stub setting or clearing +0x65 bit 6 (it was
+    0x431772: clamp, then store +0x02).
+  - XCore stub and `am_cc_in` keep bits 4–6.
+  - Offset → ID table: +0x02 → 0xC1.
+  - Last-value getter 0x43DFE8: 0xC1 → +0x02, 0xC3 → bit 6, 0xC6 → bits 0–3.
+  - Mutate mode of +0x65 → 0. Mode 2 added a random step to the whole byte, which could flip the type
+    bits and now Free Run.
+  - Patch apply 0x440980 is hooked by `am_apply`, chained under the multi's hook: a record with
+    +0x02 = 1 and bit 6 clear (stock Free Run on) becomes bit 6 set, +0x02 = 0. It is changed in place
+    in RAM; a flash record (Init patch 0x44E440) is applied from a copy. The applies' callers then send
+    the edit buffer (`0x42F8D4(0, …)`), so the slaves and the panel get the converted record.
+  - The multi's part loader converts the same way, since it sends its own part buffers to the slaves.
+- *Panel.*
+  - Distortion record after the multi records (index 275, or 267 without multi), group 4.
+  - Filter menu 0x44BB40: Cutoff, Reso, Warp, Distortion, Type, Cutoff Scaling.
+  - Patch receive's offset → ID table 0x4455EC: +0x02 → 0xC1.
+  - All 20 ID switches:
+    - 0xC1 gets a copy of the XMod case at +0x02;
+    - except in the setter's switch, 0xC3 gets a copy of its own case reading +0x65 and `ubfx #6, #1`,
+      and 0xC6 a copy reading +0x65 and `and #0xF`. Three XCore cases fall through into the switch's
+      join code; their copies branch there.
+  - `ap_setter` puts back what the setter's stock cases overwrite: Free Run's store into +0x02 and
+    XCore's whole-byte store into +0x65.
+  - The knob handler's own loads (Patch+XMod 0x435FF6, XCore 0x436972) call small stubs.
+  - NRPN 36:17 ↔ 0xC1; forward table entry 0xC1.
+- *Checked.*
+  - Master: setter, forwarding, getter and apply with five records, both builds. The no-multi apply
+    stops at a peripheral read in its Linked Sequence load, after the patch bytes are applied.
+  - Slave: setters and the note-on reset.
+  - Panel, both builds:
+    - the record and the menu; the Type names 34–45;
+    - setter fix-ups for 0xC3, XCore with and without flag, and 0xC1;
+    - the encoder on Free Run (toggles bit 6, stops at 1), XCore (keeps bit 6) and Distortion;
+    - patch receive (+0x02 = 77, +0x65 = 0x43);
+    - NRPN 36:17 in and out.
+    The one unmapped access in that test (0x4168F0, at patch receive) also happens on the stock panel
+    with the same record.
+- *Not checked.* The whole chain on hardware.
+
+**Panel graph.** Argon's renderers 0x41AB28–0x41B9DC (types 0/2/7, 1/3, 4, 5, 6) are copied with
+30 literals relocated:
+
+| Argon | Carbon |
+|---|---|
+| patch 0x2000E3A8 | 0x2000D528 |
+| cutoff table 0x449704 | 0x4467C4 (identical) |
+| graph buffer 0x200076E3 | 0x2000773F |
+| f2d / dmul / d2f helpers | Carbon's identical copies |
+
+Sallen-Key's `cmp r0,#7` (0x41AB52) becomes 45. Type names come from Argon's panel strings. The graph
+and name stubs now cover 34–45.
+
+**Limits.**
+- The patched MODALapp knows neither types 38–45 nor Distortion, and reads +0x02 as Free Run. Its Free
+  Run control works (ID 0xC3). What to change: "To do: the patcher for Iron's Argon features".
+- Distortion has no mod destination (Argon's slot 0x3C).
+- An Iron patch saved with Free Run off and Distortion exactly 1 loads as Free Run on, Distortion 0.
+
 ## Multi: 2-part multitimbral mode on Carbon (`tools/iron.py`)
 
 Carbon 1.1 addresses. The multi replaces the sequencer; `--no-multi` leaves it out.
@@ -1660,6 +1960,115 @@ It puts the new name, followed by a copy of "CA8", in the zero padding at the en
 - Not converted: LFO Shape modulation steps through 7 waveforms on Cobalt and 15 on Carbon, so a mod slot on a
   Shape destination sweeps different shapes. The S&H waveforms are matched by kind only. Mix modulation needs
   a free slot to keep both directions. Allowed source/destination pairs (Argon has a table) weren't compared.
+
+### To do: the patcher for Iron's Argon features (2026-11-04)
+
+The patcher covers Iron as of 2026-10-31: Cores 56–95, filter Types 34–37, Param B, the multi and Cobalt
+import. Since then Iron has added:
+- types 96–135 (Argon banks, PWM, noises), with bit 7 in +0x65;
+- XCore 6–11 (OscMod);
+- filter Types 38–45;
+- Distortion at +0x02;
+- Free Run moved to bit 6 of +0x65.
+
+None of these was looked into in the app beyond what is noted here. Item 1 shows wrong values today; the
+others are missing controls, in rough order of use.
+
+**1. Patch dump decode (wrong today).** A `1D 02` dump is decoded by 0x100BFAA00 through the offset → ID
+table 0x101B71E40, one ID per byte. Read from the stock 3.0 (51) arm64 slice: +0x02 → 0xC3 (Free Run),
++0x65 → 0xC6 (XCore), +0x31/+0x32 → 0x3E/0x3F (Osc Cores), +0x33 → 0x2A (Type).
+- +0x02 now holds Distortion, so after a dump the editor's Free Run shows On whenever Distortion ≥ 1. The
+  real Free Run (bit 6 of +0x65) is never shown from a dump.
+- +0x65 goes to XCore whole, so with Free Run on or a type ≥ 128 the XCore menu gets 16–127. What it
+  does with that (clamp or wrap) isn't checked.
+- Types ≥ 128 lose bit 7: type 130 shows as Core 2.
+- The fix needs code, not a table edit. A stub in the decoder should:
+  - send +0x02 as 0xC1;
+  - split +0x65 into XCore (bits 0–3) and Free Run (bit 6, as 0xC3);
+  - add bits 4/5 as bit 7 of +0x31/+0x32.
+- Values that arrive live (panel edits, the `64 01 03` dump of CCs and NRPNs) are already split by Iron's
+  panel: XCore is bits 0–3, Free Run is bit 6 on NRPN 36:9. Only dumps are affected.
+- The app's own Free Run control sends 0xC3 (36:9), which Iron's master turns into bit 6, so it works.
+- With an Iron older than 2026-11-04 (+0x02 still Free Run), this fix would be wrong. It needs its own
+  feature flag.
+
+**2. Types 96–135** (Argon banks, PWM, Clocked / Sine / Square Noise). The editor stops at 95.
+- Names: the Core-list hook (`bl 0x101177420`, 56 + 40 entries) needs Argon's 40 names after the Cobalt ones,
+  in Iron's order: 36 banks (96 VA … 131 Retro 2), then PWM, Clocked Noise, Sine Noise, Square Noise. The
+  bank names are probably in the app's Argon editor lists (not looked for); otherwise they go in the stub.
+  Check that the Carbon device's value-to-text (0x100BFCBAC), which reads its own copy of the list, is
+  covered too.
+- Range: the parameter tree allows only 0–127 for Osc1Core / Osc2Core (0x100AA5BE0). It needs 0–135.
+- MIDI out: CC 62/63 carry only 0–127. 0–127 can stay on CC 62/63, since Iron clears bit 7 on them. Types
+  128–135 must go as NRPN 36:15 / 36:16 (CC 6 = bit 7, CC 38 = bits 0–6).
+- MIDI in: Iron's panel sends a type ≥ 128 in two parts: ID 0xDA/0xDB (→ NRPN 36:15/16 with data MSB 1),
+  then the type's own ID 0x3E/0x3F (CC 62/63, bits 0–6). The stock app would show only the low bits.
+  - Capture the exact bytes first, in the panel emulator from 0x42542C.
+  - The receive stub then needs the oscillator section's 99/98 tracking (the Param B stub) extended to
+    36:15/16, with the flag applied to the next CC 62/63.
+- Labels: Contour is titled "Wave" on 96–135. Param B is titled "WavMod" on the banks and Square Noise, and
+  does nothing on PWM, Clocked and Sine Noise. Optional: WavMod value names (Off, Derez 1 … Sign Sub; 33
+  values spread over 0–127) instead of a number.
+- Waveform: every graph builds three renderers; mode 1 is Cobalt, mode 2 Carbon. Mode 0 (+0x5130) is
+  presumably Argon's, but that isn't checked. A stub like the Cobalt one in front of 0x100DD02AC would hand
+  Cores ≥ 96 to it, with the bank (Core − 96), Wave = Contour and WavMod = Param B. Find how the Argon
+  editor numbers PWM and the noises (Osc2-only types on the Argon8), and which graph parameter slots it reads.
+
+**3. XCore 6–11** (OscMod).
+- The XCore list (one of the header's `static const char *[]` lists after the Contour names, 6 entries)
+  needs 6 more names: Phase Mod, Hard Sync, Wind Sync, Poly Shaper (Iron's name; Argon's is "Shaper"),
+  Inverter, Sync RM. "Phase Mod", "Wind Sync" and "Sync RM" each appear once in the binary.
+- Range 0–5 → 0–11 (slider and parameter tree; not checked where it is set). XCore travels as ID 0xC6 with
+  values ≤ 11, so MIDI needs nothing.
+
+**4. Filter Types 38–45.**
+- Names: the filter-list stub (replacing `bl 0x10000B604`, 34 + 4 names) needs Argon's 8 in Iron's order:
+  Standard, Standard Notch, Classic, Classic Notch, Ladder, Ladder Hybrid, Ladder Phaser, Sallen-Key. The
+  same compile units build Argon's list (`bl 0x10000B334`), so the stub can take the names from that call's
+  arguments, once its order is checked against Argon's Types 0–7. The Type slider's range follows the list
+  size (0x100981150).
+- Graph: the stub in front of 0x100DBCA80 sends Types ≥ 34 to the Cobalt renderer 0x100DBC93C. 38–45 need
+  Argon's filter drawing. Find the Argon editor's filter graph (another mode of 0x100DBA5E0 or another class)
+  and what its arguments are.
+  - On the synth, Iron's graph uses Argon's panel renderers: types 0/2/7 share one, 1/3 another, and
+    4, 5 and 6 one each.
+  - Map Types 38–45 to Argon's 0–7.
+- Optional: title Warp "Morph" on Types 34–45, as the synth does.
+
+**5. Distortion** (new control: ID 0xC1, NRPN 36:17, value in CC 38, 0–127).
+- Add a knob in the Carbon filter section (constructor 0x10098000C), placed in its grid.
+- Sending: the 0xC1 entry in every copy of the ID → NRPN switch (`NRPN_SWITCHES`), as done for 0xB4/0xB7.
+  0xC1 is inside the switches' 0x80–0xC6 range.
+- Receiving: the editor's router sends CC 99/98/6/38 to only one section (the call at 0x100A02010). The
+  Param B stub added the oscillator section; the filter section needs the same hand-off and 99/98 tracking
+  in its MIDI handler.
+- Patch dumps: +0x02 → 0xC1 (item 1).
+- It only acts on Types 38–45 (drive on 42–45, post-filter saturator on 38–41). The knob could be greyed
+  out elsewhere.
+
+**6. Cobalt import** (`tools/glue/app_import.c`, `convert_cobalt_patch`).
+- Cobalt's +0x02 is Free Run (0–1). The converter leaves it and clears +0x65.
+- Iron's load-time migration (`am_apply`: +0x02 = 1 with bit 6 clear → bit 6 set, +0x02 = 0) turns that
+  into Free Run when the slot is loaded, so imports into slots work.
+- Whether a dump sent straight into the edit buffer goes through that migration isn't checked.
+- The fix: write Iron's layout directly (+0x65 bit 6 = +0x02 ≠ 0, +0x02 = 0) in the C and the Python, then
+  rerun the glue-vs-Python check.
+
+**7. Argon import (new, optional).** Iron now has Argon's oscillators, OscMod, filters and Distortion, so
+Argon8 files (model 0x18), refused today, could be converted like Cobalt's. The mapping to work out:
+- Argon's layout: the table under "Patch storage".
+- Oscillators: swap Osc1 and Osc2 (Argon's OscMod changes Osc1, Iron's XCore changes Osc2). OscMod amount →
+  XMod. Ring Mod / Amp Mod → XCore 0.
+- Types: banks → 96–131, with bit 7 in +0x65 bits 4/5. Argon's Osc2 extras → 132–135.
+- Controls: Wave → Contour, WavMod → Param B (33 values onto 0–127), Mix → the two Levels (as for Cobalt).
+- Filter: Type + 38, Morph → Warp, Distortion stays at +0x02 (same values; Iron applies Argon's scaling).
+- Not mapped yet: Argon has two LFOs, its own mod destination list and Spread (not ported).
+
+**8. Flags and docs.**
+- New features, e.g. `argon-cores` (items 2–3), `argon-filters` (4–5) and one for item 1 (Iron's
+  2026-11-04 layout). Turning off item 1 should also turn off 5.
+- Update the module docstring, `FEATURES`, the README's MODALapp section, and the Iron caveats (README
+  "Types 38–45", NOTES "Argon filters on Iron" limits) once done.
 
 ## Feature differences (first pass: panel UI strings unique to each model)
 

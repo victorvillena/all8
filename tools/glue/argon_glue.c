@@ -32,6 +32,9 @@
  * Types above 127: the type's bit 7 travels separately (IDs 0xDA / 0xDB, and bits 4 / 5 of the
  * XCore byte +0x65 in patches). This file keeps the two bits; the slave's own patch copy keeps
  * the plain XCore mode, so Carbon's combine stage is unchanged.
+ *
+ * Free Run is bit 6 of +0x65 in patches (patch +0x02 holds the Argon filters' Distortion, ID 0xC1):
+ * this file keeps it in ar_free_run, from ID 0xC3 and from XCore's byte, for the note-on test.
  */
 #include <stdint.h>
 #include "argon_x2.h"
@@ -55,6 +58,9 @@
 #define ID_XCORE     0xC6
 #define ID_HI1       0xDA
 #define ID_HI2       0xDB
+#define ID_DIST      0xC1                       /* Distortion: patch +0x02 (Argon filters) */
+#define ID_FREE_RUN  0xC3                       /* Free Run: bit 6 of +0x65 in patches */
+#define FREE_RUN_BIT 0x40
 
 /* ---- Carbon 1.1 slave ---- */
 extern volatile int32_t ca_core[2];
@@ -84,6 +90,7 @@ static volatile uint8_t hi;               /* bit 0: osc 1 type bit 7, bit 1: osc
 static volatile int16_t built[2];         /* bank * 64 + WavMod in the tables, -1 none */
 static volatile uint8_t ready[2];
 static volatile uint32_t magic;
+volatile uint8_t ar_free_run;             /* read by the note-on test (0x41ED8C) instead of +0x02 */
 static struct x2 xs[N_VOICES][2];         /* osc 2 extras, per voice and osc */
 static uint8_t xs_type[N_VOICES][2];      /* the type xs was last used for (0xFF none) */
 static float xs_clock[N_VOICES][2];       /* 44.1 kHz clock: fraction of an Argon sample */
@@ -100,6 +107,7 @@ static const float note_oct[12] = {       /* Argon's note table at notes 0, 12, 
 static void init(void)
 {
     hi = 0;
+    ar_free_run = 0;
     built[0] = built[1] = -1;
     ready[0] = ready[1] = 0;
     for (int v = 0; v < N_VOICES; v++)
@@ -231,7 +239,14 @@ int ar_setter(int id, int val)
         }
         return -1;
     }
+    case ID_DIST:
+        ca_patch[0x02] = (uint8_t)(val & 0x7F);
+        return -1;
+    case ID_FREE_RUN:
+        ar_free_run = val > 0;
+        return -1;
     case ID_XCORE: {
+        ar_free_run = (val & FREE_RUN_BIT) != 0;
         int h = val >> 4 & 3;
         int changed = h ^ hi;
         hi = (uint8_t)h;

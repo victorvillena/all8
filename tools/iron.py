@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build Iron: a Carbon8 1.1 firmware set with the 40 Cobalt8 2.1 oscillator algorithms and the
 Argon8 3.2 oscillators (36 wavetable banks, PWM and three noises) as extra oscillator types, and the four
-Cobalt filters Carbon lacks as extra filter types.
+Cobalt filters Carbon lacks and Argon's eight filters as extra filter types.
 
 Cores 0-55 stay Carbon's own. Cores 56-95 are Cobalt's algorithms in Cobalt's order (VA Sweep ...
 Filt Noise). Each oscillator's Contour drives the algorithm's Param A, and a new "Param B" per
@@ -23,8 +23,13 @@ Osc1), with XMod as Argon's OscMod amount; Osc1 is the modulator or the sync sou
 added by its Level. Argon's Ring Mod and Amp Mod are XCore 0 (RM) with the oscillators swapped.
 
 Filter types 0-33 stay Carbon's own. Types 34-37 are Cobalt's Reso LP, Balanced LP, Balanced HP and
-Balanced Phase (Cobalt types 0-3). Cutoff, Reso, Warp (Cobalt's Morph), their mod destinations, key
-tracking, Cutoff Scaling and Vintage drive them as on Carbon's types.
+Balanced Phase (Cobalt types 0-3). Types 38-45 are Argon's Standard, Standard Notch, Classic, Classic
+Notch, Ladder, Ladder Hybrid, Ladder Phaser and Sallen-Key (Argon types 0-7), with Warp as Argon's Morph and
+a new Distortion parameter (patch +0x02, ID 0xC1, Filter menu, NRPN 36:17): Argon's drive into the ladders
+and the Sallen-Key, and its Distortion stage after Standard and Classic. Free Run, which held +0x02, is bit
+6 of XCore's byte +0x65 now (ID 0xC3 as before); a patch with +0x02 = 1 and that bit clear (a stock Carbon
+patch with Free Run on) loads as Free Run on, Distortion 0. Cutoff, Reso, Warp, their mod destinations, key
+tracking, Cutoff Scaling and Vintage drive types 34-45 as on Carbon's types.
 
 How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
   slave   The Cobalt algorithms (0x416B44-0x439490 of the Cobalt slave) and their tables are copied
@@ -38,6 +43,12 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           two tables. Carbon's dispatch for types > 7 goes to the glue, which decimates each voice's
           96 kHz buffer to 48 kHz and runs the engine for types 34-37 (Carbon's own wrapper for the
           rest). The Type clamp goes up to 37.
+          Argon filters (tools/glue/argon_filter.c, NOTES.md "Argon filters on Iron"): Argon's six filter
+          algorithms and its Distortion stage ported to C, run on the 96 kHz voice buffers, with Carbon's
+          own filter front end (cutoff smoother, AftT, Vintage, envelope, key tracking, mod destinations)
+          in C; Argon's coefficient and gain tables copied. The dispatch for types > 7 goes to the glue,
+          which hands types below 38 on to the Cobalt glue. Type clamp 45. Distortion (0xC1) sets +0x02;
+          Free Run (0xC3, or XCore's bit 6) is kept by the Argon oscillator glue for the note-on test.
           Argon (NOTES.md, "Argon oscillators on Carbon"): its bank renderer, WavMod and mip builder
           (154 functions) are copied with their tables (250 KB) and 359 literal words relocated. The
           glue (tools/glue/argon_glue.c) takes the builder's level outputs into a 12 KB-per-wave
@@ -51,7 +62,9 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           (Hard / Wind Sync play osc 2 at 1-6 times its pitch); XCore clamp raised to 11.
   master  Core clamps raised to 127; ID 0xB4 stores +0x66 (0xB7 already stores +0x67); both are
           readable through the parameter getter; patch loads apply +0x66 like any other byte.
-          Filter Type clamp raised to 37. XCore clamp raised to 11.
+          Filter Type clamp raised to 45. XCore clamp raised to 11. ID 0xC1 stores +0x02, ID 0xC3 bit 6
+          of +0x65 (XCore edits and patch loads keep it); patch apply converts a stock Free Run (glue
+          am_apply, and the multi's part loader); the last-value getter follows; mutate leaves +0x65 alone.
           Argon (tools/glue/argon_master.c): IDs 0xDA / 0xDB set the type bits in +0x65 and go on
           to the slaves; XCore edits keep them; previews of types 96-135 come from Argon's panel table,
           through Argon's panel WavMod (copied) when Param B sets one on a bank; PWM's is a pulse.
@@ -62,8 +75,10 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           MIDI as NRPN 36:13 / 36:14 (value in CC 38), and is among the parameters sent to a connected
           editor.
           XCore range 0-11 with the OscMod modes' names.
-          Filter Type range 0-37 with Cobalt's names; the filter graph draws types 34-37 with
-          Cobalt's own curve renderers.
+          Filter Type range 0-45 with Cobalt's and Argon's names; the filter graph draws types 34-45 with
+          Cobalt's and Argon's own curve renderers. Distortion record in the Filter menu (after Warp);
+          every ID switch reads Free Run from bit 6 of +0x65 and XCore from bits 0-3 (the setter's
+          stores are put back by ap_setter), the knob handler too.
           Argon (tools/glue/argon_panel.c): the panel keeps 8-bit types; hooks on the queue to the
           master, the setter, MIDI out and the value text convert them (see the glue).
 
@@ -155,6 +170,11 @@ ARGON_WAVMODS = [                          # Argon's WavMod values 0-32 (Param B
     "Shaper 3", "Cubic PS", "Scrunch PS", "SineReadPS", "Ror PS", "Rubber", "WinAmpSyn", "Reso Sync", "HalfRect",
     "HalfRectInv", "Shaped RM", "Symm Signs", "Mirror", "Half Rev", "Digital Wrap", "Sign Sub",
 ]
+ID_DIST = 0xC1                             # Distortion (Argon filters), patch +0x02; unused by Carbon 1.1
+OFF_DIST = 0x02
+NRPN_DIST = (0x24, 17)                     # (MSB, LSB) on MIDI out and in
+ID_FREE_RUN = 0xC3                         # Free Run: was patch +0x02, now bit 6 of +0x65
+FREE_RUN_BIT = 0x40
 ID_PARAM_B = (0xB4, 0xB7)                  # osc 1, osc 2
 OFF_PARAM_B = (0x66, 0x67)
 NRPN_PARAM_B = ((0x24, 13), (0x24, 14))    # (MSB, LSB) on MIDI out and in; unused by Carbon 1.1
@@ -162,7 +182,10 @@ PREVIEW_MAGIC = 0xC0BA1709                 # master: preview scratch RAM has bee
 
 N_CARBON_FILTERS = 34
 COBALT_FILTERS = ["Reso LP", "Balanced LP", "Balanced HP", "Balanced Phase"]   # Cobalt types 0-3
-MAX_FILTER = N_CARBON_FILTERS + len(COBALT_FILTERS) - 1                      # 37
+FIRST_ARGON_FILTER = N_CARBON_FILTERS + len(COBALT_FILTERS)                  # 38
+ARGON_FILTERS = ["Standard", "Standard Notch", "Classic", "Classic Notch", "Ladder", "Ladder Hybrid",
+                 "Ladder Phaser", "Sallen-Key"]                                # Argon types 0-7
+MAX_FILTER = FIRST_ARGON_FILTER + len(ARGON_FILTERS) - 1                     # 45
 
 # multi: parameter IDs on the panel <-> master link (Part, Patch A hi/lo, Patch B hi/lo, Mode, Split
 # Note, Split Velo, FX, Multi on/off), and the eight menu records (Patch A/B each show their hi/lo pair)
@@ -298,6 +321,25 @@ class CarbonSlave:
     XMOD, XMOD_MOD, XMOD_MOD_ON = 0x20412B34, 0x20412F34, 0x20410AAB   # XMod per control sample (with mod)
     XCORE_CLAMP = 0x4298D6                 # cmp r1,#5 ; ldr ; it ge ; movge r4,#5 (ID 0xC6)
     OSCMOD_HIST = 1792 * 2 * 2             # int16 history of 2 voices
+    FREE_RUN_TEST = 0x41ED8C               # note-on 0x41ED84: ldrb r3,[r4,#2] ; cmp r3,#0 (Free Run off: reset phases)
+    # Argon filters as types 38-45 (tools/glue/argon_filter.c): Carbon's filter globals, as its L
+    # engine 0x421C70 reads them
+    FILTER_EXTERNS = {
+        "ca_patch": 0x20413134, "ca_route": 0x204020B8, "ca_unipolar": 0x20410964, "ca_mod_ctrl": 0x204109C4,
+        "ca_mod_a": 0x20408964, "ca_mod_b": 0x2040C964, "ca_mod_on": 0x20406F28, "ca_cut_in": 0x20406728,
+        "ca_aft": 0x204046D8, "ca_vintage_on": 0x2040328C, "ca_vintage_row": 0x20403CD4,
+        "ca_vintage_amount": 0x204115C8, "ca_vintage": 0x4692D0, "ca_kt_a": 0x20402058, "ca_kt_b": 0x20402068,
+        "ca_kt_c": 0x20402078, "ca_glide": 0x20406F2C, "ca_note": 0x20410B00, "ca_note_hz": 0x20403CD8,
+        "ca_scaling": 0x20402170, "ca_cutoff": 0x449850,
+    }
+    FILTER_LITERALS = {                    # literal in the L engine -> extern it must equal (checked)
+        0x421E94: "ca_patch", 0x421EA0: "ca_aft", 0x421EA8: "ca_vintage_on", 0x421EB0: "ca_mod_on",
+        0x421EB4: "ca_route", 0x421EB8: "ca_mod_ctrl", 0x421EC0: "ca_unipolar", 0x421EC4: "ca_vintage_row",
+        0x421EC8: "ca_vintage", 0x421ECC: "ca_vintage_amount", 0x4220C8: "ca_kt_a", 0x4220CC: "ca_kt_c",
+        0x4220D8: "ca_note", 0x4220DC: "ca_note_hz", 0x4220E0: "ca_kt_b", 0x4220E4: "ca_glide",
+        0x4220EC: "ca_scaling", 0x42211C: "ca_cut_in", 0x42253C: "ca_mod_a", 0x422544: "ca_cutoff",
+        0x422548: "ca_mod_b",
+    }
 
 
 class ArgonSlave:
@@ -319,6 +361,17 @@ class ArgonSlave:
     FIXED_FIRST, FIXED_REST = 0x41A988, 0x483D18
     SINE = 0x483D14                        # 1024 floats: the Sine Noise tone (Argon slave 0x428DF0)
     WINDOW = 0x46CC30                      # 1024 floats sin(pi i / 1024): Wind Sync's window (0x41CFF0)
+    # filter tables (tools/glue/argon_filter.c): glue symbol -> (address, bytes)
+    FILTER_TABLES = {
+        "af_drive_gain": (0x45DF20, 129 * 4),   # ladders: output gain by drive, 1 / (1 + 2.8 d)
+        "af_std_gain": (0x486614, 130 * 2),     # Standard, by reso: input gain
+        "af_std_blend": (0x47DA0C, 130 * 2),    #   raw / soft-clipped blend
+        "af_std_q": (0x47DB10, 130 * 4),        #   damping
+        "af_std_w_lp": (0x47231C, 130 * 2),     # Standard, by morph: LP, BP (Notch) and HP weights
+        "af_std_w_bp": (0x458FEC, 130 * 2),
+        "af_std_w_hp": (0x46DC30, 130 * 2),
+        "af_dist_gain": (0x45DC1C, 130 * 2),    # Distortion stage after Standard / Classic: gain by drive
+    }
 
 
 def check(cond, what):
@@ -697,16 +750,54 @@ def patch_slave(carbon, cobalt, argon):
 
     h, = struct.unpack_from("<H", img, C.FILTER_DISPATCH - BASE)
     check(h >> 8 == 0x4B, "filter dispatch")                          # ldr r3,[pc,#imm]
-    lit = ((C.FILTER_DISPATCH + 4) & ~3) + (h & 0xFF) * 4
-    check(u32(img, lit) == C.FILTER_UPPER, "filter dispatch literal")
-    struct.pack_into("<I", img, lit - BASE, gsyms["cobalt_filter_block"])
+    dispatch_lit = ((C.FILTER_DISPATCH + 4) & ~3) + (h & 0xFF) * 4
+    check(u32(img, dispatch_lit) == C.FILTER_UPPER, "filter dispatch literal")
 
     expect(img, C.TYPE_CLAMP, "2129", "slave Type clamp")
     expect(img, C.TYPE_CLAMP + 4, "a8bf2124", "slave Type clamp")
     put(img, C.TYPE_CLAMP, bytes([MAX_FILTER, 0x29]))
     put(img, C.TYPE_CLAMP + 6, bytes([MAX_FILTER, 0x24]))
 
-    syms["end"] = table_at
+    # 8. Argon filters as types 38-45: the glue after the OscMod glue, then Argon's tables; its .bss after
+    # OscMod's first history buffer (the Argon scratch RAM). The filter dispatch goes to af_filter_block, which sends types below 38 on.
+    A = ArgonSlave
+    for lit, name in C.FILTER_LITERALS.items():
+        check(u32(img, lit) == C.FILTER_EXTERNS[name], f"Carbon L engine literal {lit:#x} ({name})")
+    af = load_glue("argon_filter")
+    af_at = (syms["oscmod_end"] + 0xFF) & ~0xFF
+    af_bss = (hist_a + C.OSCMOD_HIST + 15) & ~15
+    check(af_bss + af["sections"][".bss"][2] <= asyms["ram_free"][1], "slave RAM (Argon filter glue)")
+    tab_at = (af_at + af["sections"][".text"][2] + 15) & ~15
+    af_externs = dict(C.FILTER_EXTERNS, af_next=gsyms["cobalt_filter_block"])
+    for name, (addr, n) in A.FILTER_TABLES.items():
+        put(img, tab_at, get(argon, addr, n))
+        af_externs[name] = tab_at
+        tab_at = (tab_at + n + 15) & ~15
+    check(tab_at <= C.FLASH_END, "slave flash (Argon filters)")
+    text, fsyms = thumb.link_object(af, af_at, af_bss, af_externs)
+    put(img, af_at, text)
+    struct.pack_into("<I", img, dispatch_lit - BASE, fsyms["af_filter_block"] | 1)
+    syms.update(argon_filter=fsyms, argon_filter_at=af_at, argon_filter_tables=af_externs)
+
+    # 9. Distortion takes patch +0x02 (ID 0xC1, set by ar_setter); Free Run moves to +0x65 bit 6, which
+    # ar_setter keeps in ar_free_run: the note-on test reads that, and patch loads apply +0x02 as 0xC1
+    expect(img, C.FREE_RUN_TEST, "a378002b", "note-on Free Run test")
+    stub_at = (tab_at + 15) & ~15
+    s = Asm(stub_at)
+    s.mov32("r3", asyms["ar_free_run"])
+    s.ldrb("r3", "r3", 0)
+    s.cmp("r3", 0)
+    s.bx("lr")
+    stub = s.assemble()
+    put(img, stub_at, stub)
+    put(img, C.FREE_RUN_TEST, thumb.enc_bl(C.FREE_RUN_TEST, stub_at))   # the function saved lr on entry
+    syms["stub_free_run"] = stub_at
+    check(img[C.OFFSET_TO_ID + OFF_DIST - BASE] == ID_FREE_RUN, "slave offset -> ID table: +0x02")
+    img[C.OFFSET_TO_ID + OFF_DIST - BASE] = ID_DIST
+    tab_at = stub_at + len(stub)
+    check(tab_at <= C.FLASH_END, "slave flash (Free Run stub)")
+
+    syms["end"] = tab_at
     pad = (-len(img)) % PAGE
     img.extend(b"\xff" * pad)
     return bytes(img), syms
@@ -755,6 +846,11 @@ class CarbonMaster:
     CORE_KIND = 0x4806A4
     TYPE_CLAMP = 0x430D9C                  # cmp r6,#0x21 ; it ge ; movge r6,#0x21 (filter Type, ID 0x2A)
     XCORE_CLAMP = 0x430642                 # cmp r6,#5 ; it ge ; movge r6,#5 (XCore, ID 0xC6, +0x65)
+    APPLY = (0x440980, "2de9f047")         # patch apply(record): push.w {r4-r10,lr}
+    GETTER_TABLE = 0x43DFE8                # last-value getter: ldr pc,[table,(id-3)*4]; cases ldrb.w r2,[r10,#off]
+    GETTER_DONE = 0x43DFC0                 #   then b here (r10 = edit buffer)
+    GETTER_NONE = 0x43E544                 # its default case: movs r2,#0
+    MUTATE_MODES = 0x452F68                # per patch byte: 0 keep, 1-3 random steps (0x43E724)
     CC_IN = (0x44027C, "38b50c46")         # parameter from the panel (msg): push {r3-r5,lr} ; mov r4,r1
     CC_SEND = 0x42AF48                     # send(ch, id, val, flags) to the slave / panel links
     DOUBLE_SPAN = 0x446078                 # libgcc soft-double helpers (Argon panel 0x43BE64, same bytes)
@@ -904,9 +1000,11 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     at = (at + 0xF) & ~0xF
 
     cc_in_tramp = at
-    at += 8
+    apply_tramp = at + 8
+    at += 16
     glue = load_glue("argon_master")
     externs = {"am_edit": M.EDIT, "am_cc_send": M.CC_SEND | 1, "am_waves": waves_at, "am_orig_cc_in": cc_in_tramp | 1,
+               "am_orig_apply": apply_tramp | 1,
                "am_wavmod": (wavmod_at + A.WAVMOD - A.WAVMOD_CODE[0]) | 1, "am_points": points}
     text, asyms = thumb.link_object(glue, at, 0, externs)
     check(glue["sections"][".bss"][2] == 0, "Argon master glue has no RAM")
@@ -917,6 +1015,8 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     check(at <= M.FREE_END, "master free flash (Argon)")
     func, first = M.CC_IN
     hook(img, func, first, asyms["am_cc_in"], cc_in_tramp, hooked)
+    func, first = M.APPLY                  # before the multi's hook, which then chains to this one
+    hook(img, func, first, asyms["am_apply"], apply_tramp, hooked)
     syms.update(argon_glue=asyms, argon_waves=waves_at, argon_wavmod=wavmod_at + A.WAVMOD - A.WAVMOD_CODE[0],
                 argon_points=points)
 
@@ -993,14 +1093,14 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     stub_at = (stub_at + len(stub) + 15) & ~15
     check(stub_at <= M.PREVIEW_AT, "master stubs")
 
-    # 3. XCore setter: keep the type bits 4-5 of +0x65, the mode in bits 0-3 clamped to 11 (Argon's OscMod
-    # modes are 6-11)
+    # 3. XCore setter: keep the type bits 4-5 and Free Run (bit 6) of +0x65, the mode in bits 0-3 clamped
+    # to 11 (Argon's OscMod modes are 6-11)
     expect(img, M.XCORE_CLAMP, "052ea8bf0526", "master XCore clamp")
     s = Asm(stub_at)
     s.h(0xF006, 0x030F)                               # and r3, r6, #0xF
     s.cmp("r3", MAX_XCORE)
     s.h(0xBFC8, 0x2300 | MAX_XCORE)                   # it gt ; movgt r3, #11
-    s.h(0xF006, 0x0600 | XCORE_HI_BITS)               # and r6, r6, #0x30
+    s.h(0xF006, 0x0600 | XCORE_HI_BITS | FREE_RUN_BIT)   # and r6, r6, #0x70
     s.h(0x431E)                                       # orrs r6, r3
     s.b(M.XCORE_CLAMP + 6)
     stub = s.assemble()
@@ -1021,10 +1121,60 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
           "master offset -> ID table")
     img[M.OFFSET_TO_ID + OFF_PARAM_B[0] - BASE] = ID_PARAM_B[0]
 
-    # 5. filter Type clamp 33 -> 37
+    # 5. filter Type clamp 33 -> 45
     expect(img, M.TYPE_CLAMP, "212ea8bf2126", "master Type clamp")
     put(img, M.TYPE_CLAMP, bytes([MAX_FILTER, 0x2E]))
     put(img, M.TYPE_CLAMP + 4, bytes([MAX_FILTER, 0x26]))
+
+    # 5b. Distortion (ID 0xC1) stores +0x02; Free Run (0xC3) sets bit 6 of +0x65 instead; patch loads
+    # apply +0x02 as 0xC1 (Free Run comes with XCore's byte); the getter follows; mutate leaves +0x65 alone
+    # (a random step on the whole byte would change the type bits and Free Run)
+    stub_at = (at + 15) & ~15
+    entry = M.SETTER_TABLE + 4 * (ID_DIST - 3)
+    check(u32(img, entry) == M.SETTER_DONE | 1, "master setter: ID 0xC1 unused")
+    s = Asm(stub_at)
+    s.mov32("r3", M.EDIT)
+    s.strb("r6", "r3", OFF_DIST)
+    s.b(M.SETTER_DONE)
+    s.label("free_run")
+    s.mov32("r3", M.EDIT)
+    s.ldrb("r2", "r3", 0x65)
+    s.h(0xF022, 0x0200 | FREE_RUN_BIT)                # bic r2, r2, #0x40
+    s.cmp("r6", 0)
+    s.h(0xBFC8, 0xF042, 0x0200 | FREE_RUN_BIT)        # it gt ; orrgt r2, r2, #0x40
+    s.strb("r2", "r3", 0x65)
+    s.b(M.SETTER_DONE)
+    s.label("get_dist")
+    s.h(0xF89A, 0x2000 | OFF_DIST)                    # ldrb.w r2, [r10, #2]
+    s.b(M.GETTER_DONE)
+    s.label("get_free_run")
+    s.h(0xF89A, 0x2065, 0xF3C2, 0x1280)               # ldrb.w r2, [r10, #0x65] ; ubfx r2, r2, #6, #1
+    s.b(M.GETTER_DONE)
+    s.label("get_xcore")
+    s.h(0xF89A, 0x2065, 0xF002, 0x020F)               # ldrb.w r2, [r10, #0x65] ; and r2, r2, #0xF
+    s.b(M.GETTER_DONE)
+    stub = s.assemble()
+    fr_case = u32(img, M.SETTER_TABLE + 4 * (ID_FREE_RUN - 3)) & ~1
+    expect(img, fr_case, "012ea8bf0126254b9e70", "master Free Run case")   # cmp r6,#1 ; ... ; strb r6,[r3,#2]
+    put(img, stub_at, stub)
+    struct.pack_into("<I", img, entry - BASE, stub_at | 1)
+    struct.pack_into("<I", img, M.SETTER_TABLE + 4 * (ID_FREE_RUN - 3) - BASE, s.labels["free_run"] | 1)
+    for pid, off, label in ((ID_DIST, None, "get_dist"), (ID_FREE_RUN, OFF_DIST, "get_free_run"),
+                            (ID_XCORE, 0x65, "get_xcore")):
+        g = M.GETTER_TABLE + 4 * (pid - 3)
+        case = u32(img, g) & ~1
+        if off is None:
+            check(case == M.GETTER_NONE, "master getter: ID 0xC1 unused")
+        else:
+            expect(img, case, bytes([0x9A, 0xF8, off, 0x20]).hex(), f"master getter case {pid:#x}")
+        struct.pack_into("<I", img, g - BASE, s.labels[label] | 1)
+    syms["stub_dist"] = stub_at
+    at = stub_at + len(stub)
+    check(at <= M.FREE_END, "master free flash (Distortion)")
+    check(img[M.OFFSET_TO_ID + OFF_DIST - BASE] == ID_FREE_RUN, "master offset -> ID table: +0x02")
+    img[M.OFFSET_TO_ID + OFF_DIST - BASE] = ID_DIST
+    check(img[M.MUTATE_MODES + 0x65 - BASE] == 2, "master mutate mode of +0x65")
+    img[M.MUTATE_MODES + 0x65 - BASE] = 0
 
     # 6. multi
     if multi:
@@ -1120,6 +1270,21 @@ class ArgonPanel:
     DOUBLE_SPAN = (0x43BE64, 0x43C85A)
     DOUBLE_HELPERS = (0x43C125, 0x43C1CD, 0x43C421, 0x43C7BD)
     TAN = 0x4391A5                         # newlib tan (Simplify only): replaced by the glue's am_tan
+    # filter graph renderers (switch in 0x41FC??: types 0/2/7, 1/3, 4, 5, 6), back to back with their pools.
+    # Each computes the curve from the patch into the graph buffer, as Carbon's do.
+    CURVES = (0x41AB28, 0x41B9DC)
+    CURVE_FNS = (0x41AB29, 0x41AEE9, 0x41AB29, 0x41AEE9, 0x41B121, 0x41B509, 0x41B769, 0x41AB29)   # per Argon type
+    CURVE_LITERALS = {                     # value -> (Carbon value, count)
+        0x2000E3A8: (0x2000D528, 5),       # patch
+        0x449704: (0x4467C4, 5),           # cutoff -> Hz table (identical)
+        0x200076E3: (0x2000773F, 5),       # graph buffer
+        0x43C125: (0x439ECD, 5),           # libgcc helpers (identical code)
+        0x43C1CD: (0x439F75, 5),
+        0x43C7BD: (0x43A565, 5),
+    }
+    SAME_CODE = ((0x449704, 0x4467C4, 0x204), (0x43C124, 0x439ECC, 0xA8), (0x43C1CC, 0x439F74, 0xA8),
+                 (0x43C7BC, 0x43A564, 0xA8))
+    CURVE_SK_TEST = 0x41AB52               # cmp r0,#7 (Sallen-Key halves Morph): the type is 45 on Iron
 
 
 class CarbonPanel:
@@ -1159,6 +1324,12 @@ class CarbonPanel:
                    0x422582, 0x42272A, 0x4233B0, 0x426D3E, 0x4277EE, 0x427E82, 0x42AE7A, 0x42B19C,
                    0x42D63A, 0x42D854, 0x42DB0A, 0x42DE2E)
     TEMPLATE_ID, TEMPLATE_OFFSET = 0x12, 0x08
+    SETTER_SWITCH = 0x426D3E               # the setter's ID switch: its 0xC3 / 0xC6 cases store (ap_setter fixes them up)
+    OFFSET_TO_ID = 0x4455EC                # patch receive 0x428D34: setter(id of byte, value, 1)
+    FILTER_MENU = 0x44BB40                 # Filter menu (.data image): Cutoff, Reso, Warp, Type, Cutoff Scaling
+    WARP_RECORD, FILTER_GROUP = 13, 4
+    FREE_RUN_KNOB = 0x435FF6               # knob handler, Patch+XMod: ldrb.w r9,[r2,#2] (Free Run), then ID 0xC3
+    XCORE_KNOB = 0x436972                  # knob handler, XCore: ldrb.w r9,[r3,#0x65]
     # knob handler 0x435DE0: one case per knob loads r9 = value, r0 = max, r10 = ID, then goes to KNOB_SET
     UI = 0x2000CDB4                        # UI state: +0 -> shift button's held flag, +0xD Patch held
     UI_PATCH_HELD = 0x0D
@@ -1303,10 +1474,11 @@ def id_case(img, kind, table, pid):
     return u32(img, table + 4 * (pid - 3)) & ~1
 
 
-def clone_case(img, src, s, offset):
-    """Copy the template case at src into Asm s, changing its patch offset 0x08 to `offset`, up to and
-    including its first unconditional branch. Only the instruction forms the panel's cases use are
-    accepted; anything else stops the build."""
+def clone_case(img, src, s, offset, src_offset=CarbonPanel.TEMPLATE_OFFSET, post=None):
+    """Copy the case at src into Asm s, changing its patch offset `src_offset` (default: the template's
+    0x08) to `offset`, up to and including its first unconditional branch. With `post`, the case must
+    load that byte, and post(s, rt) adds instructions after the load. Only the instruction forms the
+    panel's cases use are accepted; anything else stops the build."""
     a, changed = src, 0
     while True:
         h1, = struct.unpack_from("<H", img, a - BASE)
@@ -1314,16 +1486,23 @@ def clone_case(img, src, s, offset):
         if h1 >> 11 == 0b01001:                                       # ldr rX,[pc,#imm]
             s.mov32(h1 >> 8 & 7, u32(img, ((a + 4) & ~3) + (h1 & 0xFF) * 4))
             a += 2
-        elif h1 & 0xF800 == 0x7800 and h1 >> 6 & 0x1F == CarbonPanel.TEMPLATE_OFFSET:   # ldrb rt,[rn,#8]
+        elif h1 & 0xF800 == 0x7800 and h1 >> 6 & 0x1F == src_offset:   # ldrb rt,[rn,#off]
             s.ldrb(h1 & 7, h1 >> 3 & 7, offset)
+            if post:
+                post(s, h1 & 7)
             a += 2
             changed += 1
-        elif h1 & 0xF800 == 0x7000 and h1 >> 6 & 0x1F == CarbonPanel.TEMPLATE_OFFSET:   # strb rt,[rn,#8]
+        elif h1 & 0xF800 == 0x7000 and h1 >> 6 & 0x1F == src_offset:   # strb rt,[rn,#off]
+            check(post is None, f"store in case at {src:#x}")
             s.strb(h1 & 7, h1 >> 3 & 7, offset)
             a += 2
             changed += 1
-        elif h1 & 0xFFF0 in (0xF890, 0xF880) and h2 & 0xFFF == CarbonPanel.TEMPLATE_OFFSET:   # ldrb.w/strb.w
-            (s.ldrb if h1 & 0xFFF0 == 0xF890 else s.strb)(h2 >> 12, h1 & 0xF, offset)
+        elif h1 & 0xFFF0 in (0xF890, 0xF880) and h2 & 0xFFF == src_offset:   # ldrb.w/strb.w
+            load = h1 & 0xFFF0 == 0xF890
+            check(post is None or load, f"store in case at {src:#x}")
+            (s.ldrb if load else s.strb)(h2 >> 12, h1 & 0xF, offset)
+            if post:
+                post(s, h2 >> 12)
             a += 4
             changed += 1
         elif h1 & 0xFF00 == 0xB200 or h1 & 0xFF00 == 0x4600:          # sxth/sxtb/uxth/uxtb, mov
@@ -1338,6 +1517,9 @@ def clone_case(img, src, s, offset):
             break
         else:
             t = thumb.decode_branch(h1, h2, a)
+            if (t is None or not h2 & 0x1000) and changed == 1 and post:
+                s.b(a)                                                # the case falls through into the join
+                break
             check(t is not None and h2 & 0x1000, f"unsupported instruction {h1:04x} in case at {src:#x}")
             s.b(t)
             break
@@ -1387,6 +1569,8 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
         i = P.LOAD_SEQ_RECORD                                 # slot 99 shares a flash block with the settings
         check(recs[32 * i + 2] == 0xAB and recs[32 * i + 5] == 99, "Load Seq record")
         recs[32 * i + 5] = MULTI_SLOTS - 1
+    dist_index = len(recs) // 32                          # Distortion (Filter menu, after Warp)
+    recs += bytes([1, 0, ID_DIST, 0, 0, 127, 3, 0xFF, P.FILTER_GROUP]) + b"Distortion".ljust(23, b"\0")
     n_records = len(recs) // 32
     rec_image = emit(bytes(recs))
     check(P.NEW_RECORDS + len(recs) <= P.MULTI_RAM, "record RAM")
@@ -1506,6 +1690,12 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
         check(2 * len(items) + 2 <= P.MENU_SLOT, "menu slot")
         put(img, menu, struct.pack(f"<{len(items)}H", *items) + b"\xff\xff")
 
+    items = list(struct.unpack_from("<6H", img, P.FILTER_MENU - BASE))
+    check(items == [14, 15, P.WARP_RECORD, P.TYPE_RECORD, 17, 0xFFFF], "Filter menu")
+    check(get(img, P.FILTER_MENU + 12, 2) == bytes(2), "Filter menu slot")
+    put(img, P.FILTER_MENU, struct.pack("<7H", 14, 15, P.WARP_RECORD, dist_index, P.TYPE_RECORD, 17, 0xFFFF))
+    syms["dist_record"] = dist_index
+
     # 3. type names and per-type Contour names for types 56-135 (Argon: the bank name, Contour = Wave)
     core_names = get(img, P.CORE_NAMES, 17 * N_CARBON_CORES)
     contour_names = get(img, P.CONTOUR_NAMES, 13 * N_CARBON_CORES)
@@ -1583,31 +1773,60 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     syms["title_stub"] = emit(s.assemble(), 16)
     put(img, P.TITLE_NAME, thumb.enc_b_w(P.TITLE_NAME, syms["title_stub"]))
 
-    # 4. ID switches: 0xB4 / 0xB7 behave like an ordinary 0-127 parameter at +0x66 / +0x67
+    # 4. ID switches: 0xB4 / 0xB7 / 0xC1 behave like an ordinary 0-127 parameter at +0x66 / +0x67 / +0x02
+    # (copies of ID 0x12's case, XMod +0x08). Free Run (0xC3) reads bit 6 of +0x65 and XCore (0xC6) its
+    # bits 0-3 (copies of their own cases); the setter's switch stores them, and ap_setter fixes that up.
+    plain = list(zip(ID_PARAM_B, OFF_PARAM_B)) + [(ID_DIST, OFF_DIST)]
+    def post_free_run(s, rt):                             # ubfx rt, rt, #6, #1
+        s.h(0xF3C0 | thumb.reg(rt), 1 << 12 | thumb.reg(rt) << 8 | 2 << 6)
+    def post_xcore(s, rt):                                # and rt, rt, #0xF
+        s.h(0xF000 | thumb.reg(rt), thumb.reg(rt) << 8 | 0x0F)
     for sw in P.ID_SWITCHES:
         rn, default, disp, kind, table = id_switch(img, sw)
         template = id_case(img, kind, table, P.TEMPLATE_ID)
-        for pid in ID_PARAM_B:
+        cases = []
+        for pid, off in plain:
             check(id_case(img, kind, table, pid) == default, f"switch {sw:#x}: ID {pid:#x} in use")
+            cases.append((pid, template, P.TEMPLATE_OFFSET, off, None))
+        if sw != P.SETTER_SWITCH:
+            cases.append((ID_FREE_RUN, id_case(img, kind, table, ID_FREE_RUN), OFF_DIST, 0x65, post_free_run))
+            cases.append((ID_XCORE, id_case(img, kind, table, ID_XCORE), 0x65, 0x65, post_xcore))
         s = Asm((at + 15) & ~15)
         if kind == "tbh":
-            for pid in ID_PARAM_B:
+            for pid, *_ in cases:
                 s.cmp(rn, pid - 3)
                 s.bcond("eq", f"id{pid:x}")
             s.cmp(rn, 0xC3)
             s.bcond("hi", default)
             s.b(disp)
-        for pid, off in zip(ID_PARAM_B, OFF_PARAM_B):
+        for pid, src, src_off, off, post in cases:
             s.label(f"id{pid:x}")
-            clone_case(img, template, s, off)
+            clone_case(img, src, s, off, src_off, post)
         stub = s.assemble()
         stub_at = emit(stub, 16)
         if kind == "tbh":
             put(img, sw, thumb.enc_b_w(sw, stub_at) + b"\x00\xbf")
         else:
-            for pid in ID_PARAM_B:
+            for pid, *_ in cases:
                 struct.pack_into("<I", img, table + 4 * (pid - 3) - BASE, s.labels[f"id{pid:x}"] | 1)
         syms[f"switch_{sw:x}"] = stub_at
+
+    # 4b. the knob handler's own loads: Patch+XMod (Free Run) and XCore
+    for a, old, reg, base, post in ((P.FREE_RUN_KNOB, "92f80290", "r9", "r2", post_free_run),
+                                    (P.XCORE_KNOB, "93f86590", "r9", "r3", post_xcore)):
+        expect(img, a, old, f"knob load at {a:#x}")         # the handler (0x435DE0) saved lr on entry
+        s = Asm((at + 15) & ~15)
+        s.ldrb(reg, base, 0x65)
+        post(s, reg)
+        s.bx("lr")
+        stub_at = emit(s.assemble(), 16)
+        put(img, a, thumb.enc_bl(a, stub_at))
+        syms[f"knob_load_{a:x}"] = stub_at
+
+    # 4c. patch receive applies +0x02 as Distortion (Free Run comes with XCore's byte)
+    check(img[P.OFFSET_TO_ID + OFF_DIST - BASE] == ID_FREE_RUN and img[P.OFFSET_TO_ID + 0x65 - BASE] == ID_XCORE,
+          "panel offset -> ID table")
+    img[P.OFFSET_TO_ID + OFF_DIST - BASE] = ID_DIST
 
     # 5. Patch+Contour1 / Patch+Contour2 turn Param B, like the stock Patch+XMod (Free Run) case
     for a, knob_id, pid, off in zip(P.CONTOUR_KNOBS, P.CONTOUR_IDS, ID_PARAM_B, OFF_PARAM_B):
@@ -1745,10 +1964,13 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     put(img, P.WAVE_TITLE, thumb.enc_b_w(P.WAVE_TITLE, stub_at))
     syms["wave_title"] = stub_at
 
-    # 6. filter types 34-37: names, setter and knob range, graph
+    # 6. filter types 34-45: names, setter and knob range, graph
     K = CobaltPanel
     names = get(cobalt_panel, K.FILTER_NAMES, 64).split(b"\0")[:len(COBALT_FILTERS)]
     check([n.decode() for n in names] == COBALT_FILTERS, "Cobalt filter names")
+    for n in ARGON_FILTERS:
+        check(b"\0" + n.encode() + b"\0" in argon_panel, f"Argon filter name {n}")
+        names.append(n.encode())
     check(all(len(n) < 16 for n in names), "filter name length")
     syms["filter_names"] = emit(b"".join(n.ljust(16, b"\0") for n in names))
     expect(img, P.TYPE_NAMES, "2129", "Type names switch")
@@ -1790,7 +2012,27 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     check(K.CURVES[0] % 8 == 0, "curve alignment")                  # adr'd doubles in the pools
     curves = emit(bytes(code), 8)
     syms["curves"] = curves
-    syms["curve_table"] = emit(struct.pack("<4I", *(f - K.CURVES[0] + curves for f in K.CURVE_FNS)))
+    fns = [f - K.CURVES[0] + curves for f in K.CURVE_FNS]
+    # and Argon's for its types 0-7 (38-45 here)
+    A = ArgonPanel
+    for a, b, n in A.SAME_CODE:
+        check(get(argon_panel, a, n) == get(img, b, n), f"Argon panel {a:#x} = Carbon {b:#x}")
+    code = bytearray(get(argon_panel, A.CURVES[0], A.CURVES[1] - A.CURVES[0]))
+    counts = {}
+    for off in range(0, len(code), 4):
+        v, = struct.unpack_from("<I", code, off)
+        if v in A.CURVE_LITERALS:
+            struct.pack_into("<I", code, off, A.CURVE_LITERALS[v][0])
+            counts[v] = counts.get(v, 0) + 1
+    check(counts == {v: n for v, (_, n) in A.CURVE_LITERALS.items()}, "Argon curve literal counts")
+    o = A.CURVE_SK_TEST - A.CURVES[0]
+    check(code[o:o + 2] == b"\x07\x28", "Argon curve: Sallen-Key test")    # cmp r0,#7
+    code[o] = MAX_FILTER                                                 # Sallen-Key is the last type
+    check(A.CURVES[0] % 8 == 0, "Argon curve alignment")
+    acurves = emit(bytes(code), 8)
+    syms["argon_curves"] = acurves
+    fns += [f - A.CURVES[0] + acurves for f in A.CURVE_FNS]
+    syms["curve_table"] = emit(struct.pack(f"<{len(fns)}I", *fns))
 
     expect(img, P.GRAPH, "212b29d8", "filter graph switch")            # cmp r3,#0x21 ; bhi GRAPH_DEFAULT
     expect(img, P.GRAPH_DONE, "9af818209af83330", "filter graph case tail")
@@ -1807,15 +2049,18 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     syms["graph_stub"] = emit(s.assemble(), 16)
     put(img, P.GRAPH, thumb.enc_b_w(P.GRAPH, syms["graph_stub"]))
 
-    # 7. MIDI: Param B goes out and comes in as NRPN 36:13 / 36:14 (value in CC 38), so editors see it;
-    # it is also forwarded like the stock parameters (FORWARD_IDS)
-    for pid in ID_PARAM_B:
+    # 7. MIDI: Param B and Distortion go out and come in as NRPN 36:13 / 36:14 / 36:17 (value in CC 38), so
+    # editors see them; they are also forwarded like the stock parameters (FORWARD_IDS)
+    for pid in ID_PARAM_B + (ID_DIST,):
         check(img[P.FORWARD_IDS + pid - BASE] == 0, f"forward ID table: ID {pid:#x}")
         img[P.FORWARD_IDS + pid - BASE] = 1
+    nrpn_out = ((ID_PARAM_B[0], NRPN_PARAM_B[0], 0), (ID_PARAM_B[1], NRPN_PARAM_B[1], 0), (ID_DIST, NRPN_DIST, 0),
+                (ID_TYPE_HI[0], NRPN_TYPE[0], 1), (ID_TYPE_HI[1], NRPN_TYPE[1], 1))   # a type sent as 0xDA/0xDB is >= 128
+    nrpn_in = ((ID_PARAM_B[0], NRPN_PARAM_B[0]), (ID_PARAM_B[1], NRPN_PARAM_B[1]), (ID_DIST, NRPN_DIST))
     expect(img, P.NRPN_OUT, "30b44378", "NRPN out")
     s = Asm((at + 15) & ~15)
     s.ldrb("r3", "r0", 1)
-    for pid, (_, lsb) in zip(ID_PARAM_B + ID_TYPE_HI, NRPN_PARAM_B + NRPN_TYPE):
+    for pid, (_, lsb), _ in nrpn_out:
         s.cmp("r3", pid)
         s.bcond("eq", f"out{lsb}")
     if multi:                                                 # multi ID 0xD0 + n -> 37:n
@@ -1832,7 +2077,7 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
         s.label("out-stock")
     s.push(["r4", "r5"])
     s.b(P.NRPN_OUT + 4)
-    for (msb, lsb), data_msb in zip(NRPN_PARAM_B + NRPN_TYPE, (0, 0, 1, 1)):   # a type sent as 0xDA/0xDB is >= 128
+    for _, (msb, lsb), data_msb in nrpn_out:
         s.label(f"out{lsb}")
         s.push(["r4", "r5"])
         s.movs("r4", msb)
@@ -1847,7 +2092,7 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     s.cmp("r3", NRPN_PARAM_B[0][0])
     s.bcond("ne", "multi" if multi else "stock")
     s.ldrb("r3", "r0", 5)
-    for pid, (_, lsb) in zip(ID_PARAM_B, NRPN_PARAM_B):
+    for pid, (_, lsb) in nrpn_in:
         s.cmp("r3", lsb)
         s.bcond("eq", f"in{pid:x}")
     for k, (_, lsb) in enumerate(NRPN_TYPE):
@@ -1867,7 +2112,7 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     s.ldrb("r3", "r0", 2)
     s.h(0x3B20)                                               # subs r3,#0x20
     s.b(P.NRPN_IN + 4)
-    for pid in ID_PARAM_B:
+    for pid, _ in nrpn_in:
         s.label(f"in{pid:x}")
         s.movs("r3", pid)
         s.b("found")
@@ -1941,7 +2186,7 @@ def main():
     b.add_argument("argon_dir")
     b.add_argument("out_dir")
     sub.add_parser("cores", help="list the type numbers of the Cobalt algorithms and Argon banks")
-    sub.add_parser("filters", help="list the filter Type numbers of the Cobalt filters")
+    sub.add_parser("filters", help="list the filter Type numbers of the Cobalt and Argon filters")
     a = ap.parse_args()
     if a.cmd == "cores":
         for i, n in enumerate(COBALT_NAMES):
@@ -1953,7 +2198,9 @@ def main():
         return
     if a.cmd == "filters":
         for i, n in enumerate(COBALT_FILTERS):
-            print(f"{N_CARBON_FILTERS + i:3d}  {n}")
+            print(f"{N_CARBON_FILTERS + i:3d}  {n} (Cobalt)")
+        for i, n in enumerate(ARGON_FILTERS):
+            print(f"{FIRST_ARGON_FILTER + i:3d}  {n} (Argon)")
         return
     carbon = {r: load_component(a.carbon_dir, "carbon", r) for r in ("panel", "master", "slave")}
     cobalt = {r: load_component(a.cobalt_dir, "cobalt", r) for r in ("panel", "master", "slave")}

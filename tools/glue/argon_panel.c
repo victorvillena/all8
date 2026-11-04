@@ -8,7 +8,11 @@
  *   ap_send      0x425EE4 queue a value for the master: a type goes as 0xDA / 0xDB (bit 7), then
  *                0x3E / 0x3F (bits 0-6)
  *   ap_setter    0x426D2C parameter setter: XCore from the master (patch loads, flag 1) carries the
- *                type bits; they go to the type bytes and the panel's XCore keeps only the mode
+ *                type bits; they go to the type bytes and the panel's XCore keeps only the mode.
+ *                Free Run is bit 6 of +0x65 here too (+0x02 is Distortion, ID 0xC1): XCore's byte from
+ *                the master carries it, and the stock setter's stores of Free Run (+0x02) and XCore
+ *                (the whole +0x65) are put back in place. The panel's readers of both are patched
+ *                by the tool.
  *   ap_midi_out  0x42542C MIDI out: a type above 127 can't be CC 62 / 63, so it goes out as
  *                NRPN 36:15 / 36:16 (CC 6 = bit 7, CC 38 = bits 0-6) through the IDs 0xDA / 0xDB,
  *                which the tool's NRPN encoder maps to those numbers
@@ -23,6 +27,8 @@ typedef uint8_t u8;
 #define ID_TYPE2    0x3F
 #define ID_XCORE    0xC6
 #define ID_HI1      0xDA
+#define ID_FREE_RUN 0xC3
+#define FREE_RUN_BIT 0x40
 #define FIRST_ARGON 96
 #define N_BANKS     36
 #define SQUARE_NOISE 135
@@ -46,10 +52,24 @@ void ap_send(int id, int value)
 
 void ap_setter(int id, int value, int flag)
 {
-    if (id == ID_XCORE && flag) {
-        ap_patch[0x31] = (u8)((ap_patch[0x31] & 0x7F) | (value & 0x10) << 3);
-        ap_patch[0x32] = (u8)((ap_patch[0x32] & 0x7F) | (value & 0x20) << 2);
-        value &= 0x0F;
+    if (id == ID_XCORE) {
+        u8 fr = flag ? (u8)(value & FREE_RUN_BIT) : (u8)(ap_patch[0x65] & FREE_RUN_BIT);
+        if (flag) {
+            ap_patch[0x31] = (u8)((ap_patch[0x31] & 0x7F) | (value & 0x10) << 3);
+            ap_patch[0x32] = (u8)((ap_patch[0x32] & 0x7F) | (value & 0x20) << 2);
+            value &= 0x0F;
+        }
+        ap_orig_setter(id, value, flag);
+        ap_patch[0x65] = (u8)((ap_patch[0x65] & ~FREE_RUN_BIT) | fr);
+        return;
+    }
+    if (id == ID_FREE_RUN) {                      /* the stock case stores 0 / 1 at +0x02 */
+        u8 dist = ap_patch[0x02];
+        ap_orig_setter(id, value, flag);
+        u8 on = ap_patch[0x02] != 0;
+        ap_patch[0x02] = dist;
+        ap_patch[0x65] = (u8)(on ? ap_patch[0x65] | FREE_RUN_BIT : ap_patch[0x65] & ~FREE_RUN_BIT);
+        return;
     }
     ap_orig_setter(id, value, flag);
 }
