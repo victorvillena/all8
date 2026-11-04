@@ -68,6 +68,7 @@ static int8_t   cv_alg[2 * N_VOICES][2];     /* [voice + N_VOICES]: the second i
 static float    cv_hist[N_VOICES][2][2 * HB_TAPS];
 static uint32_t cv_rand;
 uint8_t co_sub;                              /* rendering a second instance */
+volatile uint8_t ar_free_run;                /* Free Run: argon_glue.c sets it, here as Cobalt's glue links first */
 /* Carbon's startup doesn't clear this RAM, so the view is set up on first use, keyed on a magic word.
    volatile keeps the full 32-bit compare: as a plain static, clang assumes it starts at zero and shrinks
    it to a one-byte flag, which random RAM after power-on almost always passes. */
@@ -201,7 +202,7 @@ void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
     }
     /* Carbon zeroes the oscillator state on note-on unless Free Run is set (0x410F88); the marker
        written at the end of every call tells us when that happened. */
-    if (*(float *)cstate != 0.5f && !(ca_patch[0x02] & 1))
+    if (*(float *)cstate != 0.5f && !ar_free_run)
         note_reset(st, osc, alg, b);
 
     /* phase increments: Carbon's final frequency (Hz, +0x10) times Cobalt's sub-oscillator ratios */

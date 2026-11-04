@@ -1342,19 +1342,25 @@ instruction Phase Mod on Square Noise may already be near it. A late block there
 - Param B and Spread aren't randomised by Randomise Patch. The sequencer's lanes can't record it.
 - The waveform display shows the first instance. The patched MODALapp doesn't know Spread or destination 60 yet.
 
-**Found on the way, not Spread's, not fixed.**
-- **Going from an Argon type to a Carbon Core without a note-on can crash the slave.** Argon banks, Sine Noise and
-  Square Noise leave a uint32 phase in state word 0, and a Carbon Core reads it as a float (0x6CDD9000 = 2e27). On the
-  build before Spread, both oscs changed, 10 blocks: wild reads, so emulated crashes, for 96 → 0 (0x412B42), 110 → 13
-  (0x4153A4), 96 and 135 → 20 (0x4146A8); output peaks of 1e16–3e18 for 96 → 4, 8, 33 and 134 → 4. Clean: 96 → 47
-  and → 60, Carbon or Cobalt → Argon, Cobalt ↔ Carbon, PWM and Clocked Noise → Carbon. Every voice renders all the
-  time, so idle voices are affected, and it lasts until each voice's next note-on (for ever with Free Run on).
-  A Type knob going down doesn't show it: Cobalt's render writes 0.5 to that word on the way through types 95–56. A
-  **patch change** from an Argon patch straight to a Carbon one would. Not seen on hardware, where Argon types are
-  unproven. A fix would clear word 0 on that change, in `ar_set_core`.
-- **Odd Distortion values stop Cobalt types' note-on reset.** `cobalt_render` still tests `ca_patch[0x02] & 1` as
-  Free Run, and +0x02 is Distortion now, so Free Run off with Distortion 1, 3, … skips `note_reset`. It should read
-  `ar_free_run`. Output differs at Distortion 1 and not at 2.
+**Found on the way, not Spread's, both fixed.**
+- **Going from an Argon type to a Carbon Core without a note-on could crash the slave.** Argon banks, Sine Noise and
+  Square Noise leave a uint32 phase in state word 0, and a Carbon Core reads it as a float (0x6CDD9000 = 2e27), then far
+  outside its tables. A patch change does this; a Type knob going down didn't, as Cobalt's render writes 0.5 to that
+  word on the way through. `leave_argon`, at the block's entry, clears word 0 on any way out of the Argon types, in both
+  instances of every voice. It's there and not in `ar_set_core` because that can't reach the second instances, and it
+  includes Argon → Cobalt because a voice not rendering with Spread on doesn't get Cobalt's 0.5.
+  Seven Argon types × 56 Cores, both oscs, Spread off and on, also by way of a Cobalt type, 833 changes: **20 crashes and
+  399 with wild or non-finite output before, none after**. A stress hopping between the families with no note-on, Free
+  Run and Spread moving: crashes on 3 of 4 seeds before, none after. (The general stress with no note-on passes on the
+  old build too, so it doesn't show this.)
+- **Odd Distortion values stopped Cobalt types' note-on reset.** `cobalt_render` tested `ca_patch[0x02] & 1` as Free Run,
+  and +0x02 is Distortion now. It reads `ar_free_run`, which moved into Cobalt's glue as that links first and Argon's
+  imports from it; Cobalt's `init_view` leaves it alone. Through the real note-on 0x41ED84, 7 algorithms: Distortion 1, 3
+  and 127 differed by up to 2.7 from Distortion 0, and now all match; with Free Run on they still don't reset.
+
+**Stock, left alone.** The first block after a change to some Carbon Cores (13, 20, 33, 55 seen) can have 4 samples far
+out of range, up to 12000, and it depends on phase. Unmodified Carbon 1.1 does it: (1, 33) → (55, 20) gives 357 there and 359
+on Iron. They're the only out-of-range blocks left in the stress above.
 
 ### Freeing +0x63 (2026-11-04)
 

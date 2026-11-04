@@ -541,7 +541,7 @@ def place(at, src_addr, align=16):
     return at + ((src_addr - at) % align)
 
 
-def copy_argon_slave(img, argon, co_sub):
+def copy_argon_slave(img, argon, cobalt_syms):
     """Copy Argon's wavetable code and data into free flash, link the Argon glue, and relocate.
     Returns the glue's symbols (and a few more)."""
     C, A = CarbonSlave, ArgonSlave
@@ -606,7 +606,8 @@ def copy_argon_slave(img, argon, co_sub):
         "ca_contour_mod_on": C.CONTOUR_MOD_ON, "ca_unipolar": C.UNIPOLAR,
         "ar_builder": relocate(A.BUILDER | 1), "ar_cfft": relocate(A.CFFT | 1), "ar_fft_inst": inst,
         "ar_norm": relocate(A.NORM | 1), "ar_mode": relocate(A.MODE), "ar_fixed_first": relocate(A.FIXED_FIRST),
-        "ar_fixed_rest": relocate(A.FIXED_REST), "ar_tab_a": tab_a, "ar_sine": relocate(A.SINE), "co_sub": co_sub,
+        "ar_fixed_rest": relocate(A.FIXED_REST), "ar_tab_a": tab_a, "ar_sine": relocate(A.SINE), "co_sub": cobalt_syms["co_sub"],
+        "ar_free_run": cobalt_syms["ar_free_run"],
     }
     text, gsyms = thumb.link_object(glue, C.ARGON_AT, C.ARGON_BSS[0], externs)
     check(len(text) <= C.ARGON_GLUE_SIZE, "Argon glue size")
@@ -680,7 +681,7 @@ def patch_slave(carbon, cobalt, argon):
     stub_at = (text_at + len(text) + 0xFF) & ~0xFF
     render = gsyms["cobalt_render"]
 
-    asyms = copy_argon_slave(img, argon, gsyms["co_sub"])
+    asyms = copy_argon_slave(img, argon, gsyms)
     syms["argon"] = asyms
 
     # 1. render dispatcher: Cores 56-95 go to cobalt_render(state=r4, out=r7, contour=r8, osc=r6),
@@ -899,7 +900,7 @@ def patch_slave(carbon, cobalt, argon):
     expect(img, C.FREE_RUN_TEST, "a378002b", "note-on Free Run test")
     stub_at = (tab_at + 15) & ~15
     s = Asm(stub_at)
-    s.mov32("r3", asyms["ar_free_run"])
+    s.mov32("r3", syms["ar_free_run"])
     s.ldrb("r3", "r3", 0)
     s.cmp("r3", 0)
     s.bx("lr")

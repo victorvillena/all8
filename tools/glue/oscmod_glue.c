@@ -76,6 +76,7 @@
 #define DEST_SPREAD 60                      /* Iron's mod destination for Spread (Argon: 0x1F) */
 #define FIRST_INTERVAL 64                   /* Spread 0: subs equal, 1-63 detune, 64-127 intervals */
 #define CLOCKED_NOISE 133                   /* doesn't follow the pitch: Argon's Spread leaves it alone */
+#define FIRST_ARGON 96                      /* Argon types keep a 32-bit phase in state word 0 */
 #define MAX_INSTANCES 4                     /* oscillator pairs a block can render, as at Spread 0 */
 #define SILENT      1e-5f                   /* amp envelope below this: -100 dB */
 
@@ -138,6 +139,7 @@ static float contour1[CTRL_SAMPLES];        /* osc 1's contour of this block */
 static uint32_t rng1[N_VOICES];             /* the noise generator before osc 1's render */
 static uint8_t sub_index[N_VOICES];         /* the Spread index in force, as Argon's voice +0x12 */
 static uint8_t sub_type[N_VOICES][2];       /* the types the second instances were last seeded for */
+static uint8_t last_core[2];                /* the types the last block rendered */
 static uint8_t sub_on, sub_mod;             /* second instances running; a slot routed to Spread */
 static uint8_t sub_sounding[N_VOICES];      /* the amp envelope is open: the voice renders */
 static uint8_t sub_live[N_VOICES];          /* it has a second instance */
@@ -214,6 +216,8 @@ static void init(void)
     pitch_ratio = 1.0f;
     pitch_om = om;
     sub_ratio = 1.0f;
+    last_core[0] = (uint8_t)ca_core[0];
+    last_core[1] = (uint8_t)ca_core[1];
     sub_on = sub_mod = 0;
     sub_clock = 0;
     for (int i = 0; i < N_VOICES; i++)
@@ -284,10 +288,27 @@ static void sub_plan(void)
     }
 }
 
+/* An Argon type's 32-bit phase is a huge float to a Carbon Core, which then reads far outside its tables, and only
+   a note-on would clear it, if Free Run is off. Going through a Cobalt type doesn't help a voice that isn't rendering
+   then, so any way out of the Argon types clears it, in both instances of every voice */
+static void leave_argon(void)
+{
+    for (int osc = 0; osc < 2; osc++) {
+        int t = ca_core[osc];
+        if (t < FIRST_ARGON && last_core[osc] >= FIRST_ARGON)
+            for (int i = 0; i < N_VOICES; i++) {
+                *(uint32_t *)state_of(osc, i) = 0;
+                *(uint32_t *)sub_states[osc][i] = 0;
+            }
+        last_core[osc] = (uint8_t)t;
+    }
+}
+
 void om_block(float *buf)
 {
     if (magic != MAGIC)
         init();
+    leave_argon();
     block_buf = buf;
     sub_mod = 0;                            /* no flag for this destination, and route[] goes stale */
     for (int n = 0; n < 8; n++)

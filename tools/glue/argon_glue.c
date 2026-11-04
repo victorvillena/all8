@@ -106,7 +106,7 @@ static volatile uint8_t hi;               /* bit 0: osc 1 type bit 7, bit 1: osc
 static volatile int16_t built[2];         /* bank * 64 + WavMod in the tables, -1 none */
 static volatile uint8_t ready[2];
 static volatile uint32_t magic;
-volatile uint8_t ar_free_run;             /* read by the note-on test (0x41ED8C) instead of +0x02 */
+extern volatile uint8_t ar_free_run;      /* read by the note-on test (0x41ED8C) instead of +0x02, and by Cobalt's glue */
 volatile uint8_t ar_spread;               /* Spread 0..127 */
 #define N_INST       (2 * N_VOICES)       /* [voice]: first instance, [voice + N_VOICES]: Spread's second */
 static struct x2 xs[N_INST][2];           /* osc 2 extras, per instance and osc */
