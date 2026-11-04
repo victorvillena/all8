@@ -37,9 +37,13 @@ Cutoff Scaling is bit 3 of the LFO Syncs' byte +0x27 (ID 0xC5 as before), and +0
 being in Iron's layout. Patch apply converts a record without that bit (stock, or from an older Iron): Cutoff
 Scaling and Free Run go to their bits, and +0x63 becomes 0.
 
-Patch byte +0x63 is Argon's Spread (ID 0xC2, 0-127, Osc menu after XMod, Patch+Level2, NRPN 36:18, mod destination
+Patch byte +0x63 is Argon's Spread (ID 0xC2, 0-127, Osc menu after XMod, Patch+Level1, NRPN 36:18, mod destination
 60 "Osc Spread"), on every oscillator type and XCore: a second instance of both oscillators at t0[Spread] times
 the pitch, averaged with the first per pair, as on Argon. 1-63 detune, 64-127 are 8 intervals.
+
+Osc2 Tune Mode is Argon's (bit 5 of +0x27, ID 0xBF as Spread has Argon's 0xC2, Osc2 menu after Fine, NRPN 36:19),
+on every oscillator type: Semitones is Carbon's own tuning, and in Ratios Osc2 follows Osc1's pitch at a ratio that
+Tune picks (x0.25-x4, x1 at 64), with Fine on top; Osc2's own pitch modulation has no effect.
 
 How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
   slave   The Cobalt algorithms (0x416B44-0x439490 of the Cobalt slave) and their tables are copied
@@ -75,13 +79,16 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           during osc 2's pass; osc 1's render call goes through om_render1 for its contour. XCore 0-3 run in
           the glue on both pairs, and a stub at the combine's XCore read then asks for a plain sum. There's only
           time for four pairs a block, so with Spread on silent voices don't render and sounding ones share that.
+          Osc2 Tune Mode (same glue): a stub after the last multiply of the pitch setup hands the pitch to om_final,
+          which notes osc 1's and in Ratios replaces osc 2's. Argon's ratio table is in the copied data.
           Argon's wave slots 8, 9 moved to the part of Carbon's mip pool it doesn't use, which is the RAM for all this.
   master  Core clamps raised to 127; ID 0xB4 stores +0x66 (0xB7 already stores +0x67); both are
           readable through the parameter getter; patch loads apply +0x66 like any other byte.
           Filter Type clamp raised to 45. XCore clamp raised to 11. ID 0xC1 stores +0x02, ID 0xC3 bit 6
           of +0x65 (XCore edits and patch loads keep it); patch apply converts a stock Free Run (glue
           am_apply, and the multi's part loader); the last-value getter follows; mutate leaves +0x65 alone.
-          ID 0xC5 stores bit 3 of +0x27; panel edits of ID 0x34 keep bits 3-4 (am_cc_in). ID 0xC2 stores +0x63.
+          ID 0xC5 stores bit 3 of +0x27; panel edits of ID 0x34 keep bits 3-6 (am_cc_in), and a panel edit of
+          ID 0xBF becomes ID 0x34 with bit 5 changed, as a slave takes ID 0xBF for the mod wheel. ID 0xC2 stores +0x63.
           Argon (tools/glue/argon_master.c): IDs 0xDA / 0xDB set the type bits in +0x65 and go on
           to the slaves; XCore edits keep them; previews of types 96-135 come from Argon's panel table,
           through Argon's panel WavMod (copied) when Param B sets one on a bank; PWM's is a pulse.
@@ -98,7 +105,8 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           from bits 0-3 (the setter's stores are put back by ap_setter), the knob handler too.
           ap_setter splits a patch's ID 0x34 into the LFO Syncs and Cutoff Scaling, which stays at +0x63
           of the panel's copy, as it does on the slaves (ar_setter). So Spread is a RAM byte here (SPREAD_RAM),
-          with cases of its own in the ID switches; Patch+Level2 turns it, and ap_format names the intervals.
+          with cases of its own in the ID switches; Patch+Level1 turns it, and ap_format names the intervals.
+          Osc2 Tune Mode comes out of ID 0x34 the same way into a RAM byte of its own (TUNE_MODE_RAM).
           Argon (tools/glue/argon_panel.c): the panel keeps 8-bit types; hooks on the queue to the
           master, the setter, MIDI out and the value text convert them (see the glue).
 
@@ -205,9 +213,17 @@ DEST_SPREAD = 0x3C                         # mod destination 60 (Argon's 0x1F, "
 EXTRA_DESTS = 2                            # Distortion, Spread
 NRPN_SPREAD = (0x24, 18)
 SPREAD_INTERVALS = ["Maj 3rd", "4th", "5th", "Oct", "Oct 5th", "5th-", "Oct-", "Oct--"]   # 64-71, ... 120-127
+# Osc2 Tune Mode: Argon's Semitones / Ratios. A bit of +0x27 in records; the panel keeps it in a RAM byte and the
+# slaves in a glue variable, as they keep +0x27 for the Syncs
+ID_TUNE_MODE = 0xBF                        # panel to master only (Argon's 0xC2 is Spread here): to a slave it's the
+                                           # mod wheel, so am_cc_in sends the edit on as ID 0x34 with bit 5 changed
+TUNE_MODE_BIT = 0x20
+NRPN_TUNE_MODE = (0x24, 19)
+TUNE_MODE_NAMES = ["Semitones", "Ratios"]
 ID_FREE_RUN = 0xC3                         # Free Run: was patch +0x02, now bit 6 of +0x65
 FREE_RUN_BIT = 0x40
-OFF_LFO_SYNC = 0x27                        # bits 0-2: LFO1/2/3 Sync (ID 0x34); 3: Cutoff Scaling; 4: LAYOUT_BIT
+OFF_LFO_SYNC = 0x27                        # bits 0-2: LFO1/2/3 Sync (ID 0x34); 3: Cutoff Scaling; 4: LAYOUT_BIT;
+                                           # 5: Osc2 Tune Mode
 ID_LFO_SYNC = 0x34
 LFO_SYNC_BITS = 0x07
 ID_CUTOFF_SCALING = 0xC5                   # Cutoff Scaling: was patch +0x63, now bit 3 of +0x27
@@ -360,6 +376,7 @@ class CarbonSlave:
     NOTE_RESET_LITERALS = (0x41EBBC, 0x41EF30)
     PITCH_CALL = 0x41A15C                  # vldr s0,[r3,#32] ; mov r0,r4 ; blx r2 (pitch setup 0x412594(f, state, osc))
     PITCH_RESUME = 0x41A164
+    PITCH_FINAL = 0x412692                 # in the pitch setup, r4 = osc, r5 = state: vmul.f32 s0,s16,s0 (the last factor)
     XMOD, XMOD_MOD, XMOD_MOD_ON = 0x20412B34, 0x20412F34, 0x20410AAB   # XMod per control sample (with mod)
     XCORE_CLAMP = 0x4298D6                 # cmp r1,#5 ; ldr ; it ge ; movge r4,#5 (ID 0xC6)
     OSCMOD_HIST = 1792 * 2 * 2             # int16 history of 2 voices
@@ -427,6 +444,7 @@ class ArgonSlave:
     FIXED_FIRST, FIXED_REST = 0x41A988, 0x483D18
     SINE = 0x483D14                        # 1024 floats: the Sine Noise tone (Argon slave 0x428DF0)
     WINDOW = 0x46CC30                      # 1024 floats sin(pi i / 1024): Wind Sync's window (0x41CFF0)
+    TUNE_RATIOS = 0x45BEF0                 # 128 floats: osc 2's ratio to osc 1 by Tune (voice function 0x440BA8)
     # filter tables (tools/glue/argon_filter.c): glue symbol -> (address, bytes)
     FILTER_TABLES = {
         "af_drive_gain": (0x45DF20, 129 * 4),   # ladders: output gain by drive, 1 / (1 + 2.8 d)
@@ -619,6 +637,7 @@ def copy_argon_slave(img, argon, cobalt_syms):
     syms.update(gsyms)
     syms.update(externs)
     syms["ar_window"] = relocate(A.WINDOW)
+    syms["ar_tune_ratio"] = relocate(A.TUNE_RATIOS)
     syms["ram_free"] = ((ram + 15) & ~15, C.ARGON_RAM[1])
     syms["bss_free"] = ((C.ARGON_BSS[0] + glue["sections"][".bss"][2] + 15) & ~15, C.ARGON_BSS[1])
     return syms
@@ -785,6 +804,8 @@ def patch_slave(carbon, cobalt, argon):
         "ca_route": C.ROUTE, "ca_unipolar": C.UNIPOLAR, "ca_mod_ctrl": C.MOD_CTRL, "ca_mod_a": C.MOD_A,
         "ca_mod_b": C.MOD_B, "ar_spread": asyms["ar_spread"], "xs_rng": asyms["xs_rng"], "co_sub": gsyms["co_sub"],
         "co_sub_sync": gsyms["co_sub_sync"] | 1, "ar_sub_sync": asyms["ar_sub_sync"] | 1,
+        "ar_tune_mode": asyms["ar_tune_mode"], "ar_tune_ratio": asyms["ar_tune_ratio"],
+        **{k: C.FILTER_EXTERNS[k] for k in ("ca_vintage_on", "ca_vintage_row", "ca_vintage_amount", "ca_vintage")},
     }
     text, osyms = thumb.link_object(om, om_at, om_bss, om_externs)
     check(om_at + len(text) <= C.FLASH_END, "slave flash (OscMod glue)")
@@ -821,6 +842,19 @@ def patch_slave(carbon, cobalt, argon):
     put(img, stub_at, stub)
     put(img, C.PITCH_CALL, thumb.enc_b_w(C.PITCH_CALL, stub_at) + b"\x00\xbf\x00\xbf")
     syms["stub_pitch"] = stub_at
+    stub_at = (stub_at + len(stub) + 15) & ~15
+    # Osc2 Tune Mode: the pitch setup's result goes through om_final(f, osc, state), before its cap
+    expect(img, C.PITCH_FINAL, "28ee000a", "pitch setup's last multiply")
+    s = Asm(stub_at)
+    s.raw(bytes.fromhex("28ee000a"))                  # vmul.f32 s0, s16, s0
+    s.mov("r0", "r4")                                 # osc
+    s.mov("r1", "r5")                                 # state
+    s.bl(osyms["om_final"])
+    s.b(C.PITCH_FINAL + 4)
+    stub = s.assemble()
+    put(img, stub_at, stub)
+    put(img, C.PITCH_FINAL, thumb.enc_b_w(C.PITCH_FINAL, stub_at))   # the function saved lr on entry
+    syms["stub_pitch_final"] = stub_at
     stub_at = (stub_at + len(stub) + 15) & ~15
     # the combine reads om_combine instead of XCore: om_render2 asks for a plain sum when it did XCore 0-3 itself
     expect(img, C.COMBINE_READ, "92f86510", "combine's XCore read")
@@ -1370,6 +1404,9 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     s.label("get_cutoff_scaling")
     s.h(0xF89A, 0x2000 | OFF_LFO_SYNC, 0xF3C2, 0x02C0)   # ldrb.w r2, [r10, #0x27] ; ubfx r2, r2, #3, #1
     s.b(M.GETTER_DONE)
+    s.label("get_tune_mode")
+    s.h(0xF89A, 0x2000 | OFF_LFO_SYNC, 0xF3C2, 0x1240)   # ldrb.w r2, [r10, #0x27] ; ubfx r2, r2, #5, #1
+    s.b(M.GETTER_DONE)
     stub = s.assemble()
     fr_case = u32(img, M.SETTER_TABLE + 4 * (ID_FREE_RUN - 3)) & ~1
     expect(img, fr_case, "012ea8bf0126254b9e70", "master Free Run case")   # cmp r6,#1 ; ... ; strb r6,[r3,#2]
@@ -1384,6 +1421,7 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     struct.pack_into("<I", img, entry - BASE, s.labels["spread"] | 1)
     check(img[M.SEQ_LANE_IDS + ID_SPREAD - BASE] == 0, "master: ID 0xC2 not recorded by the sequencer's lanes")
     for pid, off, label in ((ID_DIST, None, "get_dist"), (ID_SPREAD, None, "get_spread"),
+                            (ID_TUNE_MODE, None, "get_tune_mode"),
                             (ID_FREE_RUN, OFF_DIST, "get_free_run"),
                             (ID_XCORE, 0x65, "get_xcore"), (ID_LFO_SYNC, OFF_LFO_SYNC, "get_lfo_sync"),
                             (ID_CUTOFF_SCALING, OFF_SPREAD, "get_cutoff_scaling")):
@@ -1472,7 +1510,7 @@ def patch_master_multi(img, at, hooked, convert):
     tramps = {name: (func, first, at + 8 * i) for i, (name, (func, first, _)) in enumerate(M.HOOKS.items())}
     at += 8 * len(M.HOOKS)
     ids = ({v for v in get(img, M.OFFSET_TO_ID, 0x68) if v} | set(M.MOD_IDS) | set(ID_TYPE_HI)
-           | {ID_FREE_RUN, ID_CUTOFF_SCALING})     # these two live in bits of other IDs' bytes
+           | {ID_FREE_RUN, ID_CUTOFF_SCALING})     # these live in bits of other IDs' bytes
     check(not ids & set(range(MULTI_IDS[0], MULTI_IDS[1] + 1)), "multi IDs collide with patch IDs")
     check(get(img, M.OFFSET_TO_ID + 0x2C, 1) == b"\x3a", "Arp Status at patch byte 0x2C (OFF_ARP_STATUS)")
     bitmap = bytearray(32)
@@ -1610,6 +1648,7 @@ class CarbonPanel:
     OSC_MENU = 0x44BB04                    # Osc menu (.data image): XCore, XMod, Drift, Free Run
     XMOD_RECORD, OSC_GROUP = 4, 3
     SPREAD_RAM = 0x2001FFF0                # Spread: +0x63 of this panel's copy is Cutoff Scaling (old heap top, free)
+    TUNE_MODE_RAM = 0x2001FFF1             # Osc2 Tune Mode: this panel's +0x27 keeps only the Syncs
     FREE_RUN_KNOB = 0x435FF6               # knob handler, Patch+XMod: ldrb.w r9,[r2,#2] (Free Run), then ID 0xC3
     XCORE_KNOB = 0x436972                  # knob handler, XCore: ldrb.w r9,[r3,#0x65]
     # knob handler 0x435DE0: one case per knob loads r9 = value, r0 = max, r10 = ID, then goes to KNOB_SET
@@ -1635,9 +1674,8 @@ class CarbonPanel:
     )
     WARP_KNOB = 0x43627C                   # Warp case (knob 18): ldr r3,=patch ; movs r0,#0x7f ;
                                            # ldrb.w r9,[r3,#0x17] ; mov.w r10,#0x21 ; b KNOB_SET (no other layer)
-    LEVEL2_KNOB = 0x436190                 # Level2 case (knob 16): ldr r3,=UI ; ldr r3,[r3] ; ldrb r3,[r3] ;
-                                           # cmp r3,#0 ; beq.w Level2 (else the shift layer: Drift). Argon's Spread
-                                           # is this ID (0x14), so this knob's place on an Argon8
+    LEVEL1_KNOB = 0x436004                 # Level1 case (knob 14): ldr r3,=UI ; ldr r3,[r3] ; ldrb r3,[r3] ;
+                                           # cmp r3,#0 ; beq.w Level1 (else the shift layer: Glide)
     KNOB_SET = 0x435EA4
     # wave screen: records of display type 4 (Contour, Core) draw the 128-point wave the master sends.
     # Record change 0x41F1FC (r4 = new record, [r5] = current one): stock wave records are 2, 3, 4, 9, 10,
@@ -1886,6 +1924,8 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     recs += bytes([1, 0, ID_DIST, 0, 0, 127, 3, 0xFF, P.FILTER_GROUP]) + b"Distortion".ljust(23, b"\0")
     spread_index = len(recs) // 32                        # Spread (Osc menu, after XMod)
     recs += bytes([1, 0, ID_SPREAD, 0, 0, 127, 3, 0xFF, P.OSC_GROUP]) + b"Spread".ljust(23, b"\0")
+    tune_mode_index = len(recs) // 32                     # Osc2 Tune Mode (Osc2 menu, after Fine)
+    recs += bytes([1, 0, ID_TUNE_MODE, 0, 0, 1, 3, 0xFF, 2]) + b"Tune Mode".ljust(23, b"\0")
     n_records = len(recs) // 32
     rec_image = emit(bytes(recs))
     check(P.NEW_RECORDS + len(recs) <= P.MULTI_RAM, "record RAM")
@@ -1898,11 +1938,15 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     check(all(len(n) < 8 for n in SPREAD_INTERVALS), "Spread interval name length")
     spread_names = emit(b"".join(n.encode().ljust(8, b"\0") for n in SPREAD_INTERVALS))
     spread_record = emit(struct.pack("<H", spread_index))
+    check(all(len(n) < 10 for n in TUNE_MODE_NAMES), "Tune Mode name length")
+    tune_mode_names = emit(b"".join(n.encode().ljust(10, b"\0") for n in TUNE_MODE_NAMES))
+    tune_mode_record = emit(struct.pack("<H", tune_mode_index))
     send_tramp = emit(bytes(16), 16)
     tramps = {name: emit(bytes(8), 8) for name in ("setter", "midi_out", "format")}
     glue = load_glue("argon_panel")
     externs = {"ap_patch": P.PATCH, "ap_wavmod_names": wavmod_names, "ap_param_b_records": b_records,
-               "ap_orig_send": send_tramp | 1, "ap_spread_names": spread_names, "ap_spread_record": spread_record}
+               "ap_orig_send": send_tramp | 1, "ap_spread_names": spread_names, "ap_spread_record": spread_record,
+               "ap_tune_mode_names": tune_mode_names, "ap_tune_mode_record": tune_mode_record}
     hooks = {"setter": (P.SETTER, "2de9f043", "ap_setter", "ap_orig_setter"),
              "midi_out": (P.MIDI_OUT, "2de9f043", "ap_midi_out", "ap_orig_midi_out"),
              "format": (P.FORMAT, "70b50b46", "ap_format", "ap_orig_format")}
@@ -1990,6 +2034,7 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     s.mov32("r0", P.SPREAD_RAM)
     s.movs("r1", 0)
     s.strb("r1", "r0")
+    s.strb("r1", "r0", P.TUNE_MODE_RAM - P.SPREAD_RAM)
     s.b(P.MAIN & ~1)
     init = emit(s.assemble(), 16)
     struct.pack_into("<I", img, P.MAIN_LITERAL - BASE, init | 1)
@@ -2008,6 +2053,8 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
         contour = P.CORE_RECORDS[osc - 1] - 7                   # records 2 / 3
         check(items[:2] == [P.CORE_RECORDS[osc - 1], contour], f"Osc{osc} menu")
         items.insert(2, new_index[osc])
+        if osc == 2:
+            items.append(tune_mode_index)                   # after Fine, the menu's last entry
         check(2 * len(items) + 2 <= P.MENU_SLOT, "menu slot")
         put(img, menu, struct.pack(f"<{len(items)}H", *items) + b"\xff\xff")
 
@@ -2020,6 +2067,7 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     check(items == [P.XCORE_RECORD, P.XMOD_RECORD, 127, 11, 0xFFFF], "Osc menu")
     put(img, P.OSC_MENU, struct.pack("<6H", P.XCORE_RECORD, P.XMOD_RECORD, spread_index, 127, 11, 0xFFFF))
     syms["spread_record"] = spread_index
+    syms["tune_mode_record"] = tune_mode_index
 
     # 3. type names and per-type Contour names for types 56-135 (Argon: the bank name, Contour = Wave)
     core_names = get(img, P.CORE_NAMES, 17 * N_CARBON_CORES)
@@ -2116,6 +2164,8 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
             cases.append((pid, template, P.TEMPLATE_OFFSET, off, None, None))
         check(id_case(img, kind, table, ID_SPREAD) == default, f"switch {sw:#x}: ID {ID_SPREAD:#x} in use")
         cases.append((ID_SPREAD, template, P.TEMPLATE_OFFSET, None, None, P.SPREAD_RAM))
+        check(id_case(img, kind, table, ID_TUNE_MODE) == default, f"switch {sw:#x}: ID {ID_TUNE_MODE:#x} in use")
+        cases.append((ID_TUNE_MODE, template, P.TEMPLATE_OFFSET, None, None, P.TUNE_MODE_RAM))
         if sw != P.SETTER_SWITCH:
             cases.append((ID_FREE_RUN, id_case(img, kind, table, ID_FREE_RUN), OFF_DIST, 0x65, post_free_run, None))
             cases.append((ID_XCORE, id_case(img, kind, table, ID_XCORE), 0x65, 0x65, post_xcore, None))
@@ -2213,13 +2263,13 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     put(img, a, thumb.enc_b_w(a, stub_at))
     syms["warp_knob"] = stub_at
 
-    # 5a'. Patch+Level2 turns Spread, as Patch+Contour turns Param B; Level2 and Shift+Level2 are unchanged
-    a = P.LEVEL2_KNOB
+    # 5a'. Patch+Level1 turns Spread, as Patch+Contour turns Param B; Level1 and Shift+Level1 are unchanged
+    a = P.LEVEL1_KNOB
     h, = struct.unpack_from("<H", img, a - BASE)
-    check(h >> 8 == 0x4B and u32(img, ((a + 4) & ~3) + (h & 0xFF) * 4) == P.UI, "Level2 knob: ldr r3,=UI")
-    expect(img, a + 2, "1b681b78002b", "Level2 knob")
+    check(h >> 8 == 0x4B and u32(img, ((a + 4) & ~3) + (h & 0xFF) * 4) == P.UI, "Level1 knob: ldr r3,=UI")
+    expect(img, a + 2, "1b681b78002b", "Level1 knob")
     plain = thumb.decode_branch(*struct.unpack_from("<HH", img, a + 8 - BASE), a + 8)
-    expect(img, plain + 8, bytes([0x4F, 0xF0, 0x14, 0x0A]).hex(), "Level2 knob: ID")     # mov.w r10,#0x14
+    expect(img, plain + 8, bytes([0x4F, 0xF0, 0x13, 0x0A]).hex(), "Level1 knob: ID")     # mov.w r10,#0x13
     s = Asm((at + 15) & ~15)
     s.mov32("r3", P.UI)
     s.ldrb("r2", "r3", P.UI_PATCH_HELD)
@@ -2238,10 +2288,10 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     s.b(P.KNOB_SET)
     stub_at = emit(s.assemble(), 16)
     put(img, a, thumb.enc_b_w(a, stub_at))
-    syms["level2_knob"] = stub_at
+    syms["level1_knob"] = stub_at
 
     # 5b'. Distortion and Spread as mod destinations 59, 60: allowed for every source (as on Argon), listed after
-    # Filter Warp and Osc XMod, named as on Argon; Patch+Warp's and Patch+Level2's mod assign go to them
+    # Filter Warp and Osc XMod, named as on Argon; Patch+Warp's and Patch+Level1's mod assign go to them
     end = BASE + len(panel)
     at = (at + 15) & ~15
     at = extend_table(img, at, P.MOD_PAIRS, 12 * 4 * N_DESTS, struct.pack("<12I", *[1] * 12) * EXTRA_DESTS, 2, end,
@@ -2480,18 +2530,18 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     syms["graph_stub"] = emit(s.assemble(), 16)
     put(img, P.GRAPH, thumb.enc_b_w(P.GRAPH, syms["graph_stub"]))
 
-    # 7. MIDI: Param B, Distortion and Spread go out and come in as NRPN 36:13 / 36:14 / 36:17 / 36:18 (value in
-    # CC 38), so editors see them; they are also forwarded like the stock parameters (FORWARD_IDS, where 0xC2
-    # is set already)
-    for pid in ID_PARAM_B + (ID_DIST,):
+    # 7. MIDI: Param B, Distortion, Spread and Osc2 Tune Mode go out and come in as NRPN 36:13 / 36:14 / 36:17 /
+    # 36:18 / 36:19 (value in CC 38), so editors see them; they are also forwarded like the stock parameters
+    # (FORWARD_IDS, where 0xC2 is set already)
+    for pid in ID_PARAM_B + (ID_DIST, ID_TUNE_MODE):
         check(img[P.FORWARD_IDS + pid - BASE] == 0, f"forward ID table: ID {pid:#x}")
         img[P.FORWARD_IDS + pid - BASE] = 1
     check(img[P.FORWARD_IDS + ID_SPREAD - BASE] == 1, "forward ID table: ID 0xC2")
     nrpn_out = ((ID_PARAM_B[0], NRPN_PARAM_B[0], 0), (ID_PARAM_B[1], NRPN_PARAM_B[1], 0), (ID_DIST, NRPN_DIST, 0),
-                (ID_SPREAD, NRPN_SPREAD, 0),
+                (ID_SPREAD, NRPN_SPREAD, 0), (ID_TUNE_MODE, NRPN_TUNE_MODE, 0),
                 (ID_TYPE_HI[0], NRPN_TYPE[0], 1), (ID_TYPE_HI[1], NRPN_TYPE[1], 1))   # a type sent as 0xDA/0xDB is >= 128
     nrpn_in = ((ID_PARAM_B[0], NRPN_PARAM_B[0]), (ID_PARAM_B[1], NRPN_PARAM_B[1]), (ID_DIST, NRPN_DIST),
-               (ID_SPREAD, NRPN_SPREAD))
+               (ID_SPREAD, NRPN_SPREAD), (ID_TUNE_MODE, NRPN_TUNE_MODE))
     expect(img, P.NRPN_OUT, "30b44378", "NRPN out")
     s = Asm((at + 15) & ~15)
     s.ldrb("r3", "r0", 1)

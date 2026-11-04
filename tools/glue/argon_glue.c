@@ -40,6 +40,9 @@
  * ar_spread (read by oscmod_glue.c, which runs the second instances). With co_sub set, the osc 2 extras
  * use the second instance's state; the banks keep theirs in the state Carbon's dispatcher hands them.
  *
+ * Osc2 Tune Mode is bit 5 of ID 0x34's byte, for edits as well as patches: the panel's ID 0xBF stops at the master,
+ * since the CC handler here (0x42B69C) takes ID 0xBF as the mod wheel and it would never reach this setter.
+ *
  * Tables: wave slots 8 and 9 (osc 2's last two waves) sit in Carbon's mip pool, in the part of osc 2's half
  * that no Carbon Core touches (see iron.py). ready[] is cleared on leaving for a Carbon type all the same, so
  * coming back rebuilds rather than trusting what is there.
@@ -75,6 +78,7 @@
 #define LFO_SYNC_BITS 0x07
 #define CUTOFF_SCALING_BIT 0x08
 #define LAYOUT_BIT   0x10
+#define TUNE_MODE_BIT 0x20                      /* Osc2 Tune Mode: comes only in ID 0x34's byte, ar_tune_mode here */
 
 /* ---- Carbon 1.1 slave ---- */
 extern void ca_setter(int id, int val);        /* 0x429720, through the hook */
@@ -108,6 +112,7 @@ static volatile uint8_t ready[2];
 static volatile uint32_t magic;
 extern volatile uint8_t ar_free_run;      /* read by the note-on test (0x41ED8C) instead of +0x02, and by Cobalt's glue */
 volatile uint8_t ar_spread;               /* Spread 0..127 */
+volatile uint8_t ar_tune_mode;            /* Osc2 Tune Mode: 0 Semitones, 1 Ratios (read by oscmod_glue.c) */
 #define N_INST       (2 * N_VOICES)       /* [voice]: first instance, [voice + N_VOICES]: Spread's second */
 static struct x2 xs[N_INST][2];           /* osc 2 extras, per instance and osc */
 static uint8_t xs_type[N_INST][2];        /* the type xs was last used for (0xFF none) */
@@ -127,6 +132,7 @@ static void init(void)
     hi = 0;
     ar_free_run = 0;
     ar_spread = 0;
+    ar_tune_mode = 0;
     built[0] = built[1] = -1;
     ready[0] = ready[1] = 0;
     for (int v = 0; v < N_INST; v++)
@@ -270,8 +276,10 @@ int ar_setter(int id, int val)
         ar_spread = (uint8_t)(val & 0x7F);
         return -1;
     case ID_LFO_SYNC:
-        if (val & LAYOUT_BIT)
+        if (val & LAYOUT_BIT) {
             ca_setter(ID_CUTOFF_SCALING, (val & CUTOFF_SCALING_BIT) != 0);
+            ar_tune_mode = (val & TUNE_MODE_BIT) != 0;
+        }
         return val & LFO_SYNC_BITS;
     case ID_XCORE: {
         ar_free_run = (val & FREE_RUN_BIT) != 0;

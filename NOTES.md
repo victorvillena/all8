@@ -203,7 +203,8 @@ field: `min` is the bit position. The ID → offset mapping comes from each mast
 - **Iron** (`tools/iron.py`) changes Carbon's layout in five places. +0x02 is Distortion (ID 0xC1, Argon
   filters). +0x65 holds XCore (bits 0–3), the oscillator types' bit 7 (bits 4/5) and Free Run (bit 6,
   ID 0xC3). +0x66/+0x67 are Param B. +0x27 also holds Cutoff Scaling (bit 3, ID 0xC5) and a layout bit
-  (bit 4). +0x63 is Spread (ID 0xC2). See "Freeing +0x63" for how stock patches are read.
+  (bit 4) and Osc2 Tune Mode (bit 5, ID 0xBF). +0x63 is Spread (ID 0xC2). See "Freeing +0x63" for how stock
+  patches are read.
 - **+0x66 is free in all three.** No master or slave code reads or writes it through the edit-buffer base.
   It is still saved, so stock patches hold 0 there.
 - **+0x67 is usable** (checked on Carbon 1.1; Argon and Cobalt have the same setter case):
@@ -1204,7 +1205,7 @@ algorithms (their own 4 subs through the same table) should simply run twice lik
 
 Status: first hardware test failed (2026-11-04), on the block deadline: see "Spread and the block deadline". The fix is
 checked in emulation only, **not yet on hardware**. Spread is on every oscillator type and every XCore. Patch +0x63, ID 0xC2 (Argon's Osc2 Tune Mode, unused on Carbon), 0–127:
-Osc menu after XMod, Patch+Level2 (Level2 is ID 0x14, the knob Spread has on an Argon8), NRPN 36:18, mod
+Osc menu after XMod, Patch+Level1 (Patch+Level2 until 2026-11-04, the knob Spread has on an Argon8), NRPN 36:18, mod
 destination 60 "Osc Spread" (after Osc XMod in the Dest list). Up to 63 it shows a number, then Argon's interval names.
 
 **Second instances without copying.** The dispatcher's state pointer is in r4 right where Iron already has the
@@ -1362,6 +1363,84 @@ instruction Phase Mod on Square Noise may already be near it. A late block there
 out of range, up to 12000, and it depends on phase. Unmodified Carbon 1.1 does it: (1, 33) → (55, 20) gives 357 there and 359
 on Iron. They're the only out-of-range blocks left in the stress above.
 
+### Argon Osc2 Tune Mode on Iron (2026-11-04)
+
+Status: checked in emulation only, **not yet on hardware**. On every oscillator type and every XCore.
+
+**On Argon.** Patch +0x62, ID 0xC2, 0–1, "Semitones" / "Ratios", in the Osc2 menu. The slave's setter copies it to voice
++0x49C. The voice function reads that at 0x440BA8, once per sub, for the odd (osc 2) entries of the loop over the subs:
+- Semitones: `osc 2's own pitch × pitch mod × Drift × Vintage`, as Carbon.
+- Ratios: `osc 1's pitch of this sub × ratio[Tune2] × osc 1's Vintage × Fine2` (+0x434). Osc 1's pitch has its Vintage
+  already, so that counts twice. Osc 2's semitone Tune, pitch modulation (+0xC8), Drift and Vintage all drop out.
+
+`ratio` is the 128 floats at slave 0x45BEF0, indexed by patch +0x14: a just-intonation chromatic scale (1, 16/15, 9/8,
+6/5, 5/4, 4/3, 64/45, 3/2, 8/5, 5/3, 16/9, 15/8) over two octaves each way, ×1 at 62–65, ×1/4 at 0–3, ×4 at 125–127. The
+panel shows Tune as a plain number in both modes: nothing on its text path reads +0x62.
+
+**Storage.** One bit, so bit 5 of +0x27 rather than a byte: Argon's +0x62 is Vintage on Carbon, and +0x27 is already split
+on all three processors, so it follows Cutoff Scaling. Stock and older Iron records have the bit clear, so they load as
+Semitones and `am_convert` needs no change (its mask drops the bit on a record without the layout bit).
+- *ID.* Argon's 0xC2 is Spread here. 0xBF is free from panel to master only: master setter and getter, all 20 panel
+  switches, the sequencer's lanes (0xC0 isn't free there). **From master to slave it is taken**: the slave's CC handler
+  0x42B69C sends it to the mod wheel routine 0x42953C (CC 1 with the flag r2 = 1) and never to the setter, and the master
+  sends it itself from 0x42B2CE and 0x42B404. So it stops at the master, and it's not in the multi's patch-ID bitmap.
+- *Why not another ID.* Free in every dispatcher of all three processors (master setter, getter, CC handler, lanes, offset
+  table; panel switches, forward table, records, offset table; slave CC handler, setter, offset table): only 0x4A, 0x61,
+  0x7A, 0x7E and 0xC7. 0xC7 is past the end of the switches, and the others are MIDI CCs 74, 97, 122 and 126, which an
+  external controller could then use to change the mode.
+- *Master.* `am_cc_in` turns a panel edit of 0xBF into ID 0x34 with bit 5 of +0x27 changed, so the stock path stores it
+  and sends it on, and the multi masks it per part as any ID 0x34 edit. Getter `ubfx`. There is no setter case: 0xBF never
+  reaches the setter.
+- *Slave.* `ar_setter`: bit 5 of ID 0x34 when the layout bit is set, into `ar_tune_mode`, for edits and patches alike. An
+  unchanged ID 0x34 mid-note doesn't touch the audio or an LFO's phase: 0x41A4BC only works out the LFOs' rates again.
+- *Panel.* `ap_setter` splits it off ID 0x34 into TUNE_MODE_RAM (0x2001FFF1, cleared at boot), with cases in the ID
+  switches like Spread's. Record 0xBF after Fine in the Osc2 menu, `ap_format` names the values, NRPN 36:19 both ways.
+
+**Pitch.** It can't go in `om_pitch`, which runs before the pitch setup 0x412594: osc 2's own pitch mod and Vintage are
+applied after that, and "Osc Pitch"-style modulation would count twice. A stub at 0x412692, the setup's last multiply
+(r4 = osc, r5 = state), gives the result to `om_final` before the setup's cap. Osc 1's pass notes the pitch per voice, and
+osc 1 is always rendered first in a block; osc 2 in Ratios replaces its own. The drift walk still runs.
+- *Spread.* Argon evaluates Drift once per voice, so its subs differ only by t0. A second instance is therefore the first
+  instance's osc 1 pitch × `sub_ratio`, which needs no change to the render order or to Clocked Noise's case.
+- *Hard and Wind Sync.* `om_pitch` skips the factor in Ratios and `om_final` applies it through the same `sync_ratio`, so
+  the cap and `v->ratio` see the real pitch.
+
+**First build's bug (found on hardware, 2026-11-04).** It sent 0xBF on to the slaves, so choosing Ratios set the mod wheel to
+1 and left `ar_tune_mode` at 0: Ratios played as Semitones, though +0x27 was saved and loading that patch did turn it on. In
+a Multi, 0xBF in the bitmap also kept the master's own wheel sends to the focused part's slave. Emulation missed all of it:
+the tests called the slave's setter directly, and "the master forwards it" stopped at the master's send. A new parameter
+has to be tested through `0x42B800` with the bytes the master actually sends.
+
+**Checked (emulation).**
+- *Master to slave, chained:* the master's own sends (0x44027C, a patch applied first) fed to the slave's CC handler 0x42B800.
+  The build with the bug gives Semitones' pitches in Ratios. Fixed, Tune2 81, Tune1 64 / 76 / 52 / 100: osc 1 at 220 / 294 /
+  165 / 494 Hz, osc 2 at 330 / 440 / 247 / 741 (×3/2 throughout; in Semitones osc 2 stays at 330). Osc 2 alone rendered at
+  330 Hz on Carbon, Cobalt, Argon and PWM types. Link 0xBF messages leave Ratios on. In a Multi the edit reaches one slave as
+  ID 0x34, and the master's wheel send reaches both. Whole task unchanged by the fix, to the instruction, in 3 heavy cases.
+- *Semitones:* whole block against the previous build, 11 pairs over the families × 12 XCores × Spread 0 / 30, 264 cases:
+  bit-identical.
+- *Against Argon's voice function:* 7 Tunes × Spread 0, 30, 80: osc 2 / osc 1 per sub and sub 1 / sub 0 as in Iron.
+- *Ratios:* all 128 Tunes × 4 voices within 5.6e-8 of the table; Fine (5 values); Osc1's Tune followed; a live osc 2 pitch
+  route ignored (1.5 against 1.656 in Semitones); Spread 30, 64, 80, 112; Vintage against the formula above (not run
+  on Argon); Hard Sync at the expected factors, capped at 9500 Hz. Measured pitch of osc 2 alone on Carbon, Cobalt, Argon
+  and PWM types: 330 Hz from 220 at ×3/2. (Cobalt 62's strong sub-octave is the algorithm's: its spectrum is the same in
+  Semitones at 330 Hz.)
+- *Control:* ID, ID 0x34 and record paths on the slave; master edits, getters, 300 factory patches as Semitones, both
+  builds; a Multi edit reaches only the focused part's slave, and parts keep their bit; panel record, menu, text, encoder,
+  patch receive, both builds; NRPN both ways. `test_mod_*` as before: the six Patch+Level2 failures in the panel's are
+  the same without this change, since Spread moved to Level1.
+- *Block deadline:* the whole task 0x425F74, emulated instructions, 16 cases over 4 types × XCore 0 / 7 × Spread 0 / 30:
+  Semitones +0.02–0.03% on the previous build. Ratios at ×4 −0.3 to +1.4%, depending on what the higher pitch does to the
+  oscillator. Under the tick model, 4 patches with a period 5% over the previous build's longest task: nothing frozen, no
+  more ticks lost than before. At 2% Ratios froze nothing either, though it lost one more tick than the previous build in 2
+  of 4 patches (3 against 2, at the start). Semitones at Tune 127 did overrun there (59 ticks lost, 19 of 40 blocks frozen,
+  Cobalt 60, XCore 7), and Ratios at Tune 127 didn't, so Ratios asks for no more than Tune already could. Instruction counts
+  aren't cycles.
+
+**Limits.** Going back to an older Iron or stock Carbon, a patch in Ratios plays as Semitones: its Tune2 then means
+semitones. The patched MODALapp doesn't know it: `argon_dump` masks +0x27 to the Syncs. Argon patches aren't imported, so
+nothing maps Argon's +0x62 yet.
+
 ### Freeing +0x63 (2026-11-04)
 
 Spread needs 7 bits. A whole byte beats bits split over two bytes: it needs no masked readers, and the offset → ID
@@ -1376,6 +1455,7 @@ Free Run moved out of +0x02.
 
 **Layout.** +0x27 was LFO1/2/3 Sync in bits 0–2 (stock maximum 7).
 - Bit 3 is Cutoff Scaling.
+- Bit 5 is Osc2 Tune Mode: see "Argon Osc2 Tune Mode on Iron". Bit 6 is still free.
 - Bit 4 is the layout bit: this record is in Iron's layout. Stock patches and those from older Iron builds have
   it clear. A value test alone can't work: Spread 1 and a stock Cutoff Scaling on are both +0x63 = 1.
 
@@ -2061,9 +2141,9 @@ layers `iron.py` adds.
 | 8–10 | 0x436250, 0x436224, 0x4361F8 | FX A/B/C of the FX selected by UI +4 | FX D/E/F | — |
 | 11 | 0x4361DA | ID 0x07 (no patch byte) | — | Patch Gain (0x77, +0x39) |
 | 12, 13 | 0x436130, 0x43606C | LFO knobs, by the selected LFO (UI +0xE); not mapped | | 13: LFO Mode bits |
-| 14 | 0x436004 | Level1 (0x13, +0x09) | Glide (0x05, +0x00) | — (Iron used it until 2026-11-03) |
+| 14 | 0x436004 | Level1 (0x13, +0x09) | Glide (0x05, +0x00) | Iron: Spread (0xC2; Param B until 2026-11-03) |
 | 15 | 0x435FE8 | XMod (0x12, +0x08) | XCore (0xC6, +0x65) | Free Run (0xC3) |
-| 16 | 0x436190 | Level2 (0x14, +0x0A) | Drift (0x97, +0x05) | Iron: Spread (0xC2; Param B until 2026-11-03) |
+| 16 | 0x436190 | Level2 (0x14, +0x0A) | Drift (0x97, +0x05) | — (Iron used it until 2026-11-04) |
 | 17 | 0x436174 | Reso (0x23, +0x19) | — | Cutoff Scaling (0xC5, +0x63) |
 | 18 | 0x43627C | Warp (0x21, +0x17) | — | Iron: Distortion (0xC1, +0x02) |
 | 19–23 | 0x43615E … 0x435FB0 | switch on UI +5, then jump into other cases; not mapped | | |
@@ -2071,7 +2151,7 @@ layers `iron.py` adds.
 | 25 | 0x435E88 | Arp Swing (0x4E, +0x30) | | Arp Gate (0x35, +0x5C) |
 | 26 | 0x435E38 | depends on UI +8; not mapped | | |
 
-The Patch layer is still free on 0, 3, 4, 7, 8–10 and 14.
+The Patch layer is still free on 0, 3, 4, 7, 8–10 and 16.
 
 **Steps.**
 1. *The parameter must work without the knob.* It needs an ID that the setter 0x426D2C, the master and

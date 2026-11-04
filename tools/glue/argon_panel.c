@@ -14,13 +14,14 @@
  *                (the whole +0x65) are put back in place. The panel's readers of both are patched
  *                by the tool. Cutoff Scaling stays at +0x63 here: the master's records carry it in
  *                +0x27 with the LFO Syncs, so a patch's ID 0x34 is split into both parameters and
- *                the panel's +0x27 keeps only the Syncs.
+ *                the panel's +0x27 keeps only the Syncs. Osc2 Tune Mode (bit 5) is split off the same way.
  *   ap_midi_out  0x42542C MIDI out: a type above 127 can't be CC 62 / 63, so it goes out as
  *                NRPN 36:15 / 36:16 (CC 6 = bit 7, CC 38 = bits 0-6) through the IDs 0xDA / 0xDB,
  *                which the tool's NRPN encoder maps to those numbers
  *   ap_format    0x41BB4C value text: Param B shows the WavMod's name on Argon wavetable types and
  *                Square Noise (whose square goes through it); Spread shows a number up to 63 and
- *                then the interval's name, 8 values each, as Argon's panel does (0x41CFE0)
+ *                then the interval's name, 8 values each, as Argon's panel does (0x41CFE0); Osc2 Tune
+ *                Mode shows Semitones or Ratios
  */
 #include <stdint.h>
 
@@ -37,6 +38,8 @@ typedef uint8_t u8;
 #define LFO_SYNC_BITS 0x07
 #define CUTOFF_SCALING_BIT 0x08
 #define LAYOUT_BIT  0x10
+#define ID_TUNE_MODE 0xBF
+#define TUNE_MODE_BIT 0x20
 #define FIRST_ARGON 96
 #define N_BANKS     36
 #define SQUARE_NOISE 135
@@ -51,6 +54,8 @@ extern const char ap_wavmod_names[33][13];
 extern const uint16_t ap_param_b_records[2];      /* record indices of Param B for osc 1 / osc 2 */
 extern const uint16_t ap_spread_record[1];        /* record index of Spread */
 extern const char ap_spread_names[8][8];
+extern const uint16_t ap_tune_mode_record[1];     /* record index of Osc2 Tune Mode */
+extern const char ap_tune_mode_names[2][10];
 
 void ap_send(int id, int value)
 {
@@ -75,8 +80,10 @@ void ap_setter(int id, int value, int flag)
         return;
     }
     if (id == ID_LFO_SYNC) {
-        if (flag && (value & LAYOUT_BIT))
+        if (flag && (value & LAYOUT_BIT)) {
             ap_orig_setter(ID_CUTOFF_SCALING, (value & CUTOFF_SCALING_BIT) != 0, flag);
+            ap_orig_setter(ID_TUNE_MODE, (value & TUNE_MODE_BIT) != 0, flag);
+        }
         ap_orig_setter(id, value & LFO_SYNC_BITS, flag);
         return;
     }
@@ -102,6 +109,12 @@ void ap_midi_out(int ch, int id, int value, int flags)
 
 void ap_format(int record, int value, char *out)
 {
+    if (record == ap_tune_mode_record[0]) {
+        const char *s = ap_tune_mode_names[value & 1];
+        while ((*out++ = *s++))
+            ;
+        return;
+    }
     if (record == ap_spread_record[0] && (value & 0x7F) >= SPREAD_FIRST_INTERVAL) {
         const char *s = ap_spread_names[((value & 0x7F) - SPREAD_FIRST_INTERVAL) >> 3];
         while ((*out++ = *s++))

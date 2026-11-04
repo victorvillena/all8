@@ -240,16 +240,23 @@ python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
   moved (below) with Free Run off and Distortion exactly 1, which loads with Free Run on and Distortion 0.
 - **Spread** (2026-11-04, the first hardware test overloaded the slaves; the fix is checked in emulation only): Argon's Spread, on every oscillator type
   and every XCore. It is a second copy of both oscillators at a pitch ratio, averaged with the first, as on the
-  Argon8. In the Osc menu after XMod, or hold **Patch** and turn **Level2** (the knob Spread has on an Argon8). From 1 to
+  Argon8. In the Osc menu after XMod, or hold **Patch** and turn **Level1**. From 1 to
   63 it detunes the copy flat, up to 32 cents; from 64 it plays an interval, in steps of 8 values: Maj 3rd, 4th, 5th,
   Oct, Oct 5th, 5th- (a fourth down), Oct-, Oct--. Saved in the patch, NRPN 36:18 (value in CC 38), and mod destination
-  **Osc Spread**, after Osc XMod, for every source (or Patch+Level2 while choosing a destination); modulation stays
+  **Osc Spread**, after Osc XMod, for every source (or Patch+Level1 while choosing a destination); modulation stays
   within 0–63 or 64–127, as on the Argon8. As on the Argon8, the noise part of Sine and Square Noise and all of Clocked
   Noise don't spread. Spread 0 changes nothing and costs nothing.
   **A slave doesn't have the time for Spread on all its voices**, so it's limited by polyphony: up to four notes all
   have it, of five or six notes two do, the newest on each slave, and seven or eight notes play without it. In Multi,
   each part has it on up to two notes, on one of three, and not on four. A voice losing it fades out over a block and
   sounds a little louder. The patched MODALapp doesn't show it yet.
+- **Osc2 Tune Mode** (2026-11-04, checked in emulation only): Argon's, on every oscillator type and every XCore. The new
+  **Tune Mode** entry follows Fine in the Osc2 menu. **Semitones** is Carbon's own tuning. In **Ratios**, Osc2 follows
+  Osc1's pitch at a ratio that Tune2 picks: a just-intonation scale from ×1/4 (Tune 0) through ×1 (64) to ×4 (127), for
+  example ×3/2 at 81 and ×2 at 93–96. Osc1's Tune, Fine, pitch modulation and Drift carry over to Osc2, and Fine2 still
+  applies on top; Osc2's own pitch modulation and Drift do nothing, as on the Argon8. Tune2 still shows a number, as on
+  the Argon8. Saved in the patch (bit 5 of +0x27; stock and older patches load as Semitones), NRPN 36:19 (value in
+  CC 38). The patched MODALapp doesn't show it yet.
 - **Cutoff Scaling** moved from +0x63 to bit 3 of the LFO Syncs' byte (+0x27), leaving +0x63 for Spread.
   It works as before (Filter menu, MIDI). Bit 4 of that byte marks a patch as saved in this layout, and any
   other patch, stock or from an older Iron, is converted when it loads. Patches saved now lose Cutoff Scaling

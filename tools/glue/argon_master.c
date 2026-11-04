@@ -7,7 +7,9 @@
  *   am_cc_in     0x44027C parameter received from the panel: 0xDA / 0xDB set the bit in the edit
  *                buffer and go on to the slaves; XCore edits get the edit buffer's bits added (the type
  *                bits and Free Run, bit 6), so the stored byte and the slaves keep them; LFO Sync
- *                edits (ID 0x34) keep Cutoff Scaling and the layout bit the same way
+ *                edits (ID 0x34) keep Cutoff Scaling, the layout bit and Osc2 Tune Mode the same way.
+ *                An Osc2 Tune Mode edit (ID 0xBF) goes on as ID 0x34 with bit 5 changed: to a slave, ID 0xBF
+ *                is the mod wheel (0x42B69C), which it sends from 0x42B2CE and 0x42B404 and never to the setter
  *   am_apply     0x440980 patch apply: a record without the layout bit (+0x27 bit 4) goes through
  *                am_convert: a stock Carbon patch keeps Free Run at +0x02 (0 / 1), where Iron keeps
  *                Distortion, so +0x02 = 1 with bit 6 of +0x65 clear is read as Free Run on, Distortion 0;
@@ -34,6 +36,8 @@ typedef uint64_t u64;
 #define ID_HI1      0xDA
 #define ID_HI2      0xDB
 #define ID_LFO_SYNC 0x34
+#define ID_TUNE_MODE 0xBF                                 /* from the panel only: see am_cc_in */
+#define TUNE_MODE_BIT 0x20                                /* Osc2 Tune Mode in +0x27 */
 #define FREE_RUN_BIT 0x40                                 /* Free Run in +0x65 (stock Carbon: +0x02) */
 #define LFO_SYNC_BITS 0x07                                /* LFO1/2/3 Sync in +0x27 */
 #define CUTOFF_SCALING_BIT 0x08                           /* Cutoff Scaling in +0x27 (stock Carbon: +0x63) */
@@ -98,6 +102,10 @@ void am_cc_in(int port, u8 *msg)
         msg[2] = (u8)((am_edit[0x65] & (0x30 | FREE_RUN_BIT)) | (msg[2] & 0x0F));
     if (id == ID_LFO_SYNC)
         msg[2] = (u8)((am_edit[0x27] & ~LFO_SYNC_BITS) | (msg[2] & LFO_SYNC_BITS));
+    if (id == ID_TUNE_MODE) {
+        msg[1] = ID_LFO_SYNC;
+        msg[2] = (u8)((am_edit[0x27] & ~TUNE_MODE_BIT) | (msg[2] ? TUNE_MODE_BIT : 0));
+    }
     am_orig_cc_in(port, msg);
 }
 

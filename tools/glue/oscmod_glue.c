@@ -71,6 +71,8 @@
 #define STATE_SIZE  0x148
 #define OFF_TUNE    0xE8                    /* the state's Tune and Fine factors, written by the setter */
 #define OFF_FINE    0xEC
+#define OFF_VOICE   0xE4                    /* the state's voice number */
+#define OFF_TUNE2   0x14                    /* patch byte: Osc2 Tune, the ratio's index in Ratios mode */
 #define PLAIN_SUM   6                       /* any value above 4 makes the stock combine a plain sum */
 #define CTRL_SAMPLES (BLOCK / 2)
 #define DEST_SPREAD 60                      /* Iron's mod destination for Spread (Argon: 0x1F) */
@@ -101,6 +103,12 @@ extern volatile int16_t ca_route[];
 extern volatile uint8_t ca_unipolar[];
 extern volatile float ca_mod_ctrl[], ca_mod_a[], ca_mod_b[];
 extern volatile uint8_t ar_spread;          /* argon_glue.c */
+extern volatile uint8_t ar_tune_mode;       /* argon_glue.c: Osc2 Tune Mode, 1 = Ratios */
+extern const float ar_tune_ratio[128];      /* Argon 0x45BEF0: osc 2's ratio to osc 1 by Tune */
+extern const uint8_t ca_vintage_on[];       /* 0x2040328C */
+extern const uint8_t ca_vintage_row;        /* 0x20403CD4 */
+extern const float ca_vintage_amount;       /* 0x204115C8 */
+extern const float ca_vintage[];            /* 0x4692D0 */
 extern uint32_t xs_rng;
 extern uint8_t co_sub;                      /* cobalt_glue.c */
 extern void co_sub_sync(int voice);
@@ -148,6 +156,7 @@ static uint32_t sub_age[N_VOICES], sub_clock;   /* the order the voices started 
 uint8_t *om_sub_state;                      /* read by the pitch stub: the state to render instead */
 uint8_t om_combine;                         /* read by the combine's stub instead of XCore */
 static float sub_ratio;                     /* applied by om_pitch to the next pitch setup */
+static float osc1_pitch[N_VOICES];          /* osc 1's pitch of this block: Ratios mode follows it */
 
 static inline float clampf(float x, float lo, float hi)
 {
@@ -358,20 +367,46 @@ void om_note(int voice)
     }
 }
 
+/* Hard / Wind Sync's factor on a pitch of pre, kept under the cap */
+static float sync_ratio(float pre)
+{
+    float r = pitch_ratio;
+    if (pre * r > MAX_SLAVE)
+        r = pre > MAX_SLAVE ? 1.0f : MAX_SLAVE / pre;
+    pitch_om->ratio = r;
+    return r;
+}
+
 float om_pitch(float f, int osc, const uint8_t *state)
 {
     if (magic != MAGIC)
         init();
     f *= sub_ratio;
-    if (osc != 1 || pitch_ratio == 1.0f)
+    if (osc != 1 || pitch_ratio == 1.0f || ar_tune_mode)
         return f;
-    struct om *v = pitch_om;
-    float pre = f * *(const float *)(state + 0xE8) * *(const float *)(state + 0xEC);
-    float r = pitch_ratio;
-    if (pre * r > MAX_SLAVE)
-        r = pre > MAX_SLAVE ? 1.0f : MAX_SLAVE / pre;
-    v->ratio = r;
-    return f * r;
+    return f * sync_ratio(f * *(const float *)(state + OFF_TUNE) * *(const float *)(state + OFF_FINE));
+}
+
+/* Called by a stub with the pitch the setup has arrived at, before its cap. In Ratios mode osc 2 throws that away
+   and follows osc 1, as Argon's voice function does (0x440BA8): osc 1's pitch x ratio[Tune] x Vintage x Fine, so
+   osc 2's own Tune, pitch modulation and drift drop out. Osc 1's Vintage counts twice there, and so it does here.
+   Argon's subs share a voice's drift, so a second instance is the first's pitch times Spread's ratio. */
+float om_final(float f, int osc, const uint8_t *state)
+{
+    int voice = state[OFF_VOICE] & 3;
+    if (osc != 1) {
+        if (!om_sub_state)
+            osc1_pitch[voice] = f;
+        return f;
+    }
+    if (!ar_tune_mode)
+        return f;
+    float vintage = 1.0f;
+    if (ca_vintage_on[0])
+        vintage = (ca_vintage[(voice + ca_vintage_row * 4) & 0xFF] - 1.0f) * ca_vintage_amount + 1.0f;
+    f = osc1_pitch[voice] * sub_ratio * ar_tune_ratio[ca_patch[OFF_TUNE2] & 0x7F] * vintage
+        * *(const float *)(state + OFF_FINE);
+    return pitch_ratio == 1.0f ? f : f * sync_ratio(f);
 }
 
 /* ---- history ---- */
