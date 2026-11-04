@@ -97,7 +97,17 @@ typedef struct {
     float g[BLOCK];                     /* coefficient at 96 kHz (Carbon's table) */
     float reso[BLOCK], warp[BLOCK];
     float d0, dt;                       /* Distortion: d[i] = dt + d[i-1] * DIST_POLE, from d0 */
+    int dm;                             /* Distortion is modulated (a mod slot has destination 59) */
+    int ds;                             /* then: its mod buffers' index (slot * 4 + voice) */
+    float dd, ddep;                     /* its control-rate value and LFO B depth */
 } ctl;
+
+#define DEST_DIST 59                    /* Iron's mod destination for Distortion (Carbon: 0-57, 58 "-") */
+
+static inline float dist_mod(const ctl *c, int i)   /* Distortion's modulation at sample i (c->dm set) */
+{
+    return c->dd + ca_mod_a[c->ds * BLOCK + i] + c->ddep * ca_mod_b[c->ds * BLOCK + i];
+}
 
 #define DIST_POLE 0.99236f              /* Argon's Distortion smoother (0xFE0B / 65536, 3 ms) */
 
@@ -165,6 +175,23 @@ static void front_end(int v, ctl_state *st, ctl *c, int standard)
     const float dist_t = (float)p[0x02] * (1.0f / 127.0f) * (1.0f - DIST_POLE);
     c->d0 = st->dist_s;
     c->dt = dist_t;
+    /* Distortion's mod, as Argon applies it (its ladders 0x43BD68.., its Distortion stage 0x43FD5C) and
+       as Carbon's engines treat Reso and Warp: control value + LFO A + depth x LFO B, the depth being
+       Distortion + control value, mirrored unless the MEG slot is positive. The slave clears no mod
+       flag for destinations above 38, and route[] keeps a removed slot, so the slots say whether it's on. */
+    int dm = 0;
+    for (int n = 0; n < 8; n++)
+        if (p[0x68 + 3 * n] != 0x7F && p[0x69 + 3 * n] == DEST_DIST) dm = 1;
+    c->dm = dm;
+    if (dm) {
+        int ds = ca_route[DEST_DIST] * 4 + v;
+        float dd = ca_mod_ctrl[ds];
+        float ddep = clamp01((float)p[0x02] / 127.0f + dd);
+        if (ca_unipolar[DEST_DIST] == 0) ddep = 1.0f - ddep;
+        c->ds = ds;
+        c->dd = dd;
+        c->ddep = ddep;
+    }
     const float *in = ca_cut_in + v * BLOCK;
     for (int i = 0; i < BLOCK; i++) {
         st->cut_s = tgt + st->cut_s * 0.9995f;
@@ -236,6 +263,7 @@ static void ladder(int type, ladder_t *L, float *buf, const ctl *c)
     for (int i = 0; i < BLOCK; i++) {
         dr = c->dt + dr * DIST_POLE;
         float d = argon_scale(dr), m = c->warp[i], g = c->g[i];
+        if (c->dm) d = clamp01(d + dist_mod(c, i));
         float G1 = 1.0f / (g + 1.0f), G = g * G1, G4 = G * G * G * G;
         float k = c->reso[i] * (ka + d * kb);
         float drive = d * 6.0f + 1.0f;
@@ -306,6 +334,7 @@ static void sallen_key(sk_t *K, float *buf, const ctl *c)
     for (int i = 0; i < BLOCK; i++) {
         dr = c->dt + dr * DIST_POLE;
         float d = argon_scale(dr), m = c->warp[i], g = c->g[i];
+        if (c->dm) d = clamp01(d + dist_mod(c, i));
         float G1 = 1.0f / (g + 1.0f), G = g * G1, omg = 1.0f - G;
         float k = c->reso[i] * 2.76f;
         float kb = k * omg;
@@ -503,6 +532,21 @@ static float pitch_factor(float hz)     /* Argon 0x43FD5C: less drive above 450 
 static void distortion(dist_t *D, float *buf, const ctl *c, float hz)
 {
     float pf = pitch_factor(hz), dist = c->d0;
+    if (c->dm) {                        /* Argon's modulated path: no pitch reduction, unsmoothed gain */
+        for (int i = 0; i < BLOCK; i++) {
+            dist = c->dt + dist * DIST_POLE;
+            D->sd = (250 * (int32_t)(dist * 32512.0f) + 32517 * D->sd) >> 15;
+            int32_t u = D->sd + (int32_t)(dist_mod(c, i) * 32767.0f);
+            u = u < 0 ? 0 : u > 0x7FFF ? 0x7FFF : u;
+            int32_t g0 = af_dist_gain[u >> 8];
+            int32_t gain = g0 + (((u & 0xFF) * ((int32_t)af_dist_gain[(u >> 8) + 1] - g0)) >> 8);
+            int32_t x = (int32_t)buf[i];
+            int32_t ax = x < 0 ? -x : x;
+            int32_t y = x * (u + 0x800) / ((u * ax >> 15) + 0x800);
+            buf[i] = (float)(int16_t)(y * gain >> 15) * (1.0f / 32768.0f);
+        }
+        return;
+    }
     for (int i = 0; i < BLOCK; i++) {
         dist = c->dt + dist * DIST_POLE;
         int32_t d = (int32_t)(dist * 32512.0f * pf);       /* Argon: Distortion << 8 */

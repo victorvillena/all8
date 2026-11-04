@@ -222,9 +222,17 @@ python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
   the filter envelope, key tracking, Cutoff Scaling and Vintage drive them through Carbon's own filter
   front end (in C); Cutoff's knob scale is the Argon8's.
 - A new **Distortion** entry follows Warp in the Filter menu (patch +0x02, MIDI NRPN 36:17, value in
-  CC 38). It does what the Argon8's Distortion does: a drive into the filter on the three Ladders and
-  the Sallen-Key, a saturator after the filter on Standard and Classic (less of it on voices above
-  450 Hz, as on the Argon8). It has no effect on the other types and isn't a mod destination.
+  CC 38). Shortcut: hold **Patch** and turn **Warp**, as Patch+XMod sets Free Run. It does what the
+  Argon8's Distortion does: a drive into the filter on the three Ladders and the Sallen-Key, a saturator
+  after the filter on Standard and Classic (less of it on voices above 450 Hz, as on the Argon8). It has
+  no effect on the other types.
+- **Distortion is a mod destination** (2026-11-04, checked in emulation only), as on the Argon8: Dest
+  **Distortion** follows Filter Warp in the mod slots' Dest list (value 59 in the slot's Dest byte and
+  its parameter), and every source can drive it. Assigning by knob works too: while choosing a
+  destination for a source, turn Warp with **Patch** held. It is applied the way the Argon8 applies it
+  (and Carbon applies Reso and Warp mod): the control-rate sources add to Distortion, LFOs add their
+  wave, and on Standard and Classic the modulated drive skips the 450 Hz reduction, as on the Argon8.
+  The patched MODALapp doesn't know destination 59 yet.
 - **Free Run** moved from +0x02 to bit 6 of XCore's byte (+0x65) to make room. It works as before (Osc
   menu, Patch+XMod, MIDI). A stock Carbon patch with Free Run on (+0x02 = 1, that bit clear) loads as
   Free Run on and Distortion 0; the one patch this misreads is an Iron patch saved with Free Run off and

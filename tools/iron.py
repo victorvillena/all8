@@ -25,11 +25,13 @@ added by its Level. Argon's Ring Mod and Amp Mod are XCore 0 (RM) with the oscil
 Filter types 0-33 stay Carbon's own. Types 34-37 are Cobalt's Reso LP, Balanced LP, Balanced HP and
 Balanced Phase (Cobalt types 0-3). Types 38-45 are Argon's Standard, Standard Notch, Classic, Classic
 Notch, Ladder, Ladder Hybrid, Ladder Phaser and Sallen-Key (Argon types 0-7), with Warp as Argon's Morph and
-a new Distortion parameter (patch +0x02, ID 0xC1, Filter menu, NRPN 36:17): Argon's drive into the ladders
-and the Sallen-Key, and its Distortion stage after Standard and Classic. Free Run, which held +0x02, is bit
-6 of XCore's byte +0x65 now (ID 0xC3 as before); a patch with +0x02 = 1 and that bit clear (a stock Carbon
-patch with Free Run on) loads as Free Run on, Distortion 0. Cutoff, Reso, Warp, their mod destinations, key
-tracking, Cutoff Scaling and Vintage drive types 34-45 as on Carbon's types.
+a new Distortion parameter (patch +0x02, ID 0xC1, Filter menu, Patch+Warp, NRPN 36:17): Argon's drive into
+the ladders and the Sallen-Key, and its Distortion stage after Standard and Classic. Distortion is mod
+destination 59 (after Filter Warp in the Dest list; Carbon's per-destination tables grow to 60 entries
+on all three processors). Free Run, which held
++0x02, is bit 6 of XCore's byte +0x65 now (ID 0xC3 as before); a patch with +0x02 = 1 and that bit clear (a
+stock Carbon patch with Free Run on) loads as Free Run on, Distortion 0. Cutoff, Reso, Warp, their mod
+destinations, key tracking, Cutoff Scaling and Vintage drive types 34-45 as on Carbon's types.
 
 How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
   slave   The Cobalt algorithms (0x416B44-0x439490 of the Cobalt slave) and their tables are copied
@@ -76,9 +78,9 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           editor.
           XCore range 0-11 with the OscMod modes' names.
           Filter Type range 0-45 with Cobalt's and Argon's names; the filter graph draws types 34-45 with
-          Cobalt's and Argon's own curve renderers. Distortion record in the Filter menu (after Warp);
-          every ID switch reads Free Run from bit 6 of +0x65 and XCore from bits 0-3 (the setter's
-          stores are put back by ap_setter), the knob handler too.
+          Cobalt's and Argon's own curve renderers. Distortion record in the Filter menu (after Warp),
+          and Patch+Warp turns Distortion; every ID switch reads Free Run from bit 6 of +0x65 and XCore
+          from bits 0-3 (the setter's stores are put back by ap_setter), the knob handler too.
           Argon (tools/glue/argon_panel.c): the panel keeps 8-bit types; hooks on the queue to the
           master, the setter, MIDI out and the value text convert them (see the glue).
 
@@ -172,6 +174,10 @@ ARGON_WAVMODS = [                          # Argon's WavMod values 0-32 (Param B
 ]
 ID_DIST = 0xC1                             # Distortion (Argon filters), patch +0x02; unused by Carbon 1.1
 OFF_DIST = 0x02
+# Distortion as mod destination 59. Carbon's destinations are 0-57 and 58 is "-" (no destination: the
+# panel lists it first, the slave's mod engine skips it); its per-destination tables have 59 entries.
+DEST_DIST = 0x3B
+N_DESTS = 0x3B
 NRPN_DIST = (0x24, 17)                     # (MSB, LSB) on MIDI out and in
 ID_FREE_RUN = 0xC3                         # Free Run: was patch +0x02, now bit 6 of +0x65
 FREE_RUN_BIT = 0x40
@@ -322,6 +328,22 @@ class CarbonSlave:
     XCORE_CLAMP = 0x4298D6                 # cmp r1,#5 ; ldr ; it ge ; movge r4,#5 (ID 0xC6)
     OSCMOD_HIST = 1792 * 2 * 2             # int16 history of 2 voices
     FREE_RUN_TEST = 0x41ED8C               # note-on 0x41ED84: ldrb r3,[r4,#2] ; cmp r3,#0 (Free Run off: reset phases)
+    # mod engine: per-destination tables (59 entries, destinations 0-58)
+    MOD_PAIRS = 0x44B5A8                   # allowed (source, destination): word [src + 12 * dst]
+    MOD_FLAGS = 0x44B444                   # word per destination; bit 1: computed per voice (filter, osc ...)
+    MOD_DEST_IDS = 0x44B530                # parameter ID per destination, re-applied when its last slot goes
+    MOD_ZERO_AT_59 = (0x44B3CC, 0x44B56C)  # byte per destination (compute passes): 0 for the filter ones
+    MOD_RAM_AT_59 = (0x20410964, 0x20410A44)   # MEG polarity bytes per destination (0x424FD4 writes them)
+    MOD_ROUTE = 0x204020B8                 # int16 per destination: the first slot routed to it (.data)
+    MOD_ROUTE59_LITERALS = (0x429C28, 0x42B7C0)   # the int16 after it (patch +0x53's depth, .data 0x7FFF)
+    MOD_LIMITS = (                         # destination <= 0x3A -> <= 0x3B
+        (0x4250E0, "3a2d", "3b2d"),        # route add 0x425040: cmp r5,#0x3a
+        (0x42B562, "3a2e", "3b2e"),        # source setter: cmp r6,#0x3a (re-adds the route)
+        (0x42B5FC, "3a29", "3b29"),        # destination setter 0x42B5FC: cmp r1,#0x3a
+        (0x42ADB0, "03f17602", "03f17802"),   # clear all: route[0..58] = 0x7F -> [0..59] (add.w r2,r3,#0x76)
+        (0x42BC24, "03f17602", "03f17802"),   # mod init 0x42BC18: the same loop
+    )
+    MAIN_LITERAL, MAIN = 0x410248, 0x42BD15   # reset handler: ldr r3,=main ; blx r3
     # Argon filters as types 38-45 (tools/glue/argon_filter.c): Carbon's filter globals, as its L
     # engine 0x421C70 reads them
     FILTER_EXTERNS = {
@@ -437,6 +459,28 @@ def repoint(img, literal, old, new, what):
     """Change the code pointer in the literal word at `literal` from old to new."""
     check(u32(img, literal) == old, what)
     struct.pack_into("<I", img, literal - BASE, new)
+
+
+def literal_refs(img, value, end):
+    """Addresses of the aligned words equal to `value` in [BASE, end) (the stock image)."""
+    return [BASE + i for i in range(0, end - BASE, 4) if struct.unpack_from("<I", img, i)[0] == value]
+
+
+def extend_table(img, at, base, size, extra, n_refs, end, what):
+    """Copy the flash table [base, base + size) to `at` with `extra` appended and point its n_refs
+    literal words (in the stock image, below `end`) at the copy. Returns the next free address."""
+    refs = literal_refs(img, base, end)
+    check(len(refs) == n_refs, f"{what}: {len(refs)} literals to {base:#x}, expected {n_refs}")
+    put(img, at, get(img, base, size) + bytes(extra))
+    for r in refs:
+        struct.pack_into("<I", img, r - BASE, at)
+    return (at + size + len(extra) + 15) & ~15
+
+
+def bump(img, addr, old, new, what):
+    """Replace the bytes `old` (hex) at addr with `new` (hex)."""
+    expect(img, addr, old, what)
+    put(img, addr, bytes.fromhex(new))
 
 
 def load_glue(name="cobalt_glue"):
@@ -797,6 +841,46 @@ def patch_slave(carbon, cobalt, argon):
     tab_at = stub_at + len(stub)
     check(tab_at <= C.FLASH_END, "slave flash (Free Run stub)")
 
+    # 10. Distortion as mod destination 59 (see NOTES.md, "Distortion as a mod destination")
+    end = BASE + len(carbon)
+    at = (tab_at + 15) & ~15
+    at = extend_table(img, at, C.MOD_PAIRS, 12 * 4 * N_DESTS, struct.pack("<12I", *[1] * 12), 1, end,
+                      "slave mod pairs")
+    at = extend_table(img, at, C.MOD_FLAGS, 4 * N_DESTS, struct.pack("<I", 2), 1, end, "slave mod flags")
+    at = extend_table(img, at, C.MOD_DEST_IDS, N_DESTS, [0x7F], 2, end, "slave mod dest -> ID")
+    for t in C.MOD_ZERO_AT_59:                            # per-destination bytes: 0 at 59 already (padding)
+        check(img[t + DEST_DIST - BASE] == 0, f"slave mod table {t:#x}[59]")
+    for t in C.MOD_RAM_AT_59:                             # RAM bytes [59]: padding, not referenced
+        check(not literal_refs(img, t + DEST_DIST, end) and not literal_refs(img, t + DEST_DIST - 3, end),
+              f"slave RAM {t:#x}[59]")
+    for a, old, new in C.MOD_LIMITS:
+        bump(img, a, old, new, f"slave mod destination limit at {a:#x}")
+    # the routing array (int16 per destination) is followed by an int16 that the setter of patch +0x53
+    # writes (.data value 0x7FFF): move it to free RAM, so route[59] is the halfword it leaves
+    md_ram = (af_bss + af["sections"][".bss"][2] + 15) & ~15
+    check(md_ram + 4 <= asyms["ram_free"][1], "slave RAM (mod destination 59)")
+    route59 = C.MOD_ROUTE + 2 * DEST_DIST
+    refs = literal_refs(img, route59, end)
+    check(refs == list(C.MOD_ROUTE59_LITERALS), f"slave literals to {route59:#x}")
+    for r in refs:
+        struct.pack_into("<I", img, r - BASE, md_ram)
+    check(u32(img, C.MAIN_LITERAL) == C.MAIN, "slave reset handler main literal")
+    boot = at
+    s = Asm(boot)
+    s.mov32("r0", md_ram)
+    s.movw("r1", 0x7FFF)
+    s.h(0x8001)                                           # strh r1, [r0]
+    s.mov32("r0", route59)
+    s.movs("r1", 0x7F)
+    s.h(0x8001)
+    s.b(C.MAIN & ~1)
+    stub = s.assemble()
+    put(img, boot, stub)
+    struct.pack_into("<I", img, C.MAIN_LITERAL - BASE, boot | 1)
+    tab_at = boot + len(stub)
+    check(tab_at <= C.FLASH_END, "slave flash (mod destination 59)")
+    syms.update(mod_dest_boot=boot, mod_dest_ram=md_ram)
+
     syms["end"] = tab_at
     pad = (-len(img)) % PAGE
     img.extend(b"\xff" * pad)
@@ -858,6 +942,19 @@ class CarbonMaster:
 
     # multi (tools/glue/multi_master.c)
     MULTI_RAM = 0x20454000                 # glue .bss (free RAM, above the preview scratch)
+    MOD_RAM = MULTI_RAM - 0x10             # the int16 moved out of route[59] (below the multi's .bss)
+    # mod engine (a copy of the slave's on the edit buffer): per-destination tables, 59 entries
+    MOD_PAIRS = 0x4521F8                   # allowed (source, destination): word [src + 12 * dst]
+    MOD_FLAGS = 0x452070                   # word per destination; bit 0: computed here (FX destinations)
+    MOD_DEST_IDS = 0x45215C                # parameter ID per destination
+    MOD_ZERO_AT_59 = (0x452198,)
+    MOD_ROUTE = 0x2040075C                 # int16 per destination (.data)
+    MOD_ROUTE59_LITERALS = (0x43162C, 0x435CD8, 0x4391F8, 0x439AF8, 0x440664)   # the int16 after it
+    MOD_LIMITS = (
+        (0x4260FA, "3a29", "3b29"),        # find slot (source, destination) 0x4260F4: cmp r1,#0x3a
+        (0x42DE6C, "3a2f", "3b2f"),        # route add 0x42DDC4: cmp r7,#0x3a
+        (0x43CD5C, "3a29", "3b29"),        # destination setter: cmp r1,#0x3a
+    )
     MAIN_LITERAL = 0x410374                # reset handler: ldr r3,=main ; blx r3
     MAIN = 0x443A09
     HOOKS = {                              # glue function: (stock function, its first 4 bytes, trampoline)
@@ -981,7 +1078,7 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     lo, hi = A.WAVMOD_RAM
     wm_moved.append((lo, hi, place(M.WAVMOD_RAM, lo)))
     points = (place(M.WAVMOD_RAM, lo) + hi - lo + 0xF) & ~0xF
-    check(points + 4 * 128 <= M.MULTI_RAM, "master RAM (Argon WavMod)")
+    check(points + 4 * 128 <= M.MOD_RAM, "master RAM (Argon WavMod)")
     tan_literals = []
     lo, hi = A.WAVMOD_CODE
     n = 0
@@ -1179,6 +1276,40 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     # 6. multi
     if multi:
         syms.update(patch_master_multi(img, (at + 0xFF) & ~0xFF, hooked))
+        at = syms["multi_end"]
+
+    # 7. Distortion as mod destination 59: the master accepts and keeps it (its own mod engine only
+    # computes the FX destinations, flag bit 0)
+    end = BASE + len(master)
+    at = (at + 15) & ~15
+    at = extend_table(img, at, M.MOD_PAIRS, 12 * 4 * N_DESTS, struct.pack("<12I", *[1] * 12), 1, end,
+                      "master mod pairs")
+    at = extend_table(img, at, M.MOD_FLAGS, 4 * N_DESTS, struct.pack("<I", 2), 1, end, "master mod flags")
+    at = extend_table(img, at, M.MOD_DEST_IDS, N_DESTS, [0x7F], 2, end, "master mod dest -> ID")
+    for t in M.MOD_ZERO_AT_59:
+        check(img[t + DEST_DIST - BASE] == 0, f"master mod table {t:#x}[59]")
+    for a, old, new in M.MOD_LIMITS:
+        bump(img, a, old, new, f"master mod destination limit at {a:#x}")
+    route59 = M.MOD_ROUTE + 2 * DEST_DIST
+    refs = literal_refs(img, route59, end)
+    check(refs == list(M.MOD_ROUTE59_LITERALS), f"master literals to {route59:#x}")
+    for r in refs:
+        struct.pack_into("<I", img, r - BASE, M.MOD_RAM)
+    boot, main = at, u32(img, M.MAIN_LITERAL)             # main, or the multi's boot stub
+    s = Asm(boot)
+    s.mov32("r0", M.MOD_RAM)
+    s.movw("r1", 0x7FFF)
+    s.h(0x8001)                                           # strh r1, [r0]
+    s.mov32("r0", route59)
+    s.movs("r1", 0x7F)
+    s.h(0x8001)
+    s.b(main & ~1)
+    stub = s.assemble()
+    put(img, boot, stub)
+    struct.pack_into("<I", img, M.MAIN_LITERAL - BASE, boot | 1)
+    at = boot + len(stub)
+    check(at <= M.FREE_END, "master free flash (mod destination 59)")
+    syms.update(mod_dest_boot=boot)
 
     img.extend(b"\xff" * ((-len(img)) % PAGE))
     return bytes(img), syms
@@ -1337,6 +1468,21 @@ class CarbonPanel:
     CONTOUR_KNOBS = (0x4362A4, 0x43639E)   # Contour1/Contour2 cases: ldr r3,=UI ; ldr r3,[r3] ; ldrb r3,[r3] ;
                                            # cmp r3,#0 ; beq.w Contour (else the shift layer: Core)
     CONTOUR_IDS = (0x10, 0x11)
+    # mod destinations: 0-57, 58 = "-"; per-destination tables have 59 entries
+    MOD_PAIRS = 0x444698                   # allowed (source, destination): word [src + 12 * dst]
+    MOD_ORDER = 0x446A08                   # encoder: position -> destination (58 "-" first, then Filter ...)
+    MOD_POSITION = 0x446490                # destination -> position
+    MOD_ORDER_AT = 4                       # Distortion's position: after Filter Cutoff, Reso, Warp
+    MOD_DEST_OF_ID = 0x444364              # word per parameter ID: its destination (knob mod assign)
+    MOD_DEST_NAME = 0x41B420               # (destination, out): push {r4,r5} ; mov r3,r1 ; cmp r0,#0x7f
+    MOD_LIMITS = (
+        (0x4161CC, "3a29", "3b29"),        # allowed(source, destination) 0x4161C8: cmp r1,#0x3a
+        (0x42663C, "3a29", "3b29"),        # destination setter: cmp r1,#0x3a (else only 0x7F)
+        (0x435ECE, "3a2e", "3b2e"),        # knob handler, mod assign: cmp r6,#0x3a
+        (0x42D54E, "3a28a8bf3a20", "3b28a8bf3b20"),   # encoder: cmp r0,#0x3a ; it ge ; movge r0,#0x3a
+    )
+    WARP_KNOB = 0x43627C                   # Warp case (knob 18): ldr r3,=patch ; movs r0,#0x7f ;
+                                           # ldrb.w r9,[r3,#0x17] ; mov.w r10,#0x21 ; b KNOB_SET (no other layer)
     KNOB_SET = 0x435EA4
     # wave screen: records of display type 4 (Contour, Core) draw the 128-point wave the master sends.
     # Record change 0x41F1FC (r4 = new record, [r5] = current one): stock wave records are 2, 3, 4, 9, 10,
@@ -1854,6 +2000,70 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
         stub_at = emit(s.assemble(), 16)
         put(img, a, thumb.enc_b_w(a, stub_at))
         syms[f"contour_knob_{pid:x}"] = stub_at
+
+    # 5a. Patch+Warp turns Distortion (+0x02, ID 0xC1), like Patch+XMod (Free Run); Warp alone is unchanged
+    a = P.WARP_KNOB
+    h, = struct.unpack_from("<H", img, a - BASE)
+    check(h >> 8 == 0x4B and u32(img, ((a + 4) & ~3) + (h & 0xFF) * 4) == P.PATCH, "Warp knob: ldr r3,=patch")
+    expect(img, a + 2, "7f2093f817904ff0210a0ce6", "Warp knob")   # ... ; mov.w r10,#0x21 ; b KNOB_SET
+    check(a + 16 - 0x3E8 == P.KNOB_SET, "Warp knob: b KNOB_SET")
+    s = Asm((at + 15) & ~15)
+    s.mov32("r3", P.UI)
+    s.ldrb("r2", "r3", P.UI_PATCH_HELD)
+    s.mov32("r3", P.PATCH)
+    s.cmp("r2", 0)
+    s.bcond("ne", "patch")
+    s.movs("r0", 127)                                     # the stock case
+    s.b(a + 4)
+    s.label("patch")
+    s.ldrb("r9", "r3", OFF_DIST)
+    s.mov32("r3", P.PATCH_USED)
+    s.movs("r0", 1)
+    s.strb("r0", "r3")
+    s.movs("r0", 127)
+    s.movw("r10", ID_DIST)
+    s.b(P.KNOB_SET)
+    stub_at = emit(s.assemble(), 16)
+    put(img, a, thumb.enc_b_w(a, stub_at))
+    syms["warp_knob"] = stub_at
+
+    # 5b'. Distortion as mod destination 59: allowed for every source, listed after Filter Warp, named
+    # "Distortion"; Patch+Warp's mod assign goes to it
+    end = BASE + len(panel)
+    at = (at + 15) & ~15
+    at = extend_table(img, at, P.MOD_PAIRS, 12 * 4 * N_DESTS, struct.pack("<12I", *[1] * 12), 2, end,
+                      "panel mod pairs")
+    order = list(get(img, P.MOD_ORDER, N_DESTS))
+    position = list(get(img, P.MOD_POSITION, N_DESTS))
+    check(sorted(order) == list(range(N_DESTS)) and all(position[d] == i for i, d in enumerate(order)),
+          "panel mod destination order")
+    order.insert(P.MOD_ORDER_AT, DEST_DIST)
+    position = [order.index(d) for d in range(N_DESTS + 1)]
+    at = extend_table(img, at, P.MOD_ORDER, 0, order, 1, end, "panel mod destination order")
+    at = extend_table(img, at, P.MOD_POSITION, 0, position, 2, end, "panel mod destination positions")
+    for a, old, new in P.MOD_LIMITS:
+        bump(img, a, old, new, f"panel mod destination limit at {a:#x}")
+    e = P.MOD_DEST_OF_ID + 4 * ID_DIST
+    check(img[e - BASE] == 0x7F, "panel mod destination of ID 0xC1")
+    img[e - BASE] = DEST_DIST
+    expect(img, P.MOD_DEST_NAME, "30b40b467f28", "panel mod destination names")
+    name_at = at
+    put(img, name_at, b"Distortion\0")
+    at = (name_at + 16 + 15) & ~15
+    s = Asm(at)
+    s.cmp("r0", DEST_DIST)
+    s.bcond("ne", "stock")
+    s.mov("r0", "r1")
+    s.mov32("r1", name_at)
+    s.b(P.STRCPY & ~1)
+    s.label("stock")
+    s.h(0xB430, 0x460B)                                   # push {r4, r5} ; mov r3, r1
+    s.b(P.MOD_DEST_NAME + 4)
+    stub = s.assemble()
+    put(img, at, stub)
+    put(img, P.MOD_DEST_NAME, thumb.enc_b_w(P.MOD_DEST_NAME, at))
+    syms["mod_dest_name"] = at
+    at += len(stub)
 
     # 5b. Param B shows the oscillator's wave, as Contour does (and as Param B does on Cobalt): its records
     # have display type 4 (set above), they ask the master for the wave like Contour1 / Contour2, the wave

@@ -526,6 +526,18 @@ everything else to setter(id = cc, val). Whole patches go through the slave's ow
   handler 0x42CDD0 (updates +0x66/+0x67 and sends 0xB4/0xB7 through 0x42542C and 0x425EE4 exactly as a Core
   edit does). Knob handler in unicorn: Patch+Contour1/2 update +0x66/+0x67 (clamped 0–127), send 0xB4/0xB7 and
   set 0x200074D2; without Patch, Contour1/2 and Core (shift) behave exactly as stock.
+- Patch+Warp → Distortion (2026-11-04): the Warp case (knob 18, 0x43627C: `ldr r3,=patch ; movs r0,#0x7f ;
+  ldrb.w r9,[r3,#0x17] ; mov.w r10,#0x21 ; b 0x435EA4`) has no shift or Patch layer. The tool replaces its
+  first two instructions with a `b.w` to a stub: with UI+0xD set it loads +0x02, sets 0x200074D2, max 127,
+  ID 0xC1 → 0x435EA4; otherwise it redoes them and returns to 0x436280. The mod-destination table 0x444364
+  had 127 (none) for 0xC1; since Distortion became mod destination 59 it has 59, so Patch+Warp while
+  assigning a source assigns Distortion (see "Distortion as a mod destination").
+  - Checked in unicorn (2026-11-04, both builds; boot to main, then the knob handler with knob index 18 and
+    UI+0xA = 0x7F, no mod source): Warp alone sets +0x17 (clamped 0–127) through the setter, MIDI out and
+    send with ID 0x21 and leaves 0x200074D2 clear; Patch+Warp sets +0x02 (clamped 0–127) with ID 0xC1,
+    leaves +0x17 and +0x65 (Free Run bit) alone and sets 0x200074D2. The display call 0x42012C(0, id) finds
+    record 13 (Warp) or the Distortion record (275, 267 without multi) at Filter menu 5 position 2 / 3.
+    Not checked: the Patch release and the screen drawing on hardware.
 - MIDI (`iron.py` panel step 7, checked on hardware 2026-10-30): MIDI out 0x42542C(ch, id, val, flags)
   sends IDs < 0x80 as CC id. IDs ≥ 0x80 go through 0x424A68(msg, out[12]), a `tbh` on ID − 0x80 (0x47 cases)
   that fills CC 99/98/6/38 (r4 = MSB, r2 = LSB, r3 = data MSB, value in CC 38; common tail 0x424B0C) or returns
@@ -1296,7 +1308,8 @@ removing the level offset, and the drive results came from sines; both stand.
 
 **Argon setter IDs.** 0x21 Morph → +0x17 and 0x2040A14E (<<8); 0x22 Cutoff → +0x18 and 0x2040A136;
 0x23 Reso → +0x19 and 0x2040A150; 0xC5 Cutoff Scaling → +0x65 and the flag 0x2040C9A4; Distortion
-(0x0C) → +0x02, smoothed into 0x2040A15C each block. Mod slot 0x3C is Distortion's destination.
+(0x0C) → +0x02, smoothed into 0x2040A15C each block. Distortion is mod destination 30 (`map + 0x3C` in
+the dest → slot map).
 
 **What each Argon type is.**
 
@@ -1534,6 +1547,7 @@ gives every branch Carbon's true 96 kHz sample. A test-only switch (`AF_ARGON_IN
   - `ap_setter` puts back what the setter's stock cases overwrite: Free Run's store into +0x02 and
     XCore's whole-byte store into +0x65.
   - The knob handler's own loads (Patch+XMod 0x435FF6, XCore 0x436972) call small stubs.
+  - Patch+Warp turns Distortion (knob handler, see "Patch+Warp → Distortion" above).
   - NRPN 36:17 ↔ 0xC1; forward table entry 0xC1.
 - *Checked.*
   - Master: setter, forwarding, getter and apply with five records, both builds. The no-multi apply
@@ -1565,8 +1579,113 @@ and name stubs now cover 34–45.
 **Limits.**
 - The patched MODALapp has types 38–45 and Distortion and reads dumps in this layout (`argon-filters`,
   `dump-layout`, see "Carbon editor: Iron's Argon features"); checked offline only.
-- Distortion has no mod destination (Argon's slot 0x3C).
 - An Iron patch saved with Free Run off and Distortion exactly 1 loads as Free Run on, Distortion 0.
+
+## Distortion as a mod destination (destination 59, 2026-11-04)
+
+Status: checked in emulation (unicorn) only, both builds, not on hardware. The patched MODALapp doesn't
+know destination 59 yet.
+
+**Carbon's destinations.** 0–57 are named (0 Osc1 Contour … 19–21 Filter Cutoff / Reso / Warp … 57 FX3 F).
+58 (0x3A) is "-": the panel's encoder lists it first (position 0), the slave's per-block compute skips
+slots on it (0x4253D2), and its name text is the default "-". So Distortion takes 59 (0x3B). Every
+per-destination table has 59 entries (0–58), on all three processors.
+
+**Argon** (slave 3.2). Distortion is destination 30; route-map entry `0x204002BC + 0x3C`. The ladders
+(0x43BD68 …) and the Distortion stage (0x43FD5C) read it per sample, under its own mod-active flag:
+`d = sat15(ctrl[v] + smoothed + lfoA[v][i] + (dep · lfoB[v][i] >> 15))`, where
+`dep = sat15(ctrl[v] + Distortion << 8)` (127 → 0x7FFF), mirrored (0x7FFF − dep) when the MEG
+polarity byte (+0x1E) is 0. That is Carbon's Reso / Warp mod (front end 0x421C70). In the stage,
+the modulated path drops the 450 Hz pitch reduction and uses the gain table interpolated and
+unsmoothed (the plain path smooths it). The stage's depth reads voice 0's control value
+(`ctrl + map · 8`); the ladders read the voice's own. Argon allows every source on it (table 0x475200).
+
+**Slave** (`iron.py` slave step 10):
+- Tables copied with a 60th entry and their literals repointed:
+  - allowed pairs 0x44B5A8 (row 59: all 12 sources);
+  - flags 0x44B444 (2, as for Warp: computed per voice);
+  - destination → parameter ID 0x44B530 (0x7F). Removing the last slot on a destination re-applies that
+    ID's value; 0xC1 has no case in that switch (it would apply 0) and the glue reads +0x02 itself.
+- Bytes already 0 at index 59 (padding): 0x44B3CC and 0x44B56C (compute pass selection, 0 as for Warp).
+  Also the MEG polarity bytes 0x20410964 / 0x20410A44, written by 0x424FD4 by destination and not
+  otherwise referenced.
+- Limits 0x3A → 0x3B:
+  - route add 0x4250E0;
+  - source setter 0x42B562;
+  - destination setter 0x42B5FC;
+  - the route clear loops in clear-all 0x42ADB0 and mod init 0x42BC24 (`add.w r2,r3,#0x76` → `#0x78`).
+  The mod-active switch 0x424E1C stops at 0x26, so 59 gets no flag. Clear-all's reset gate (0x42ABEE,
+  `≤ 0x3A`) skips 59, which needs no reset.
+- The routing array 0x204020B8 (int16 per destination, .data) is followed by an int16 at 0x2040212E: patch
+  +0x53's depth, written by the setter 0x429AD2 and read at 0x42B70E, .data value 0x7FFF. Its two
+  literals point at a new int16 in free RAM (after the Argon filter glue's .bss). A stub before main
+  (reset literal 0x410248 → 0x42BD15) sets it to 0x7FFF and route[59] to 0x7F.
+- Glue (`argon_filter.c`, `front_end`):
+  - The mod is on when a slot has source ≠ 0x7F and destination 59. The slave sets no mod-active flag
+    for 59, and removing the last slot leaves `route[dst]` at that slot.
+  - Then `ds = route[59]·4 + v`, `dd = ctrl[ds]`, `ddep = clamp01(+0x02/127 + dd)`, mirrored when the
+    polarity byte [59] is 0.
+  - Ladders and Sallen-Key: `d = clamp01(argon_scale(smoothed) + dd + lfoA + ddep·lfoB)`.
+  - Standard and Classic: Argon's modulated stage path. Its depth uses the voice's own control value
+    (Argon: voice 0).
+  - Mod values are computed per sample from the buffers, not stored; a 128-float array no longer fit
+    the glue's RAM.
+
+**Master** (`iron.py` master step 7, after the multi): the same tables are copied:
+- pairs 0x4521F8;
+- flags 0x452070, entry 2 (its compute only does flag bit 0, the FX destinations, so it keeps the slot
+  and skips it);
+- destination → ID 0x45215C, entry 0x7F; 0x452198[59] is 0.
+
+Limits:
+- find-slot 0x4260FA;
+- route add 0x42DE6C;
+- destination setter 0x43CD5C.
+
+The int16 after its routing array (0x204007D2, .data 0x7FFF, 5 literals) moves to `MOD_RAM` (0x20453FF0).
+The boot stub sets it and route[59], then goes on to main or the multi's boot stub.
+
+**Panel** (`iron.py` panel step 5b'):
+- allowed pairs 0x444698 (2 literals, row 59 all sources);
+- encoder order: position → destination 0x446A08 and destination → position 0x446490, 60 entries,
+  Distortion at position 4 after Filter Cutoff / Reso / Warp;
+- limits:
+  - allowed() 0x4161CC;
+  - destination setter 0x42663C;
+  - mod assign in the knob handler 0x435ECE;
+  - encoder clamp 0x42D54E (`cmp r0,#0x3a ; it ge ; movge r0,#0x3a`);
+- ID → destination 0x444364: 0xC1 → 59;
+- name: 0x41B420 hooked at entry, 59 → "Distortion" (the Argon8's name for it).
+
+The encoder edits a pending destination (int8, literal 0x42D618) that is applied later. A second
+encoder case (0x42F0E2) goes through the same order tables.
+
+**Checks** (unicorn, scratchpad `test_mod_panel.py`, `test_mod_slave.py`, `test_mod_master.py`):
+- *Panel, both builds.*
+  - Names 21 / 58 / 59: Filter Warp / - / Distortion.
+  - The encoder from Filter Warp goes +1 → 59, +1 → 0, then back 59, 21, 20. It clamps at "-" and at
+    Global Pitch.
+  - The setter takes 59 for ID 0x6C and refuses 60.
+  - Patch+Warp while assigning LFO1 makes a slot (LFO1, 59); Warp makes (LFO1, 21).
+- *Slave.*
+  - At boot the moved int16 is 0x7FFF and route[59] is 0x7F.
+  - The destination setter, a second slot on the same destination, remove and clear-all behave for 59
+    as for 21. Clear-all leaves the moved int16 and +0x02 alone.
+  - The per-block compute 0x42530C writes the same accumulators for a slot on 59 as on 21 (sources
+    LFO1, MEG, Velo).
+  - Filter glue at 110 Hz:
+    - Ladder and Sallen-Key with a slot and zero mod are bit-identical to no slot;
+    - Standard and Classic settle within 1.3e-3 of it (their modulated path's gain isn't smoothed);
+    - +0.5 of LFO A raises the drive on all four;
+    - all outputs are finite.
+- *Master, both builds.*
+  - Boot reaches main through the stubs with the moved int16 0x7FFF and route[59] 0x7F.
+  - The destination setter stores 59 like 21 (slot, route, the same follow-up message) and refuses 60.
+- *Not checked.*
+  - Hardware.
+  - The whole chain: panel → master → slaves and back.
+  - The modulation's sound against an Argon8.
+  - The app.
 
 ## Multi: 2-part multitimbral mode on Carbon (`tools/iron.py`)
 
