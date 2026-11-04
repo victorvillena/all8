@@ -93,6 +93,7 @@ extern void ma_orig_voice_mode(int value);
 extern void ma_orig_cc_send(int ch, int id, int val, int flags);
 extern void ma_orig_cc_in(int port, const u8 *msg);
 extern int  ma_orig_apply(const u8 *patch);
+extern void ma_convert(u8 *patch);          /* am_convert (argon_master.c): a stock record into Iron's layout */
 extern void ma_seq_save(int n, int build);                     /* 0x43E874 */
 extern void ma_seq_init(void);                                 /* 0x43BCF8 */
 extern void ma_send_patch(const u8 *patch, int bank, int slot, int flags);   /* 0x42F8D4 */
@@ -369,10 +370,7 @@ static void load_part(int p, int n, int full)
     ma_eeprom_read((u32)(n + 4000) << 4, part_name[p], 16);
     for (int i = 0; i < 128; i++)
         part_buf[p][i] &= 0x7F;
-    if (!(part_buf[p][0x65] & 0x40) && part_buf[p][0x02] == 1) {   /* stock Carbon Free Run (argon_master.c) */
-        part_buf[p][0x65] |= 0x40;
-        part_buf[p][0x02] = 0;
-    }
+    ma_convert(part_buf[p]);
     part_patch[p] = n;
     ma_send_patch(part_buf[p], n / 100, n % 100, p ? FLAG_SLAVE2 : FLAG_SLAVE1);
     if (p == focus) {

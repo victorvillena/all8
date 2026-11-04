@@ -115,7 +115,8 @@ tool only accepts the stock Argon8 3.2 panel and slave images (SHA-256 check).
 > **Status:** the oscillators work on hardware (Argon8 unit crossflashed to Carbon, 2026-10-21). Builds
 > before 2026-10-21 killed the sound engine as soon as a Cobalt Core was selected (uninitialised RAM, see
 > NOTES.md, "Cobalt oscillators on Carbon"); rebuild any set made earlier. The filters (Cobalt 2026-10-29,
-> Argon 2026-11-04) and the Distortion / Free Run change are checked in emulation only, not yet on hardware.
+> Argon 2026-11-04) and the Distortion, Free Run and Cutoff Scaling changes are checked in emulation only, not
+> yet on hardware.
 
 Builds a Carbon8 1.1 set in which the 40 Cobalt8 2.1 oscillator algorithms and Argon8 3.2's oscillators (its
 36 wavetable banks, PWM and three noises) are extra oscillator types (Cores), Argon's OscMod modes are extra
@@ -235,8 +236,12 @@ python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
   The patched MODALapp doesn't know destination 59 yet.
 - **Free Run** moved from +0x02 to bit 6 of XCore's byte (+0x65) to make room. It works as before (Osc
   menu, Patch+XMod, MIDI). A stock Carbon patch with Free Run on (+0x02 = 1, that bit clear) loads as
-  Free Run on and Distortion 0; the one patch this misreads is an Iron patch saved with Free Run off and
-  Distortion exactly 1, which loads with Free Run on and Distortion 0.
+  Free Run on and Distortion 0; the one patch this misreads is an Iron patch saved before Cutoff Scaling
+  moved (below) with Free Run off and Distortion exactly 1, which loads with Free Run on and Distortion 0.
+- **Cutoff Scaling** moved from +0x63 to bit 3 of the LFO Syncs' byte (+0x27), leaving +0x63 free for Spread.
+  It works as before (Filter menu, MIDI). Bit 4 of that byte marks a patch as saved in this layout, and any
+  other patch, stock or from an older Iron, is converted when it loads. Patches saved now lose Cutoff Scaling
+  on an older Iron or stock Carbon.
 - The Argon filters are Argon's algorithms ported to C and run at Carbon's 96 kHz (Classic at 48 kHz).
   Against the Argon8's own filters in emulation, at the same settings: frequency response within
   0.2–0.6 dB RMS from 50 Hz to 10 kHz (up to ~1.4 dB at 10 kHz, where the rates differ), harmonics with
@@ -436,7 +441,8 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
   Not yet tried with the synth.
 - `dump-layout` reads patch dumps (`1D 02`: the synth's edit buffer on connecting and after every patch
   load) in Iron's layout from 2026-11-04: Distortion at +0x02, and in XCore's byte (+0x65) Free Run (bit 6)
-  and bit 7 of each oscillator's type (bits 4 / 5). Without it, the editor would show Free Run on whenever
+  and bit 7 of each oscillator's type (bits 4 / 5), and Cutoff Scaling in the LFO Syncs' byte (+0x27 bit 3).
+  Without it, the editor would show Free Run on whenever
   Distortion isn't 0, never show the real Free Run, give XCore values above 11, and show a type above 127 as
   its low 7 bits. Leave it out (`--no-dump-layout`) for an older Iron or stock Carbon, which keep Free Run at
   +0x02; that also leaves out `argon-cores` and `argon-filters`.

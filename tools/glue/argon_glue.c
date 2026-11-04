@@ -61,8 +61,14 @@
 #define ID_DIST      0xC1                       /* Distortion: patch +0x02 (Argon filters) */
 #define ID_FREE_RUN  0xC3                       /* Free Run: bit 6 of +0x65 in patches */
 #define FREE_RUN_BIT 0x40
+#define ID_LFO_SYNC  0x34                       /* LFO Syncs, with Cutoff Scaling in patches: +0x27 */
+#define ID_CUTOFF_SCALING 0xC5                  /* edits; this slave keeps it at +0x63 of its own copy */
+#define LFO_SYNC_BITS 0x07
+#define CUTOFF_SCALING_BIT 0x08
+#define LAYOUT_BIT   0x10
 
 /* ---- Carbon 1.1 slave ---- */
+extern void ca_setter(int id, int val);        /* 0x429720, through the hook */
 extern volatile int32_t ca_core[2];
 extern volatile int32_t ca_core_dirty[2];
 extern volatile uint8_t ca_patch[128];
@@ -245,6 +251,10 @@ int ar_setter(int id, int val)
     case ID_FREE_RUN:
         ar_free_run = val > 0;
         return -1;
+    case ID_LFO_SYNC:
+        if (val & LAYOUT_BIT)
+            ca_setter(ID_CUTOFF_SCALING, (val & CUTOFF_SCALING_BIT) != 0);
+        return val & LFO_SYNC_BITS;
     case ID_XCORE: {
         ar_free_run = (val & FREE_RUN_BIT) != 0;
         int h = val >> 4 & 3;

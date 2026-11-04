@@ -200,9 +200,10 @@ field: `min` is the bit position. The ID → offset mapping comes from each mast
 | **+67** | **free**: ID 0xB7 is written by the master setter only, never read | = | = |
 | +68–+7F | mod matrix: 8 slots × 3 bytes (Source/Dest/Depth, IDs 0x58–0x73) | = | = |
 
-- **Iron** (`tools/iron.py`) changes Carbon's layout in three places. +0x02 is Distortion (ID 0xC1, Argon
+- **Iron** (`tools/iron.py`) changes Carbon's layout in five places. +0x02 is Distortion (ID 0xC1, Argon
   filters). +0x65 holds XCore (bits 0–3), the oscillator types' bit 7 (bits 4/5) and Free Run (bit 6,
-  ID 0xC3). +0x66/+0x67 are Param B. See "Argon filters on Iron" for how stock patches' Free Run is read.
+  ID 0xC3). +0x66/+0x67 are Param B. +0x27 also holds Cutoff Scaling (bit 3, ID 0xC5) and a layout bit
+  (bit 4). +0x63 is free. See "Freeing +0x63" for how stock patches are read.
 - **+0x66 is free in all three.** No master or slave code reads or writes it through the edit-buffer base.
   It is still saved, so stock patches hold 0 there.
 - **+0x67 is usable** (checked on Carbon 1.1; Argon and Cobalt have the same setter case):
@@ -1093,6 +1094,175 @@ Limits: exact for periodic engines; on noise, chaos and detuned stacks the histo
 so Phase Mod and the syncs add discontinuities there. The waveform display shows osc 2 alone. The patched
 MODALapp names XCore 6–11 (`oscmod`).
 
+### Argon Spread: how it works, and how it fits Iron (2026-11-04)
+
+Status: analysis only, nothing ported. Evidence: the Ghidra decompile, Argon's own voice function and all 24
+renderers run in unicorn, and experiments on the current Iron slave (`scratchpad/sp/`).
+
+**Conclusion: Spread should work on all oscillator types.** It isn't tied to wavetables: on Argon it is a second
+copy of the oscillator pair at a pitch ratio. Argon-only would save almost nothing (Argon banks are among the
+most expensive types to run twice) and would leave Carbon + Argon patches half spread.
+
+**What it is on Argon.**
+- One control for both oscillators: patch +0x0A, ID 0x14, 0–127. Mod destination 0x1F ("Osc Spread").
+- Each oscillator has two sub-oscillators: sub 0 at pitch, sub 1 at pitch × t0[Spread]. Output is their mean.
+- t0 is the first of three 128-entry tables at 0x48E748, **byte for byte Cobalt's Param B ratio table `co_ratio`
+  (0x455D4C)**, which Iron already has. Argon inherited Cobalt's 4-accumulator layout: the voice code fills 8
+  slots (stride 0x7C, osc 1 / osc 2 alternating), but every renderer reads slots 0–3 only (read trace of all 24;
+  garbage in the other slots leaves the output identical). So t1 / t2 are computed and never heard.
+
+| Spread | panel shows (0x41CFE0, kind 6) | sub 1 |
+|---|---|---|
+| 0 | number | 1 (subs equal) |
+| 1–63 | number | 0.47 … 31.7 cents **flat**, one-sided, ~0.5 cents a step |
+| 64–71 / 72–79 / 80–87 / 88–95 | Maj 3rd / 4th / 5th / Oct | 5/4, 4/3, 3/2, 2 |
+| 96–103 / 104–111 / 112–119 / 120–127 | Oct 5th / 5th- / Oct- / Oct-- | 3, 3/4, 1/2, 1/4 |
+
+  Within a block of 8 only t1 / t2 move, so Argon has just 8 distinct interval settings. "5th-" is 3/4 (a fourth
+  down). Checked on sines: partials at f and f·t0, about equal in level.
+- **Unmodulated** (0x442D94 → 0x430814, per block): t0[Spread], no smoothing or interpolation.
+- **Modulated** (0x4402F8, when destination 0x1F has a route): Spread < 64: index + fraction, clamped to 0–63,
+  interpolated (the fraction is masked `& 0x3F` out of 8 bits, a harmless quirk). Spread ≥ 64: clamped to
+  64–127, no interpolation, so it steps. Modulation can't cross between the two ranges.
+- **Start phase** (0x4308B0). Free Run off: for index 1–63, sub 1 starts at a pseudo-random phase (table 0x47CB08
+  picked by the noise block, scaled per voice, 8 values per slot), sub 0 at 0; for index 0 and ≥ 64 all at 0.
+  Free Run on: for index 0 and ≥ 64, sub 1 copies sub 0's phase; detune values leave it alone.
+- **Subs pair up across the oscillators.** Ring / Amp Mod multiply a1·a2 and b1·b2; Phase Mod feeds sub k of osc 2
+  into sub k of osc 1; Sync RM syncs sub k to sub k. So Spread is really two whole oscillator pairs, averaged.
+- **Noise doesn't spread.** Osc 2's noise part is common to both subs (corr 1.000); only the tone part spreads.
+  Clocked Noise is unchanged by Spread (output identical at Spread 0, 30, 80). PWM spreads as a wave.
+
+**Does it work on every Iron engine? Yes.** Test (`inst2.py`): render a type at f and a second instance at f·r
+alternately, swapping its state around the dispatcher call, and compare each with a reference run alone.
+
+| swapped | Carbon | Cobalt | Argon banks | Argon extras |
+|---|---|---|---|---|
+| dispatcher state only (0x148 bytes) | 56/56 exact | 0/40 | 36/36 exact | 0/4 |
+| + `cv_state`, `cv_hist`, `xs*`, `xs_rng` | 56/56 | 40/40 | 36/36 | 4/4 |
+
+Second row: bit-exact on both oscillators, r = 1.5 and 0.9818 (272/272). So no engine has hidden state beyond
+those. Not exercised: Cobalt's `cv_rand` (only reached for unaligned Param B on Spread algorithms; it only sets
+start phases). Shared PWM state with a single swap isn't a small error: it blew up to 1e7.
+
+**Start phase on any engine: pre-roll.** Writing a phase into state word 0 only works for some types (Argon banks
+as uint32, 42/56 Carbon as float, PWM as float, no Cobalt). Instead, render one discarded block at
+f_s = φ · 96000 / 256: the instance then sits at phase φ with no knowledge of its state. Every type periodic
+enough to measure hit φ = 1/4 (100/100: 41 Carbon, 22 Cobalt, 36 Argon banks, PWM). The other 36 aren't periodic
+at the test settings, so they're unjudged; for noise and chaos the start phase doesn't matter anyway. Cost: one
+extra render per oscillator on a note-on block, only at Spread 1–63.
+
+**Design for Iron.**
+- Spread 0 skips everything: bit-identical to today, no CPU. Stock patches stay as they are.
+- `om_render2` renders the second instance of **both** oscillators during osc 2's pass (so only temporary
+  buffers are needed), with `om_pitch` applying t0; `co_ratio` already holds t0. Going from Spread 0 to non-zero
+  copies the live state into the shadow, so the sub starts in phase, as on Argon.
+- Combine per pair, then average, as Argon does. Means-then-combine would add cross terms
+  (a1·b2 + b1·a2) and, worse, feed OscMod's history a non-periodic signal, which is its documented failure case
+  (see "Limits" above). So XCore 6–11 need a second `struct om` and history per voice, and XCore 0–4 need glue
+  copies of their formulas, with the stock combine forced to a plain sum as XCore ≥ 6 does.
+- Noise, to match Argon: restore `xs_rng` before the second render, so both instances draw the same stream;
+  skip the second instance altogether on Clocked Noise. Carbon and Cobalt noise types have no Argon reference.
+- Control: t0 per block unmodulated; a new mod destination with Argon's two clamps. Both have how-to sections.
+
+**The two real obstacles.**
+
+*RAM.* The ~163 KB in "Free space in Iron" is spent: what's left is 1568 + 512 + 334 bytes (2.4 KB, in three
+gaps). Needed: dispatcher shadows 2.6 KB, Cobalt 3.1 KB, extras 0.5 KB, buffers 2 KB, `struct om` 0.3 KB, so
+~8.5 KB, plus 14 KB for the second histories (22.5 KB). Fix: Carbon's mip pool (50 KB per osc) is untouched
+while that osc isn't on a Carbon wavetable Core (0 reads and writes in the trace; the halves are per osc), and
+Argon's tables only exist in that case, so 2 of the 10 Argon wave slots (one per osc) can move there and free
+24 KB. Still to check: going back to a Carbon Core reloads its tables. Splitting the existing histories in two
+would drop the 14 KB, with averaging starting below ~108 Hz instead of 54 Hz.
+
+*CPU.* Instructions per block, 4 voices, whole oscillator stage; "+ Spread" = 8 extra renders (+1.5k each for the
+swaps, an estimate) and, for Phase Mod, a second OscMod pass. "Load" adds the Standard filter (168k) against
+800k cycles (2.67 ms at 300 MHz). That assumes 1 instruction per cycle, and leaves out the rest of the slave's
+block work, so **it ranks the combinations; it doesn't predict real headroom.** 300 MHz is PLLA ×25 (0x20183F01
+at 0x4106F8) from an assumed 12 MHz crystal.
+
+| both oscs | now, XCore 0 | + Spread | load | now, Phase Mod | + Spread | load |
+|---|---|---|---|---|---|---|
+| Cobalt 94 | 176k | 319k | 61% | 232k | 432k | 75% |
+| Carbon 20 | 183k | 329k | 62% | 245k | 454k | 78% |
+| Spread Saw | 214k | 395k | 70% | 272k | 511k | 85% |
+| Argon bank | 235k | 437k | 76% | 299k | 564k | 92% |
+| Square Noise | 289k | 546k | 89% | 352k | 671k | 105% |
+
+Reference: Argon's own oscillator stage (both subs always on) is 255–313k per 2.90 ms, 88–108k per ms, and that
+is known to run. Iron with Spread is 120–252k per ms, so **it goes beyond anything proven by stock firmware**.
+Argon-only wouldn't help: those rows are the same cost either way. Measure first: a test build that forces the
+second render with no UI, timed on hardware, before building the rest. If heavy combinations don't fit, the
+fallbacks are skipping OscMod on sub 1 or limiting voices, not limiting engines.
+
+**Storage.** +0x63 is free for it: see "Freeing +0x63" below.
+
+**Open.** Hardware CPU test; which knob; whether Cobalt's Spread algorithms (their own 4 subs through
+the same table) should simply run twice like everything else, or take the second instance's cost into account.
+
+### Freeing +0x63 (2026-11-04)
+
+Spread needs 7 bits. A whole byte beats bits split over two bytes: it needs no masked readers, and the offset → ID
+tables, the panel's cases and patch dumps treat it like any parameter. So Cutoff Scaling moved out of +0x63, as
+Free Run moved out of +0x02.
+
+**Why +0x63.** All 300 Carbon factory patches, per byte:
+- +0x5F (Linked Sequence, ignored by the multi): 127 in 270 of them and 0–29 in the other 30, and the `--no-multi`
+  build still uses it. Read as Spread, every stock patch would be heavily spread.
+- +0x63: 0 in 232, 1 in 68. One bit of information. Any byte chosen needs converting: +0x66 and +0x67 were the only constant ones, and
+  they're Param B.
+
+**Layout.** +0x27 was LFO1/2/3 Sync in bits 0–2 (stock maximum 7).
+- Bit 3 is Cutoff Scaling.
+- Bit 4 is the layout bit: this record is in Iron's layout. Stock patches and those from older Iron builds have
+  it clear. A value test alone can't work: Spread 1 and a stock Cutoff Scaling on are both +0x63 = 1.
+
+**Only saved records changed.** The panel's and the slaves' RAM copies keep Cutoff Scaling at their own +0x63, so
+their 26 accesses (19 panel, 7 slave, filters included) are untouched, and their +0x27 keeps only the Syncs.
+This means Spread needs another home in those two copies (a glue variable on the slave, a RAM byte on the panel).
+- *Master.*
+  - `am_convert` (argon_master.c): a record without the layout bit gets Free Run into +0x65, Cutoff Scaling
+    into +0x27 and the layout bit, and +0x63 = 0. Patch apply and the multi's part loader both call it. It does
+    nothing to a converted record, so the two chained hooks are safe.
+  - Setter table: 0xC5 → stub setting bit 3 of +0x27. It goes on to the slaves as ID 0xC5, as before.
+  - `am_cc_in`: an edit of ID 0x34 keeps bits 3–4. The stock case stores the whole byte, and the panel sends the
+    three Syncs as one value.
+  - Last-value getter: 0x34 → bits 0–2, 0xC5 → bit 3.
+  - Offset → ID table: +0x63 → 0, skipped by apply and `soft_apply`. Mutate already has mode 0 for both bytes.
+  - The multi's patch-ID bitmap is built from that table, so 0xC5 is added by hand. So is 0xC3, which had dropped
+    out when Free Run moved: Free Run edits in a multi went to both slaves.
+- *Slave.* `ar_setter`, ID 0x34: with the layout bit, calls the setter with 0xC5 and bit 3 (which also sets
+  0x204115C4), then returns the Syncs alone. Offset → ID table: +0x63 → 0.
+- *Panel.* `ap_setter`, ID 0x34 with flag 1: the same split. Offset → ID table: +0x63 → 0.
+- *App.* `argon_dump`: with the layout bit, its copy gets Cutoff Scaling back at +0x63 and the Syncs alone at
+  +0x27. Otherwise the record is decoded as before, so old files still load. The Cobalt import still writes
+  Cutoff Scaling at +0x63 with the bit clear, and the synth converts it on load.
+
+**Master readers left alone.** The other +0x63 and +0x27 readers can't get these IDs:
+- 0x4139A8, 0x43D406, 0x43F2EA, 0x43FABE, 0x4317B6, 0x432466: sequencer parameter lanes. 0x34 and 0xC5 have
+  0 in the lanes' eligibility table 0x44CE7C.
+- 0x43C5A8, 0x43CBE2: mod-slot value restore. Neither ID is in the mod destination table.
+- 0x414210, called with the new +0x27: masks with `& 1` itself.
+
+**Free Run's misread.** "+0x02 = 1 and bit 6 clear" is now tested only without the layout bit, so a patch saved
+from now on keeps Distortion 1 with Free Run off. A patch saved earlier with those values still loads as Free
+Run on, Distortion 0.
+
+**Limits.** Going back to an older Iron or stock Carbon, a patch saved here loses Cutoff Scaling (they read
++0x63). Until Spread is added, +0x63 has no ID: a value there is kept in the record that's loaded
+but never reaches the edit buffer, so it isn't saved again.
+
+**Checked (emulation only).**
+- Master, both builds, a fresh emulator per record, apply run to its end (with SDRAM mapped): all 300 factory
+  patches. +0x27, +0x63, Free Run and the record as expected. Against the previous build, the edit buffer differs
+  only at +0x27 and +0x63. Also: a record in the new layout (+0x63 = 77, Distortion 1, Free Run off) left alone;
+  the Init patch from flash; edits of 0xC5, 0x34, 0xC3 and XCore; both getters.
+- Slave: the 300 converted records through patch receive 0x42B8A8. Its 128-byte patch copy and the scaling flag
+  match the previous build given the same patches, on every record. +0x63 = 77 doesn't reach Cutoff Scaling.
+- Panel, both builds: setter split, 60 records through patch receive, encoder on Cutoff Scaling and the three Syncs.
+- Multi: Multi on with stock records, sent to both slaves converted. Edits of 0xC5, 0xC3, 0x34 reach only the
+  focused part's slave. On the previous build 0xC3 reached both, which confirms the bitmap bug.
+- App: it builds and links; `argon_dump` was not run.
+
 ## Filters (Argon 3.2, Cobalt 2.1, Carbon 1.1 slaves)
 
 Decompiled with headless Ghidra (language `ARM:LE:32:Cortex`, TMode forced to 1, functions seeded from `bl`
@@ -1531,7 +1701,8 @@ gives every branch Carbon's true 96 kHz sample. A test-only switch (`AF_ARGON_IN
   - Mutate mode of +0x65 → 0. Mode 2 added a random step to the whole byte, which could flip the type
     bits and now Free Run.
   - Patch apply 0x440980 is hooked by `am_apply`, chained under the multi's hook: a record with
-    +0x02 = 1 and bit 6 clear (stock Free Run on) becomes bit 6 set, +0x02 = 0. It is changed in place
+    +0x02 = 1 and bit 6 clear (stock Free Run on) becomes bit 6 set, +0x02 = 0, if it doesn't have the
+    layout bit of "Freeing +0x63". It is changed in place
     in RAM; a flash record (Init patch 0x44E440) is applied from a copy. The applies' callers then send
     the edit buffer (`0x42F8D4(0, …)`), so the slaves and the panel get the converted record.
   - The multi's part loader converts the same way, since it sends its own part buffers to the slaves.

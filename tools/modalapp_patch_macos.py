@@ -429,8 +429,11 @@ LAYOUT_MOVES = {                           # fmov d<n>, #old -> #new before a gr
 #                  to the editor one byte at a time, through the offset -> ID table, as CCs and NRPNs) is
 #                  replaced by argon_dump, which decodes a copy with Free Run at +0x02 (the table's ID
 #                  there, 0xC3) and XCore alone at +0x65, then sends Distortion (36:17) and any type
-#                  above 127 (36:15 / 36:16) as NRPNs, as Iron does live. The Cobalt import writes Free
-#                  Run as bit 6 too. Without it (an Iron older than 2026-11-04) dumps are decoded as before.
+#                  above 127 (36:15 / 36:16) as NRPNs, as Iron does live. A record with +0x27 bit 4 has
+#                  Cutoff Scaling in bit 3 of that byte: the copy gets it back at +0x63 and the LFO Syncs
+#                  alone at +0x27. The Cobalt import writes Free Run as bit 6 too; it leaves Cutoff Scaling
+#                  at +0x63, which the synth converts. Without it (an Iron older than 2026-11-04) dumps are
+#                  decoded as before.
 #   argon-cores    types 96-135 (Argon's 36 banks, PWM, Clocked / Sine / Square Noise): their names in the
 #                  Core lists, "Wave" as their Contour title and "WavMod" as Param B's (Square Noise
 #                  too); the parameter list's Osc1Core / Osc2Core range 0-135. A Core above 127 goes out

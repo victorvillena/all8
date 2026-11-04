@@ -33,6 +33,10 @@ on all three processors). Free Run, which held
 stock Carbon patch with Free Run on) loads as Free Run on, Distortion 0. Cutoff, Reso, Warp, their mod
 destinations, key tracking, Cutoff Scaling and Vintage drive types 34-45 as on Carbon's types.
 
+Patch byte +0x63 is free: Cutoff Scaling is bit 3 of the LFO Syncs' byte +0x27 (ID 0xC5 as before), and
++0x27 bit 4 marks a record as being in Iron's layout. Patch apply converts a record without that bit (stock,
+or from an older Iron): Cutoff Scaling and Free Run go to their bits, and +0x63 becomes 0.
+
 How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
   slave   The Cobalt algorithms (0x416B44-0x439490 of the Cobalt slave) and their tables are copied
           into free flash unchanged except for 578 literal words: Cobalt RAM globals are pointed at a
@@ -67,6 +71,7 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           Filter Type clamp raised to 45. XCore clamp raised to 11. ID 0xC1 stores +0x02, ID 0xC3 bit 6
           of +0x65 (XCore edits and patch loads keep it); patch apply converts a stock Free Run (glue
           am_apply, and the multi's part loader); the last-value getter follows; mutate leaves +0x65 alone.
+          ID 0xC5 stores bit 3 of +0x27; panel edits of ID 0x34 keep bits 3-4 (am_cc_in).
           Argon (tools/glue/argon_master.c): IDs 0xDA / 0xDB set the type bits in +0x65 and go on
           to the slaves; XCore edits keep them; previews of types 96-135 come from Argon's panel table,
           through Argon's panel WavMod (copied) when Param B sets one on a bank; PWM's is a pulse.
@@ -81,6 +86,8 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           Cobalt's and Argon's own curve renderers. Distortion record in the Filter menu (after Warp),
           and Patch+Warp turns Distortion; every ID switch reads Free Run from bit 6 of +0x65 and XCore
           from bits 0-3 (the setter's stores are put back by ap_setter), the knob handler too.
+          ap_setter splits a patch's ID 0x34 into the LFO Syncs and Cutoff Scaling, which stays at +0x63
+          of the panel's copy, as it does on the slaves (ar_setter).
           Argon (tools/glue/argon_panel.c): the panel keeps 8-bit types; hooks on the queue to the
           master, the setter, MIDI out and the value text convert them (see the glue).
 
@@ -181,6 +188,12 @@ N_DESTS = 0x3B
 NRPN_DIST = (0x24, 17)                     # (MSB, LSB) on MIDI out and in
 ID_FREE_RUN = 0xC3                         # Free Run: was patch +0x02, now bit 6 of +0x65
 FREE_RUN_BIT = 0x40
+OFF_LFO_SYNC = 0x27                        # bits 0-2: LFO1/2/3 Sync (ID 0x34); 3: Cutoff Scaling; 4: LAYOUT_BIT
+ID_LFO_SYNC = 0x34
+LFO_SYNC_BITS = 0x07
+ID_CUTOFF_SCALING = 0xC5                   # Cutoff Scaling: was patch +0x63, now bit 3 of +0x27
+CUTOFF_SCALING_BIT = 0x08
+OFF_FREE = 0x63                            # free in saved records; the panel's and slaves' copies keep Cutoff Scaling there
 ID_PARAM_B = (0xB4, 0xB7)                  # osc 1, osc 2
 OFF_PARAM_B = (0x66, 0x67)
 NRPN_PARAM_B = ((0x24, 13), (0x24, 14))    # (MSB, LSB) on MIDI out and in; unused by Carbon 1.1
@@ -554,6 +567,7 @@ def copy_argon_slave(img, argon):
     glue = load_glue("argon_glue")
     externs = {
         "ca_core": C.CORE, "ca_core_dirty": C.CORE_DIRTY, "ca_patch": C.PATCH, "ca_reload": C.RELOAD,
+        "ca_setter": C.SETTER | 1,
         "ca_mod_ctrl": C.MOD_CTRL, "ca_mod_a": C.MOD_A, "ca_mod_b": C.MOD_B, "ca_route": C.ROUTE,
         "ca_contour_mod_on": C.CONTOUR_MOD_ON, "ca_unipolar": C.UNIPOLAR,
         "ar_builder": relocate(A.BUILDER | 1), "ar_cfft": relocate(A.CFFT | 1), "ar_fft_inst": inst,
@@ -838,6 +852,9 @@ def patch_slave(carbon, cobalt, argon):
     syms["stub_free_run"] = stub_at
     check(img[C.OFFSET_TO_ID + OFF_DIST - BASE] == ID_FREE_RUN, "slave offset -> ID table: +0x02")
     img[C.OFFSET_TO_ID + OFF_DIST - BASE] = ID_DIST
+    # Cutoff Scaling comes with the LFO Syncs' byte in patches (ar_setter), and as ID 0xC5 from edits
+    check(img[C.OFFSET_TO_ID + OFF_FREE - BASE] == ID_CUTOFF_SCALING, "slave offset -> ID table: +0x63")
+    img[C.OFFSET_TO_ID + OFF_FREE - BASE] = 0
     tab_at = stub_at + len(stub)
     check(tab_at <= C.FLASH_END, "slave flash (Free Run stub)")
 
@@ -1241,6 +1258,14 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     s.h(0xBFC8, 0xF042, 0x0200 | FREE_RUN_BIT)        # it gt ; orrgt r2, r2, #0x40
     s.strb("r2", "r3", 0x65)
     s.b(M.SETTER_DONE)
+    s.label("cutoff_scaling")
+    s.mov32("r3", M.EDIT)
+    s.ldrb("r2", "r3", OFF_LFO_SYNC)
+    s.h(0xF022, 0x0200 | CUTOFF_SCALING_BIT)          # bic r2, r2, #8
+    s.cmp("r6", 0)
+    s.h(0xBFC8, 0xF042, 0x0200 | CUTOFF_SCALING_BIT)  # it gt ; orrgt r2, r2, #8
+    s.strb("r2", "r3", OFF_LFO_SYNC)
+    s.b(M.SETTER_DONE)
     s.label("get_dist")
     s.h(0xF89A, 0x2000 | OFF_DIST)                    # ldrb.w r2, [r10, #2]
     s.b(M.GETTER_DONE)
@@ -1250,14 +1275,24 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     s.label("get_xcore")
     s.h(0xF89A, 0x2065, 0xF002, 0x020F)               # ldrb.w r2, [r10, #0x65] ; and r2, r2, #0xF
     s.b(M.GETTER_DONE)
+    s.label("get_lfo_sync")
+    s.h(0xF89A, 0x2000 | OFF_LFO_SYNC, 0xF002, 0x0200 | LFO_SYNC_BITS)   # ldrb.w r2, [r10, #0x27] ; and r2, r2, #7
+    s.b(M.GETTER_DONE)
+    s.label("get_cutoff_scaling")
+    s.h(0xF89A, 0x2000 | OFF_LFO_SYNC, 0xF3C2, 0x02C0)   # ldrb.w r2, [r10, #0x27] ; ubfx r2, r2, #3, #1
+    s.b(M.GETTER_DONE)
     stub = s.assemble()
     fr_case = u32(img, M.SETTER_TABLE + 4 * (ID_FREE_RUN - 3)) & ~1
     expect(img, fr_case, "012ea8bf0126254b9e70", "master Free Run case")   # cmp r6,#1 ; ... ; strb r6,[r3,#2]
     put(img, stub_at, stub)
     struct.pack_into("<I", img, entry - BASE, stub_at | 1)
     struct.pack_into("<I", img, M.SETTER_TABLE + 4 * (ID_FREE_RUN - 3) - BASE, s.labels["free_run"] | 1)
+    cs_case = u32(img, M.SETTER_TABLE + 4 * (ID_CUTOFF_SCALING - 3)) & ~1
+    expect(img, cs_case, "012ea8bf01260e4b83f86360", "master Cutoff Scaling case")   # ... ; strb.w r6,[r3,#0x63]
+    struct.pack_into("<I", img, M.SETTER_TABLE + 4 * (ID_CUTOFF_SCALING - 3) - BASE, s.labels["cutoff_scaling"] | 1)
     for pid, off, label in ((ID_DIST, None, "get_dist"), (ID_FREE_RUN, OFF_DIST, "get_free_run"),
-                            (ID_XCORE, 0x65, "get_xcore")):
+                            (ID_XCORE, 0x65, "get_xcore"), (ID_LFO_SYNC, OFF_LFO_SYNC, "get_lfo_sync"),
+                            (ID_CUTOFF_SCALING, OFF_FREE, "get_cutoff_scaling")):
         g = M.GETTER_TABLE + 4 * (pid - 3)
         case = u32(img, g) & ~1
         if off is None:
@@ -1270,12 +1305,18 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     check(at <= M.FREE_END, "master free flash (Distortion)")
     check(img[M.OFFSET_TO_ID + OFF_DIST - BASE] == ID_FREE_RUN, "master offset -> ID table: +0x02")
     img[M.OFFSET_TO_ID + OFF_DIST - BASE] = ID_DIST
+    # 5c. Cutoff Scaling (ID 0xC5) sets bit 3 of +0x27, which patch loads apply with the LFO Syncs (ID 0x34):
+    # +0x63 is free. Mutate leaves both bytes alone already
+    check(img[M.OFFSET_TO_ID + OFF_FREE - BASE] == ID_CUTOFF_SCALING, "master offset -> ID table: +0x63")
+    img[M.OFFSET_TO_ID + OFF_FREE - BASE] = 0
+    check(img[M.MUTATE_MODES + OFF_LFO_SYNC - BASE] == 0 and img[M.MUTATE_MODES + OFF_FREE - BASE] == 0,
+          "master mutate modes of +0x27, +0x63")
     check(img[M.MUTATE_MODES + 0x65 - BASE] == 2, "master mutate mode of +0x65")
     img[M.MUTATE_MODES + 0x65 - BASE] = 0
 
     # 6. multi
     if multi:
-        syms.update(patch_master_multi(img, (at + 0xFF) & ~0xFF, hooked))
+        syms.update(patch_master_multi(img, (at + 0xFF) & ~0xFF, hooked, asyms["am_convert"]))
         at = syms["multi_end"]
 
     # 7. Distortion as mod destination 59: the master accepts and keeps it (its own mod engine only
@@ -1315,7 +1356,7 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     return bytes(img), syms
 
 
-def patch_master_multi(img, at, hooked):
+def patch_master_multi(img, at, hooked, convert):
     """The multi glue (tools/glue/multi_master.c) and its hooks, from `at` in free flash. Functions
     already in `hooked` are chained (the multi hook calls the earlier one)."""
     M = CarbonMaster
@@ -1324,7 +1365,8 @@ def patch_master_multi(img, at, hooked):
     # trampolines, the patch-ID bitmap and the boot stub come first, then the glue
     tramps = {name: (func, first, at + 8 * i) for i, (name, (func, first, _)) in enumerate(M.HOOKS.items())}
     at += 8 * len(M.HOOKS)
-    ids = {v for v in get(img, M.OFFSET_TO_ID, 0x68) if v} | set(M.MOD_IDS) | set(ID_TYPE_HI)
+    ids = ({v for v in get(img, M.OFFSET_TO_ID, 0x68) if v} | set(M.MOD_IDS) | set(ID_TYPE_HI)
+           | {ID_FREE_RUN, ID_CUTOFF_SCALING})     # these two live in bits of other IDs' bytes
     check(not ids & set(range(MULTI_IDS[0], MULTI_IDS[1] + 1)), "multi IDs collide with patch IDs")
     check(get(img, M.OFFSET_TO_ID + 0x2C, 1) == b"\x3a", "Arp Status at patch byte 0x2C (OFF_ARP_STATUS)")
     bitmap = bytearray(32)
@@ -1337,7 +1379,7 @@ def patch_master_multi(img, at, hooked):
     at += 16
 
     glue = load_glue("multi_master")
-    externs = dict(M.EXTERNS, ma_patch_ids=patch_ids)
+    externs = dict(M.EXTERNS, ma_patch_ids=patch_ids, ma_convert=convert | 1)
     externs.update({M.HOOKS[name][2]: hooked.get(func, addr | 1) for name, (func, _, addr) in tramps.items()})
     text, gsyms = thumb.link_object(glue, at, M.MULTI_RAM, externs)
     check(M.MULTI_RAM + glue["sections"][".bss"][2] <= 0x20455000, "multi RAM")
@@ -1973,6 +2015,9 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     check(img[P.OFFSET_TO_ID + OFF_DIST - BASE] == ID_FREE_RUN and img[P.OFFSET_TO_ID + 0x65 - BASE] == ID_XCORE,
           "panel offset -> ID table")
     img[P.OFFSET_TO_ID + OFF_DIST - BASE] = ID_DIST
+    # Cutoff Scaling comes with the LFO Syncs' byte (ap_setter); it stays at +0x63 of the panel's copy
+    check(img[P.OFFSET_TO_ID + OFF_FREE - BASE] == ID_CUTOFF_SCALING, "panel offset -> ID table: +0x63")
+    img[P.OFFSET_TO_ID + OFF_FREE - BASE] = 0
 
     # 5. Patch+Contour1 / Patch+Contour2 turn Param B, like the stock Patch+XMod (Free Run) case
     for a, knob_id, pid, off in zip(P.CONTOUR_KNOBS, P.CONTOUR_IDS, ID_PARAM_B, OFF_PARAM_B):

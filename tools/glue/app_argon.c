@@ -9,7 +9,8 @@
  * XCore, +0x31 / +0x32 as Cores 0-127. argon_dump hands it a copy with +0x02 = Free Run (0 / 1) and +0x65
  * = XCore alone, then sends the rest to the same listeners as NRPNs, the way Iron sends them live:
  * Distortion 36:17, and for a type above 127 36:15 / 36:16 (CC 6 = 1, CC 38 = bits 0-6) after the Core's
- * low bits.
+ * low bits. A record with +0x27 bit 4 keeps Cutoff Scaling in bit 3 of that byte: the copy has it back
+ * at +0x63, with the LFO Syncs alone at +0x27.
  *
  * Types 96-135 (argon-cores). The Core menus list them (the name list stubs). A Core above 127 can't be
  * CC 62 / 63: argon_osc_listener sends it as NRPN 36:15 / 36:16 instead; argon_midi takes them from the
@@ -225,6 +226,10 @@ u8 argon_dump(void **devp, const u8 *msg, int flag)
     const u8 *r = msg + 8;
     copy[8 + 0x02] = r[0x65] & 0x40 ? 1 : 0;   /* the stock table's ID there is Free Run */
     copy[8 + 0x65] = r[0x65] & 0x0F;           /* XCore */
+    if (r[0x27] & 0x10) {                      /* Iron's layout: Cutoff Scaling is bit 3 of the LFO Syncs' byte */
+        copy[8 + 0x27] = r[0x27] & 0x07;
+        copy[8 + 0x63] = r[0x27] >> 3 & 1;     /* the stock table's ID there is Cutoff Scaling */
+    }
     u8 ret = dump_stock(devp, copy, flag);
     void *dev = *devp;
     if (on(F_FILTERS))

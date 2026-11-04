@@ -6,9 +6,12 @@
  * never sends those bits with XCore (ID 0xC6), so:
  *   am_cc_in     0x44027C parameter received from the panel: 0xDA / 0xDB set the bit in the edit
  *                buffer and go on to the slaves; XCore edits get the edit buffer's bits added (the type
- *                bits and Free Run, bit 6), so the stored byte and the slaves keep them
- *   am_apply     0x440980 patch apply: a stock Carbon patch keeps Free Run at +0x02 (0 / 1), where Iron
- *                keeps Distortion; +0x02 = 1 with bit 6 of +0x65 clear is read as Free Run on, Distortion 0
+ *                bits and Free Run, bit 6), so the stored byte and the slaves keep them; LFO Sync
+ *                edits (ID 0x34) keep Cutoff Scaling and the layout bit the same way
+ *   am_apply     0x440980 patch apply: a record without the layout bit (+0x27 bit 4) goes through
+ *                am_convert: a stock Carbon patch keeps Free Run at +0x02 (0 / 1), where Iron keeps
+ *                Distortion, so +0x02 = 1 with bit 6 of +0x65 clear is read as Free Run on, Distortion 0;
+ *                Cutoff Scaling moves from +0x63, which is free, to +0x27 bit 3
  *                (the record is changed in place when it is in RAM, else applied from a copy)
  *   am_preview   the 128-point wave the panel draws, for types 96..135: Argon's own preview table
  *                (Argon8 3.2 panel 0x44AAA8: 36 banks x 5 waves, then the noises' entries 37..39),
@@ -30,7 +33,11 @@ typedef uint64_t u64;
 #define ID_XCORE    0xC6
 #define ID_HI1      0xDA
 #define ID_HI2      0xDB
+#define ID_LFO_SYNC 0x34
 #define FREE_RUN_BIT 0x40                                 /* Free Run in +0x65 (stock Carbon: +0x02) */
+#define LFO_SYNC_BITS 0x07                                /* LFO1/2/3 Sync in +0x27 */
+#define CUTOFF_SCALING_BIT 0x08                           /* Cutoff Scaling in +0x27 (stock Carbon: +0x63) */
+#define LAYOUT_BIT  0x10                                  /* +0x27: the record is in Iron's layout */
 #define FIRST_ARGON 96
 #define N_BANKS     36
 #define FIRST_X2    (FIRST_ARGON + N_BANKS)              /* 132 PWM, 133..135 the noises */
@@ -89,24 +96,37 @@ void am_cc_in(int port, u8 *msg)
     }
     if (id == ID_XCORE)
         msg[2] = (u8)((am_edit[0x65] & (0x30 | FREE_RUN_BIT)) | (msg[2] & 0x0F));
+    if (id == ID_LFO_SYNC)
+        msg[2] = (u8)((am_edit[0x27] & ~LFO_SYNC_BITS) | (msg[2] & LFO_SYNC_BITS));
     am_orig_cc_in(port, msg);
+}
+
+/* a stock record, or one from an older Iron, into Iron's layout. Free Run's test can't tell a stock Free
+ * Run from Distortion 1, so it applies only to records without the layout bit. */
+void am_convert(u8 *r)
+{
+    if (r[0x27] & LAYOUT_BIT)
+        return;
+    if (!(r[0x65] & FREE_RUN_BIT) && r[0x02] == 1) {
+        r[0x65] |= FREE_RUN_BIT;
+        r[0x02] = 0;
+    }
+    r[0x27] = (u8)((r[0x27] & LFO_SYNC_BITS) | LAYOUT_BIT | (r[0x63] ? CUTOFF_SCALING_BIT : 0));
+    r[0x63] = 0;
 }
 
 int am_apply(const u8 *record)
 {
-    if ((record[0x65] & FREE_RUN_BIT) || record[0x02] != 1)
+    if (record[0x27] & LAYOUT_BIT)
         return am_orig_apply(record);
     if ((uintptr_t)record >= 0x20000000u) {
-        u8 *w = (u8 *)(uintptr_t)record;
-        w[0x65] |= FREE_RUN_BIT;
-        w[0x02] = 0;
+        am_convert((u8 *)(uintptr_t)record);
         return am_orig_apply(record);
     }
     u8 copy[128];
     for (int i = 0; i < 128; i++)
         copy[i] = record[i];
-    copy[0x65] |= FREE_RUN_BIT;
-    copy[0x02] = 0;
+    am_convert(copy);
     return am_orig_apply(copy);
 }
 

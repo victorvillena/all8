@@ -12,7 +12,9 @@
  *                Free Run is bit 6 of +0x65 here too (+0x02 is Distortion, ID 0xC1): XCore's byte from
  *                the master carries it, and the stock setter's stores of Free Run (+0x02) and XCore
  *                (the whole +0x65) are put back in place. The panel's readers of both are patched
- *                by the tool.
+ *                by the tool. Cutoff Scaling stays at +0x63 here: the master's records carry it in
+ *                +0x27 with the LFO Syncs, so a patch's ID 0x34 is split into both parameters and
+ *                the panel's +0x27 keeps only the Syncs.
  *   ap_midi_out  0x42542C MIDI out: a type above 127 can't be CC 62 / 63, so it goes out as
  *                NRPN 36:15 / 36:16 (CC 6 = bit 7, CC 38 = bits 0-6) through the IDs 0xDA / 0xDB,
  *                which the tool's NRPN encoder maps to those numbers
@@ -29,6 +31,11 @@ typedef uint8_t u8;
 #define ID_HI1      0xDA
 #define ID_FREE_RUN 0xC3
 #define FREE_RUN_BIT 0x40
+#define ID_LFO_SYNC 0x34
+#define ID_CUTOFF_SCALING 0xC5
+#define LFO_SYNC_BITS 0x07
+#define CUTOFF_SCALING_BIT 0x08
+#define LAYOUT_BIT  0x10
 #define FIRST_ARGON 96
 #define N_BANKS     36
 #define SQUARE_NOISE 135
@@ -61,6 +68,12 @@ void ap_setter(int id, int value, int flag)
         }
         ap_orig_setter(id, value, flag);
         ap_patch[0x65] = (u8)((ap_patch[0x65] & ~FREE_RUN_BIT) | fr);
+        return;
+    }
+    if (id == ID_LFO_SYNC) {
+        if (flag && (value & LAYOUT_BIT))
+            ap_orig_setter(ID_CUTOFF_SCALING, (value & CUTOFF_SCALING_BIT) != 0, flag);
+        ap_orig_setter(id, value & LFO_SYNC_BITS, flag);
         return;
     }
     if (id == ID_FREE_RUN) {                      /* the stock case stores 0 / 1 at +0x02 */
