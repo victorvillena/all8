@@ -1687,6 +1687,174 @@ encoder case (0x42F0E2) goes through the same order tables.
   - The modulation's sound against an Argon8.
   - The app.
 
+## How to: put a parameter on a Patch+knob combination (panel, 2026-11-04)
+
+Worked examples in `iron.py`: panel step 5 (Patch+Contour1/2 → Param B, case starting with the shift
+test) and step 5a (Patch+Warp → Distortion, case with no layer at all). Background: "Front-panel knobs"
+and "Patch+Warp → Distortion" in the Cobalt chapter.
+
+**How a knob turn works.** The handler 0x435DE0(_, delta) asks 0x435AC0 for the knob index and jumps
+(`tbh` at 0x435DFE) to one of 27 cases. A case picks the layer, then loads:
+- r9 = the parameter's current value (decoded, for a bit field);
+- r0 = its maximum;
+- r10 = its parameter ID.
+
+It then branches to KNOB_SET 0x435EA4. That adds the delta and clamps to 0..r0, calls the setter
+0x426D2C, sends (MIDI out 0x42542C, internal link 0x425EE4) and shows the parameter's record
+(0x42012C(0, id), which finds the record by ID). The Core (shift+Contour) and filter Type (Patch+Cutoff)
+cases set a flag byte and enter at 0x435E60 instead.
+
+**The two layers.**
+- Shift: UI 0x2000CDB4 +0 points at the shift button's held flag (`ldr r3,=UI ; ldr r3,[r3] ; ldrb r3,[r3]`).
+- Patch: UI +0xD is Patch held (`ldrb r3,[r3,#0xd]`). Stock Patch cases test it first. They also set
+  PATCH_USED 0x200074D2 = 1, so that releasing Patch (0x433674, case 0x12) skips Patch's own action.
+  A new Patch layer must set PATCH_USED too.
+
+**Knob cases in stock Carbon 1.1.** Static scan of the handler: the index is 0x435AC0's, and the knob
+names come from the IDs each case sends. Only 2, 5, 6, 15 and 18 were run in emulation. "Iron" marks
+layers `iron.py` adds.
+
+| Index | Case | Plain | Shift | Patch |
+|---|---|---|---|---|
+| 0 | 0x436384 | LFO1 Rate (0x24, +0x1A) | LFO1 Shape (0x27, +0x1D) | — |
+| 1 | 0x436300 | LFO Transform etc., by selected LFO | | LFO Mode (0x36, bits of +0x28) |
+| 2 | 0x4362A4 | Contour1 (0x10, +0x06) | Core1 (0x3E, +0x31) | Iron: Param B1 (0xB4, +0x66) |
+| 3 | 0x43628A | Tune1 (0x0E, +0x03) | Fine1 (0x0F, +0x04) | — |
+| 4 | 0x436408 | Tune2 (0x1E, +0x14) | Fine2 (0x1F, +0x15) | — |
+| 5 | 0x43639E | Contour2 (0x11, +0x07) | Core2 (0x3F, +0x32) | Iron: Param B2 (0xB7, +0x67) |
+| 6 | 0x4363DA | Cutoff (0x22, +0x18) | — | Type (0x2A, +0x33) |
+| 7 | 0x4361AA | Out Level (0x49, +0x37) | Audio In Volume (0x53, global) | — |
+| 8–10 | 0x436250, 0x436224, 0x4361F8 | FX A/B/C of the FX selected by UI +4 | FX D/E/F | — |
+| 11 | 0x4361DA | ID 0x07 (no patch byte) | — | Patch Gain (0x77, +0x39) |
+| 12, 13 | 0x436130, 0x43606C | LFO knobs, by the selected LFO (UI +0xE); not mapped | | 13: LFO Mode bits |
+| 14 | 0x436004 | Level1 (0x13, +0x09) | Glide (0x05, +0x00) | — (Iron used it until 2026-11-03) |
+| 15 | 0x435FE8 | XMod (0x12, +0x08) | XCore (0xC6, +0x65) | Free Run (0xC3) |
+| 16 | 0x436190 | Level2 (0x14, +0x0A) | Drift (0x97, +0x05) | — (Iron used it until 2026-11-03) |
+| 17 | 0x436174 | Reso (0x23, +0x19) | — | Cutoff Scaling (0xC5, +0x63) |
+| 18 | 0x43627C | Warp (0x21, +0x17) | — | Iron: Distortion (0xC1, +0x02) |
+| 19–23 | 0x43615E … 0x435FB0 | switch on UI +5, then jump into other cases; not mapped | | |
+| 24 | 0x435F82 | switch; not mapped | | Chord Invert (0xBD, +0x38) |
+| 25 | 0x435E88 | Arp Swing (0x4E, +0x30) | | Arp Gate (0x35, +0x5C) |
+| 26 | 0x435E38 | depends on UI +8; not mapped | | |
+
+The Patch layer is still free on 0, 3, 4, 7, 8–10, 14 and 16.
+
+**Steps.**
+1. *The parameter must work without the knob.* It needs an ID that the setter 0x426D2C, the master and
+   the slave handle. A new ID needs a case in all 20 panel ID switches (panel step 4) and in the master
+   and slave setters. It also needs a parameter record in a menu, or the display call finds nothing. For
+   MIDI out, an ID ≥ 0x80 needs an NRPN case in 0x424A68 (panel step 7); otherwise it isn't sent.
+2. *Pick a case* from the table and check its stock bytes in `iron.py`:
+   - `expect()` the bytes you will move, including the final `b KNOB_SET` if you rely on it;
+   - decode the PC-relative literal and `check()` that it is UI or the patch base;
+   - `check()` the branch target.
+3. *Hook the case.* Replace whole instructions at the case's start, at least 4 bytes, with a `b.w` to
+   a stub (`thumb.enc_b_w`). The usual first pair is `ldr r3,=X` plus the next 16-bit instruction. A
+   PC-relative `ldr` can't be copied into the stub as it is: reload the address with `mov32`. The stub:
+   - `mov32 r3,UI ; ldrb r2,[r3,#0xD] ; cmp r2,#0 ; bne patch`;
+   - the stock path redoes the replaced instructions and `b`s back to the case's address + 4;
+   - `patch:` `mov32 r3,PATCH ; ldrb r9,[r3,#off] ; mov32 r3,PATCH_USED ; movs r0,#1 ; strb r0,[r3] ;
+     movs r0,#max ; movw r10,#id ; b KNOB_SET`.
+   - Emit it with `emit()` and record it in `syms`.
+4. *Bit fields.* r9 must hold the field's value, not the raw byte. Use a load stub like panel step 4b
+   (`post_free_run` = `ubfx`); the setter stores the field.
+5. *Mod assign.* While a source is being assigned (UI +0xA ≠ 0x7F), the handler looks up the turned
+   ID in 0x444364 (one word per ID) and assigns that destination; 127 means no destination. So Patch+knob
+   assigns whatever the new ID maps to. Map it when the parameter is a destination (see the next
+   section).
+6. *Test in unicorn*, as in scratchpad `test_warp_knob.py`:
+   - boot to main;
+   - write UI +0 = &button 16's held flag (0x200050E0 + 16·12 + 5), UI +0xD, and UI +0xA = 0x7F;
+   - open the display gates: 0x200075A7 = 0, 0x2000A174 = 1, 0x2000790A = 0;
+   - hook 0x435AC0 to return the knob index, then call 0x435DE0(0, delta).
+   Check the patch byte, the clamps at 0 and max, PATCH_USED, the setter / MIDI / send calls and the
+   record found. Also check that the knob without Patch, and with shift, behaves as stock.
+7. *Document* it in the README's panel controls, the iron.py docstring and these notes.
+
+## How to: add a mod destination (all three processors, 2026-11-04)
+
+Worked example: Distortion as destination 59 (`iron.py` slave step 10, master step 7, panel step 5b';
+the section "Distortion as a mod destination" above has the addresses). The constants are DEST_DIST and
+N_DESTS. The helpers:
+- `extend_table(img, at, base, size, extra, n_refs, end)` copies a table plus `extra` to free flash. It
+  repoints the literals and fails unless the stock image has exactly `n_refs` of them.
+- `bump(img, addr, old, new)` patches a limit after `expect()`ing its stock bytes.
+- `literal_refs(img, value, end)` lists the literals that point at an address.
+
+**Carbon's model.** A slot is (source, destination, depth) at patch +0x68 + 3·n. Destinations 0–57 are
+named, and 58 is "-". Every per-destination table has 59 entries (60 in Iron). The work splits by
+processor:
+- The panel lists and names the destinations, checks which sources may go to which, and maps a knob's
+  ID to its destination for knob assign.
+- The master stores the slot, keeps a routing array and forwards to the slaves. Its own engine computes
+  only the FX destinations (flag bit 0).
+- The slave keeps the routing array `route[dst]`, an int16: the slot whose buffers carry dst's mod. Each
+  block it fills those buffers: the control value at 0x204109C4 [slot·4 + v], and LFO A / LFO B at
+  0x20408964 / 0x2040C964 [(slot·4 + v)·128 + i].
+
+**Every place that knows the count** (Iron's values, the stock `0x3A` is now `0x3B`):
+
+| Processor | Table / limit | What to add for a new destination |
+|---|---|---|
+| panel | pairs 0x444698 (12 words per destination) | a row: 1 = source allowed (Argon's per-source table is 0x475200) |
+| panel | order 0x446A08 / position 0x446490 | where it appears in the encoder's list, then recompute positions |
+| panel | name 0x41B420 | a case in the name hook |
+| panel | ID → destination 0x444364 | the parameter's ID → the new number (knob assign) |
+| panel | limits 0x4161CC, 0x42663C, 0x435ECE, 0x42D54E | bump |
+| master | pairs 0x4521F8, flags 0x452070, dest → ID 0x45215C, 0x452198 | an entry each |
+| master | limits 0x4260FA, 0x42DE6C, 0x43CD5C | bump |
+| master | routing array 0x2040075C | a free int16 at route[n] |
+| slave | pairs 0x44B5A8, flags 0x44B444, dest → ID 0x44B530 | an entry each |
+| slave | pass selection 0x44B3CC, 0x44B56C; polarity RAM 0x20410964, 0x20410A44 | an entry each (0 / unused, as for Warp) |
+| slave | limits 0x4250E0, 0x42B562, 0x42B5FC; clear loops 0x42ADB0, 0x42BC24 (`#0x78` = 2·count) | bump |
+| slave | routing array 0x204020B8 | a free int16 at route[n], 0x7F at boot |
+
+The entries:
+- *Flags:* 2 means computed per voice, like Warp.
+- *Dest → ID:* the ID re-applied when the last slot on the destination is removed. Use 0x7F unless the
+  slave setter has a case for that ID and the parameter needs it.
+- *Pass selection:* 0 as for Warp; look at a similar stock destination.
+
+**Consuming it in the slave** (the DSP glue does this itself, see `argon_filter.c`, `front_end`):
+- The slave's mod-active switch 0x424E1C stops at 0x26, so destinations above it get no flag. Removing
+  the last slot also leaves `route[dst]` stale. So decide "modulated" by scanning the 8 patch slots for
+  source ≠ 0x7F and destination = n.
+- Then `s = route[n]·4 + v`, `c = ctrl[s]`, `depth = clamp01(value/127 + c)`, mirrored (1 − depth) when
+  the polarity byte [n] is 0.
+- Per sample: `c + lfoA[s·128 + i] + depth·lfoB[s·128 + i]`, as Carbon's Reso / Warp front end
+  0x421C70 does.
+
+**Destination 60 and up are harder than 59 was.** Index 59 was mostly padding; index 60 is not:
+- `route[60]` is a live variable on both: slave 0x20402130 (13 literals), master 0x204007D4 (20). Rather
+  than moving it, relocate the whole routing array, with room for several destinations: 74 literals to
+  0x204020B8 on the slave, 79 to 0x2040075C on the master. Then the int16 Iron moved for route[59] could
+  stay where it was.
+- The slave's polarity arrays are full at 60: literals point into 0x204109A0… and 0x20410A80…. Relocate
+  both (0x20410964 is loaded by 56 instructions, 0x20410A44 by 2).
+- The bytes at [60] aren't free in 0x44B3CC and 0x44B56C (slave; 1 there), or in 0x452198 (master; a
+  string starts there). Copy them too; each has 2 literals.
+- The code is written for one extra entry. Generalise DEST_DIST / N_DESTS to a list, so that each
+  `extend_table` appends one entry per new destination and the limits become `0x3A + count`.
+
+**Steps.**
+1. Find how the source firmware does it (Argon: destination, route map, mod-active flag, formula).
+   Write it down here.
+2. Extend the tables and bump the limits on all three processors. Check the stock bytes and the literal
+   counts.
+3. Make the routing array slot free, and set it to 0x7F at boot: chain a stub on the reset handler's main
+   literal, after any stub already there.
+4. Read the mod in the consumer.
+5. Panel: name, list position, allowed sources and the ID → destination entry.
+6. Test in unicorn (scratchpad `test_mod_panel.py`, `test_mod_slave.py`, `test_mod_master.py`):
+   - boot reaches main with the boot values;
+   - the setters take n and refuse n+1;
+   - route bookkeeping: set, a second slot on the same destination, remove, clear-all;
+   - the slave's compute 0x42530C fills the same buffers for a slot on n as for one on a stock
+     destination with the same flags;
+   - the consumer: zero mod equals no mod, a mod changes the output, the output stays finite;
+   - panel names, the encoder walk and its clamps, and Patch/knob mod assign.
+7. The patched MODALapp has its own destination list; it doesn't know Iron's destination 59 yet.
+
 ## Multi: 2-part multitimbral mode on Carbon (`tools/iron.py`)
 
 Carbon 1.1 addresses. The multi replaces the sequencer; `--no-multi` leaves it out.
