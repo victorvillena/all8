@@ -41,6 +41,7 @@ GLUES = {                          # source -> CPU flags
     "argon_panel.c": M4_SOFT,      # Carbon panel: Argon oscillator types
     "app_multi.c": APP_ARM64,      # MODALapp's Carbon editor (modalapp_patch_macos.py, feature multi)
     "app_import.c": APP_ARM64,     # MODALapp's Carbon Preset Manager (feature cobalt-import)
+    "app_argon.c": APP_ARM64,      # MODALapp's Carbon editor: Iron's Argon features (dump-layout, argon-*)
 }
 
 

@@ -201,11 +201,11 @@ python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
     with XCore 0; the heaviest setting (Square Noise on both, Phase Mod) is 22 % above the heaviest one
     before. Whether the slaves keep up isn't checked on hardware yet.
   - The waveform display (on the XMod and XCore screens) still shows Osc2 alone. The patched MODALapp
-    doesn't know XCore 6–11.
+    names XCore 6–11 (feature `oscmod`).
 - **Types above 127.** Patches keep bit 7 of each oscillator's type in XCore's byte (+0x65 bit 4 = Osc1,
   bit 5 = Osc2), so saved patches and SysEx dumps stay 7-bit; stock patches have those bits clear. Over MIDI,
   CC 62 / 63 still select types 0–127, and types 128–135 go out and come in as NRPN 36:15 (Osc1) / 36:16
-  (Osc2) with CC 6 = bit 7 and CC 38 = bits 0–6. The patched MODALapp doesn't know types above 95 yet.
+  (Osc2) with CC 6 = bit 7 and CC 38 = bits 0–6. The patched MODALapp follows them (feature `argon-cores`).
 - The slave image is now 962 KB of the slaves' 1 MB flash (they are ATSAMV70Q20, see NOTES.md). Earlier
   Iron slaves were 605 KB; that the update path takes the larger image is not yet checked on hardware.
 - Filter Types 0–33 are Carbon's own. Types 34–37 are Cobalt's **Reso LP**, **Balanced LP**, **Balanced HP**
@@ -237,8 +237,8 @@ python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
   of the mean they compute, which Iron replaces with Carbon's true 96 kHz sample.
 - Their CPU cost is within the range of Carbon's own filters (138k–168k instructions per block, against
   144k for the L modes and 176k for SVF).
-- The patched MODALapp doesn't know filter Types 38–45 or Distortion, and still reads patch byte +0x02 as
-  Free Run (its Free Run control itself works, as ID 0xC3).
+- The patched MODALapp has Types 38–45 and a Distortion knob, and reads patch dumps in this layout (features
+  `argon-filters` and `dump-layout`).
 
 **Multi (replaces the sequencer).** By default the set also gets a 2-part multitimbral mode. Build with
 `--no-multi` to keep the sequencer instead:
@@ -342,11 +342,12 @@ python3 tools/modalapp_patch_macos.py build --set iron/
 # ...or under any name (without either, the app says CARBON8)
 python3 tools/modalapp_patch_macos.py build --device-name "IRON 8"
 
-# Leave features out with --no-<feature>, e.g. for an older Iron without the multi over NRPN
-python3 tools/modalapp_patch_macos.py build --set iron/ --no-multi
+# Leave features out with --no-<feature>, e.g. for an Iron from before 2026-11-04 (no Argon types,
+# OscMod, Argon filters or Distortion; Free Run still at patch +0x02)
+python3 tools/modalapp_patch_macos.py build --set iron/ --no-dump-layout --no-oscmod
 
 # Only the 8M/8X fix, for stock Carbon 1.1 crossflashed to an Argon8M or Cobalt8X
-python3 tools/modalapp_patch_macos.py build --no-cobalt-cores --no-cobalt-filters --no-multi
+python3 tools/modalapp_patch_macos.py build --no-cobalt-cores --no-cobalt-filters --no-multi --no-dump-layout --no-oscmod
 
 # Elsewhere, under another name, or replacing an earlier copy
 python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.app" --name "MODALapp Iron" --force
@@ -360,7 +361,7 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
   manual links and firmware update menus still point at Carbon8.
 - The features below are all built in unless turned off with `--no-<feature>` (`build -h` lists them), so the
   command stays the same as features are added. Turning off one that others need turns those off too, with a
-  note (`--no-cobalt-cores` also leaves out `param-b` and `cobalt-import`). They are for Iron: on a
+  note (`--no-cobalt-cores` also leaves out `param-b`, `cobalt-import` and `argon-cores`). They are for Iron: on a
   firmware without them, the editor offers controls the synth doesn't have.
 - `cobalt-cores` makes the Carbon editor follow Iron's Cores 56–95 (Cobalt's 40 oscillators): the Core
   name, the Contour knob's label (Cobalt's Param A name, such as `Shape 1`) and the waveform, which the app draws
@@ -391,8 +392,9 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
     Play turns the multi on or off).
 
   The glue (`tools/glue/app_multi.c`, compiled as `app_multi.json`) needs more room than the end of `__TEXT`
-  has, so the tool adds a code segment to the copy. Checked offline only (2026-10-30): the copy is signed,
-  launches, and the glue's links are checked by disassembly; not yet tried with the synth.
+  has, so the tool adds a code segment (`__IRON`, shared with the Argon features' glue) to the copy. Checked
+  offline only (2026-10-30): the copy is signed, launches, and the glue's links are checked by disassembly;
+  not yet tried with the synth.
 - `cobalt-import` (needs `cobalt-cores`) lets the Preset Manager's Import (and Import Bank from Folder)
   take Cobalt8 patch files (`F0 00 21 07 19 02 …`, 137 bytes) and converts each one to Iron's format
   before it goes to the synth:
@@ -414,6 +416,9 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
     is one, so the modulation still shifts the balance. Osc1/Osc2 B slots are cleared: Param B has no mod
     destination on Iron.
 
+  - with `dump-layout`, Cobalt's Free Run goes to bit 6 of XCore's byte, where Iron now keeps it, and
+    Distortion is 0.
+
   Carbon files import as before; Argon files are still refused. The converter is C glue
   (`tools/glue/app_import.c`, compiled as `app_import.json`). The value mappings were read from the Cobalt 2.1
   and Carbon 1.1 firmwares (see NOTES.md, "Patch files and their model"). Checked offline only (2026-10-31): in
@@ -421,6 +426,35 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
   sample patches in `patches/` and 2,000 random ones, and the converted values name the same filter, Cutoff
   Scaling, LFO Modes and mod sources and destinations in Carbon's panel code as the originals do in Cobalt's.
   Not yet tried with the synth.
+- `dump-layout` reads patch dumps (`1D 02`: the synth's edit buffer on connecting and after every patch
+  load) in Iron's layout from 2026-11-04: Distortion at +0x02, and in XCore's byte (+0x65) Free Run (bit 6)
+  and bit 7 of each oscillator's type (bits 4 / 5). Without it, the editor would show Free Run on whenever
+  Distortion isn't 0, never show the real Free Run, give XCore values above 11, and show a type above 127 as
+  its low 7 bits. Leave it out (`--no-dump-layout`) for an older Iron or stock Carbon, which keep Free Run at
+  +0x02; that also leaves out `argon-cores` and `argon-filters`.
+- `argon-cores` (needs `cobalt-cores`, `param-b` and `dump-layout`) makes the editor follow Iron's types
+  96–135: Argon's 36 wavetable banks (VA … Retro 2), then PWM, Clocked Noise, Sine Noise and Square Noise.
+  The Core menus list them under Iron's names, the Contour knob is titled `Wave`, and Param B `WavMod` (on the
+  banks and Square Noise). The waveform is drawn by the app's own Argon renderer: the bank's wave at the
+  Wave position, with the WavMod picked by Param B (0–127 over Argon's 33). PWM and the noises use the
+  renderer's PWM and noise drawings. Types above 127 go out and come in as NRPN 36:15 / 36:16, as Iron sends
+  them; 0–127 stay on CC 62 / 63.
+- `oscmod` names XCore 6–11, Argon's OscMod modes: Phase Mod, Hard Sync, Wind Sync, Poly Shaper, Inverter
+  and Sync RM. XCore was already sent and received whole, so nothing else changes.
+- `argon-filters` (needs `cobalt-filters` and `dump-layout`) adds filter Types 38–45 (Standard, Standard
+  Notch, Classic, Classic Notch, Ladder, Ladder Hybrid, Ladder Phaser, Sallen-Key) and a **Distortion** knob
+  beside Cutoff (NRPN 36:17 both ways, also set from patch dumps). For Types 38–45 the filter graph is the
+  one from the app's Argon editor, laid over the Carbon graph and drawn with Cutoff, Resonance and Warp
+  (Argon's Morph). Dragging on that graph does nothing; use the knobs. To make room, the Type and Cutoff
+  Scaling menus share the row under the graph.
+
+  The glue for these four features is `tools/glue/app_argon.c` (compiled as `app_argon.json`), in the
+  added segment. Checked offline only (2026-11-04): the copy builds and is signed, and in an emulator, with
+  the app functions it calls stubbed, the new code sends and decodes the NRPNs above, decodes a patch dump
+  in Iron's layout, builds the name lists (136 types, 12 XCores, 46 filter Types), picks the waveform modes
+  and the Param B titles, and creates, lays out, feeds and deletes the knob and the Argon graph. Not yet
+  launched or tried with the synth, so how the knob, the moved menus and the Argon graph look in the
+  Carbon editor isn't checked.
 
 - The stock app is found in `/Applications` by its bundle identifier, or given with `--app`. The tool checks it
   by version and by the SHA-256 of its arm64 code.

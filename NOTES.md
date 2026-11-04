@@ -937,7 +937,7 @@ Checked (unicorn):
   checked on hardware. Building its tables: 1.7 M instructions.
 
 Open: hardware test; whether the slave update path takes a 949 KB image (the earlier Iron slave was
-605 KB); the MODALapp patch for types > 95; Spread; CPU headroom for Square Noise on every voice.
+605 KB); Spread; CPU headroom for Square Noise on every voice.
 
 ### Argon OscMod vs Carbon XCore (2026-11-03)
 
@@ -1078,8 +1078,8 @@ Checked (unicorn):
   14–15k, Shaper 9.5k, Inverter 9.2k. Not checked on hardware.
 
 Limits: exact for periodic engines; on noise, chaos and detuned stacks the history wraps one nominal period,
-so Phase Mod and the syncs add discontinuities there. The waveform display shows osc 2 alone. MODALapp
-doesn't know XCore 6–11.
+so Phase Mod and the syncs add discontinuities there. The waveform display shows osc 2 alone. The patched
+MODALapp names XCore 6–11 (`oscmod`).
 
 ## Filters (Argon 3.2, Cobalt 2.1, Carbon 1.1 slaves)
 
@@ -1563,8 +1563,8 @@ Sallen-Key's `cmp r0,#7` (0x41AB52) becomes 45. Type names come from Argon's pan
 and name stubs now cover 34–45.
 
 **Limits.**
-- The patched MODALapp knows neither types 38–45 nor Distortion, and reads +0x02 as Free Run. Its Free
-  Run control works (ID 0xC3). What to change: "To do: the patcher for Iron's Argon features".
+- The patched MODALapp has types 38–45 and Distortion and reads dumps in this layout (`argon-filters`,
+  `dump-layout`, see "Carbon editor: Iron's Argon features"); checked offline only.
 - Distortion has no mod destination (Argon's slot 0x3C).
 - An Iron patch saved with Free Run off and Distortion exactly 1 loads as Free Run on, Distortion 0.
 
@@ -1961,114 +1961,136 @@ It puts the new name, followed by a copy of "CA8", in the zero padding at the en
   Shape destination sweeps different shapes. The S&H waveforms are matched by kind only. Mix modulation needs
   a free slot to keep both directions. Allowed source/destination pairs (Argon has a table) weren't compared.
 
-### To do: the patcher for Iron's Argon features (2026-11-04)
+### Carbon editor: Iron's Argon features (`dump-layout`, `argon-cores`, `oscmod`, `argon-filters`, checked offline only, 2026-11-04)
 
-The patcher covers Iron as of 2026-10-31: Cores 56–95, filter Types 34–37, Param B, the multi and Cobalt
-import. Since then Iron has added:
-- types 96–135 (Argon banks, PWM, noises), with bit 7 in +0x65;
-- XCore 6–11 (OscMod);
-- filter Types 38–45;
-- Distortion at +0x02;
-- Free Run moved to bit 6 of +0x65.
+Iron's 2026-11-04 additions: types 96–135 (bit 7 in +0x65 bits 4/5), XCore 6–11, filter Types 38–45,
+Distortion at +0x02, Free Run in bit 6 of +0x65. The glue is `tools/glue/app_argon.c`, linked into the
+added segment (now `__IRON`, 0x8000 bytes, shared with the multi's glue: the Mach-O header has room for
+one more segment only), after a 16-byte head (the features' flags) and two trampolines (the stock first
+instruction of the decoder and of the waveform update, then a branch back). Its globals (the knob's
+Slider::Listener vtable, the live filter sections, the NRPN state) are at 0x102BFF400 in the zero-filled
+end of `__DATA`. With any of these features the name lists' data (tables and strings) moves into the
+segment too: the editor block in `__TEXT`'s padding had 0x260 bytes left. The list stub's stack copy grew
+from 128 to 160 pointers (136 types).
 
-None of these was looked into in the app beyond what is noted here. Item 1 shows wrong values today; the
-others are missing controls, in rough order of use.
+- **dump-layout**: `argon_dump` replaces the decoder 0x100BFAA00. It decodes a copy with +0x02 = Free Run
+  (0/1, from bit 6) and +0x65 = XCore (bits 0–3), then sends 36:17 (Distortion = +0x02) and, per
+  oscillator with its bit set, 36:15 / 36:16 (CC 6 = 1, CC 38 = the type's 7 bits) to the same listeners,
+  as CC 99/98/6/38 built with controllerEvent. The router hands them to `argon_midi`.
+- **argon-cores**: Core and Contour lists +40 (Iron's names; Contour "Wave"), Param B titles ("WavMod" on
+  the banks and Square Noise, "Param B" on PWM, Clocked and Sine Noise), parameter list max 135 (`mov w7`
+  at 0x100AA5C74 / 0x100AA6174). The Param B listener stub asks `argon_osc_listener` before the stock
+  listener: a Core menu at 128–135 sends 36:15 / 36:16 (CC 6 = 1) through the section's sender (+0x168)
+  and updates titles and waveform itself. `argon_midi` sets the menu to 128 + CC 38 on 36:15 / 36:16.
+  `argon_osc_graph` replaces 0x1009C8598: banks → set_graph(widget, bank, 0) and WavMod = Param B · 33 >> 7
+  (0x100DCFC60); 132–135 → modes 3–6. The Param B stubs' graph path calls `argon_wavmod`, which sets the
+  WavMod when the graph is in mode 0.
+- **oscmod**: the XCore lists (header entry 112, `mov w8, #0x30`, 258 builds) get the 6 OscMod names.
+- **argon-filters**: filter lists +8 (Iron's names). The filter section is allocated with 0x220 bytes
+  (0x1009FA284) and keeps a `struct fext` at +0x210. After its constructor (the call at 0x1009FA2D0, x1 =
+  the editor) `argon_filter_make` adds the Distortion knob (ArgonRotarySlider, the Contour knob's class:
+  `make_knob` 0x1000A0CE4, Slider at +0x18, title Label at +0x1D0, setValue at vtable +0x90) with its own
+  Slider::Listener, and an ArgonFilterGraph (0x250 bytes, constructor 0x100661038(this, sender = 0)) as a
+  hidden child of the Carbon plotter (+0x1A0). The Carbon renderer stub calls `argon_filter_render` first:
+  for Types 38–45 it writes Cutoff / Reso / Warp to +0x210 / +0x214 / +0x218, setType(Type − 38),
+  rebuilds (0x1006614BC), shows and repaints it; for others it hides it. The destructor's body call
+  (0x1009813BC, the only one: every destructor path goes through 0x1009813A4) deletes both first.
+  Layout: the two grid layout calls (0x1009817A8 small, 0x100981BB4 desktop; `this` at [x29 − 0x40])
+  go through stubs that add the knob's cell, lay out, and set the graph's bounds to the plotter's; the
+  Type / Cutoff Scaling grid_add calls get new cells.
+- **cobalt-import**: with dump-layout, Free Run (Cobalt +0x02) → +0x65 bit 6 and +0x02 = 0 (a flag byte
+  after the Level tables, `import_levels[256]`).
 
-**1. Patch dump decode (wrong today).** A `1D 02` dump is decoded by 0x100BFAA00 through the offset → ID
-table 0x101B71E40, one ID per byte. Read from the stock 3.0 (51) arm64 slice: +0x02 → 0xC3 (Free Run),
-+0x65 → 0xC6 (XCore), +0x31/+0x32 → 0x3E/0x3F (Osc Cores), +0x33 → 0x2A (Type).
-- +0x02 now holds Distortion, so after a dump the editor's Free Run shows On whenever Distortion ≥ 1. The
-  real Free Run (bit 6 of +0x65) is never shown from a dump.
-- +0x65 goes to XCore whole, so with Free Run on or a type ≥ 128 the XCore menu gets 16–127. What it
-  does with that (clamp or wrap) isn't checked.
-- Types ≥ 128 lose bit 7: type 130 shows as Core 2.
-- The fix needs code, not a table edit. A stub in the decoder should:
-  - send +0x02 as 0xC1;
-  - split +0x65 into XCore (bits 0–3) and Free Run (bit 6, as 0xC3);
-  - add bits 4/5 as bit 7 of +0x31/+0x32.
-- Values that arrive live (panel edits, the `64 01 03` dump of CCs and NRPNs) are already split by Iron's
-  panel: XCore is bits 0–3, Free Run is bit 6 on NRPN 36:9. Only dumps are affected.
-- The app's own Free Run control sends 0xC3 (36:9), which Iron's master turns into bit 6, so it works.
-- With an Iron older than 2026-11-04 (+0x02 still Free Run), this fix would be wrong. It needs its own
-  feature flag.
+Filter section grid (resized 0x100981524; cells row, column, width, height). Small screens, 36 rows × 16
+columns: title (0, 0, 14, 4), plotter (5, 2, 12, 6), Type (12, 4, 8, 4) → (12, 1, 8, 4), Cutoff (17, 1, 7, 9),
+Scaling (18, 9.5, 4, 4) → (12, 10.5, 4, 4), Reso (26, 1, 7, 9), Warp (26, 8, 7, 9), Distortion (17, 8, 7, 9).
+Desktop, 72 × 40: title (0, 0, 10, 6), plotter (3, 5, 30, 16), Type (22, 9, 22, 12) → (22, 2, 22, 12), Cutoff
+(33, 0, 20, 18), Scaling (36, 24, 12, 12) → (22, 26, 12, 12), Reso (54, 0, 20, 18), Warp (54, 20, 20, 18),
+Distortion (33, 20, 20, 18).
 
-**2. Types 96–135** (Argon banks, PWM, Clocked / Sine / Square Noise). The editor stops at 95.
-- Names: the Core-list hook (`bl 0x101177420`, 56 + 40 entries) needs Argon's 40 names after the Cobalt ones,
-  in Iron's order: 36 banks (96 VA … 131 Retro 2), then PWM, Clocked Noise, Sine Noise, Square Noise. The
-  bank names are probably in the app's Argon editor lists (not looked for); otherwise they go in the stub.
-  Check that the Carbon device's value-to-text (0x100BFCBAC), which reads its own copy of the list, is
-  covered too.
-- Range: the parameter tree allows only 0–127 for Osc1Core / Osc2Core (0x100AA5BE0). It needs 0–135.
-- MIDI out: CC 62/63 carry only 0–127. 0–127 can stay on CC 62/63, since Iron clears bit 7 on them. Types
-  128–135 must go as NRPN 36:15 / 36:16 (CC 6 = bit 7, CC 38 = bits 0–6).
-- MIDI in: Iron's panel sends a type ≥ 128 in two parts: ID 0xDA/0xDB (→ NRPN 36:15/16 with data MSB 1),
-  then the type's own ID 0x3E/0x3F (CC 62/63, bits 0–6). The stock app would show only the low bits.
-  - Capture the exact bytes first, in the panel emulator from 0x42542C.
-  - The receive stub then needs the oscillator section's 99/98 tracking (the Param B stub) extended to
-    36:15/16, with the flag applied to the next CC 62/63.
-- Labels: Contour is titled "Wave" on 96–135. Param B is titled "WavMod" on the banks and Square Noise, and
-  does nothing on PWM, Clocked and Sine Noise. Optional: WavMod value names (Off, Derez 1 … Sign Sub; 33
-  values spread over 0–127) instead of a number.
-- Waveform: every graph builds three renderers; mode 1 is Cobalt, mode 2 Carbon. Mode 0 (+0x5130) is
-  presumably Argon's, but that isn't checked. A stub like the Cobalt one in front of 0x100DD02AC would hand
-  Cores ≥ 96 to it, with the bank (Core − 96), Wave = Contour and WavMod = Param B. Find how the Argon
-  editor numbers PWM and the noises (Osc2-only types on the Argon8), and which graph parameter slots it reads.
+The waveform graph's modes, from its update (0x100DCFB80: 0, 4, 7 → 0x100DD0058, 1 Cobalt, 2 Carbon) and
+draw (0x100DCFA24: one function per mode 0–8): mode 3's draw reads the first parameter and has no random
+calls (PWM); 4–6 call rand (the noises). The Argon editor maps its slider to (bank, mode) in 0x1006ED678:
+below 36 (24 on one variant) bank = value, mode 0; above, mode = clamp(value − 36 + 2, 2, 6).
 
-**3. XCore 6–11** (OscMod).
-- The XCore list (one of the header's `static const char *[]` lists after the Contour names, 6 entries)
-  needs 6 more names: Phase Mod, Hard Sync, Wind Sync, Poly Shaper (Iron's name; Argon's is "Shaper"),
-  Inverter, Sync RM. "Phase Mod", "Wind Sync" and "Sync RM" each appear once in the binary.
-- Range 0–5 → 0–11 (slider and parameter tree; not checked where it is set). XCore travels as ID 0xC6 with
-  values ≤ 11, so MIDI needs nothing.
+ArgonFilterGraph's drag handler (0x100661910) checks its Cutoff / Reso slider pointers (+0x1E8 / +0x1F0)
+before using them, so with none attached a drag changes nothing. In mouse mode 1 it would set an attached
+slider with dontSendNotification (no MIDI), in mode 0 it sends CC 34 through +0x238.
 
-**4. Filter Types 38–45.**
-- Names: the filter-list stub (replacing `bl 0x10000B604`, 34 + 4 names) needs Argon's 8 in Iron's order:
-  Standard, Standard Notch, Classic, Classic Notch, Ladder, Ladder Hybrid, Ladder Phaser, Sallen-Key. The
-  same compile units build Argon's list (`bl 0x10000B334`), so the stub can take the names from that call's
-  arguments, once its order is checked against Argon's Types 0–7. The Type slider's range follows the list
-  size (0x100981150).
-- Graph: the stub in front of 0x100DBCA80 sends Types ≥ 34 to the Cobalt renderer 0x100DBC93C. 38–45 need
-  Argon's filter drawing. Find the Argon editor's filter graph (another mode of 0x100DBA5E0 or another class)
-  and what its arguments are.
-  - On the synth, Iron's graph uses Argon's panel renderers: types 0/2/7 share one, 1/3 another, and
-    4, 5 and 6 one each.
-  - Map Types 38–45 to Argon's 0–7.
-- Optional: title Warp "Morph" on Types 34–45, as the synth does.
+Checked offline (2026-11-04): every patch site is stock (`check`), every combination of `--no-*` plans and
+applies, the copy builds and signs. In unicorn (the patched binary mapped, the app functions the new code
+calls stubbed; script kept outside the repo): the dump decode (copy and NRPNs), the waveform modes and
+WavMod, the Core listener and NRPN in, the name lists from real list sites (136 / 136 / 12 / 46 names), the
+Param B titles, the knob (create, send 36:17, receive, delete), the Argon graph (fields, type, show / hide),
+the layout cells, the router and the renderer stubs, and the Cobalt import against `convert_cobalt_patch`
+(300 random patches). Not checked: launching the copy, how the knob, the moved menus and the Argon graph
+look, and anything with the synth.
 
-**5. Distortion** (new control: ID 0xC1, NRPN 36:17, value in CC 38, 0–127).
-- Add a knob in the Carbon filter section (constructor 0x10098000C), placed in its grid.
-- Sending: the 0xC1 entry in every copy of the ID → NRPN switch (`NRPN_SWITCHES`), as done for 0xB4/0xB7.
-  0xC1 is inside the switches' 0x80–0xC6 range.
-- Receiving: the editor's router sends CC 99/98/6/38 to only one section (the call at 0x100A02010). The
-  Param B stub added the oscillator section; the filter section needs the same hand-off and 99/98 tracking
-  in its MIDI handler.
-- Patch dumps: +0x02 → 0xC1 (item 1).
-- It only acts on Types 38–45 (drive on 42–45, post-filter saturator on 38–41). The knob could be greyed
-  out elsewhere.
-
-**6. Cobalt import** (`tools/glue/app_import.c`, `convert_cobalt_patch`).
-- Cobalt's +0x02 is Free Run (0–1). The converter leaves it and clears +0x65.
-- Iron's load-time migration (`am_apply`: +0x02 = 1 with bit 6 clear → bit 6 set, +0x02 = 0) turns that
-  into Free Run when the slot is loaded, so imports into slots work.
-- Whether a dump sent straight into the edit buffer goes through that migration isn't checked.
-- The fix: write Iron's layout directly (+0x65 bit 6 = +0x02 ≠ 0, +0x02 = 0) in the C and the Python, then
-  rerun the glue-vs-Python check.
-
-**7. Argon import (new, optional).** Iron now has Argon's oscillators, OscMod, filters and Distortion, so
-Argon8 files (model 0x18), refused today, could be converted like Cobalt's. The mapping to work out:
-- Argon's layout: the table under "Patch storage".
-- Oscillators: swap Osc1 and Osc2 (Argon's OscMod changes Osc1, Iron's XCore changes Osc2). OscMod amount →
-  XMod. Ring Mod / Amp Mod → XCore 0.
-- Types: banks → 96–131, with bit 7 in +0x65 bits 4/5. Argon's Osc2 extras → 132–135.
-- Controls: Wave → Contour, WavMod → Param B (33 values onto 0–127), Mix → the two Levels (as for Cobalt).
-- Filter: Type + 38, Morph → Warp, Distortion stays at +0x02 (same values; Iron applies Argon's scaling).
+Still open: Argon8 patch import (model 0x18), mapped as below; the Warp knob titled "Morph" on Types 34–45;
+WavMod value names on the Param B knob; greying out Distortion on Types 0–37.
+- Argon's layout: the table under "Patch storage". Swap Osc1 and Osc2 (Argon's OscMod changes Osc1, Iron's
+  XCore changes Osc2); OscMod amount → XMod; Ring Mod / Amp Mod → XCore 0.
+- Types: banks → 96–131, with bit 7 in +0x65 bits 4/5; Argon's Osc2 extras → 132–135. Wave → Contour,
+  WavMod → Param B (33 values onto 0–127), Mix → the two Levels (as for Cobalt).
+- Filter: Type + 38, Morph → Warp, Distortion stays at +0x02 (Iron applies Argon's scaling).
 - Not mapped yet: Argon has two LFOs, its own mod destination list and Spread (not ported).
 
-**8. Flags and docs.**
-- New features, e.g. `argon-cores` (items 2–3), `argon-filters` (4–5) and one for item 1 (Iron's
-  2026-11-04 layout). Turning off item 1 should also turn off 5.
-- Update the module docstring, `FEATURES`, the README's MODALapp section, and the Iron caveats (README
-  "Types 38–45", NOTES "Argon filters on Iron" limits) once done.
+**Findings** (stock 3.0 (51) arm64; what the glue relies on):
+
+- **Patch dump decoder 0x100BFAA00** `(device, msg, flag)`: `msg[5] != 2` → not a patch. For i in 0..127,
+  id = table 0x101B71E40[i]; id 1–0x7F → `MidiMessage::controllerEvent(1, id, msg[8+i])` (0x100EE1930);
+  id ≥ 0x80 → `{B1, id, value}` through switch 0x100BFAE70 into 12 bytes, sent as four 3-byte messages
+  (0x100EDF69C(out, bytes, 3, 0.0), offsets from 0x101B6A590). Each message goes to
+  0x100ACE740(0x100AD507C(dev + 0xB8), &msg, 0x100ADBE00(dev + 0x68)); destructor 0x100EDB8BC. `argon_dump`
+  copies the dump, sets +0x65 &= 0x0F, +0x02 = (bit 6 ? 1 : 0) (stock ID 0xC3 = Free Run),
+  clears bit 7 of the types, calls the stock decoder on the copy, then emits NRPN 36:17 (Distortion =
+  original +0x02) and, for types ≥ 128, NRPN 36:15 / 36:16 (CC 6 = 1, CC 38 = low bits) the same way.
+- **Iron's MIDI for types ≥ 128** (argon_panel.c `ap_midi_out`): only NRPN 36:15 / 36:16 is sent (CC 6 = 1,
+  CC 38 = bits 0–6), no CC 62 / 63. The app's NRPN byte layout for 0x1009FFAC4 is
+  `B0 63 msb B0 62 lsb B0 06 dmsb B0 26 value`.
+- **Waveform graph** (class at 0x100DCF3D8): setMode 0x100DCF7A0(graph, mode, arg) stores +0x537C / +0x5380.
+  Update 0x100DCFB80, draw 0x100DCFA24. Modes: 0 Argon bank (renderer +0x5130: 0x100DD6F3C sets bank 0–35
+  and copies 5 × 1024 floats from 0x101B81F90 + bank · 0x5000; WavMod 0–32 at +0x10 via 0x100DCFC60(graph,
+  wavmod) → 0x100DD6FEC; wave position from param 0 = Contour, 0x100DD0058), 1 Cobalt, 2 Carbon, 3 PWM
+  (pulse from param 0), 4 Clocked Noise, 5 Sine Noise (bank 0 wave 0 + noise), 6 Square Noise (wave 3 +
+  noise). The stock Argon editor (0x1006ED678) passes slider − 36 + 2 for its Osc2 extras, i.e. PWM as mode
+  2, which looks off by one; use 3–6 for Iron's 132–135.
+- The Carbon oscillator section sets its graphs only through 0x1009C8598(section, osc, core) →
+  0x10080227C(widget = 0x1007CA004(section + 0x188 + 8·osc), arg, mode 2); graph = 0x10022D58C(widget +
+  0x1C8). `argon_osc_graph` replaces its entry: 96–131 → (bank, mode 0) after setting WavMod from the Param B knob
+  (value · 33 >> 7); 132–135 → (0, mode 3–6). The Param B "graph-b" stub path should also set WavMod.
+- **Core out**: the listener (0x1009C7884) builds `B0 3E/3F value` in the global 0x102BDC518 and sends it with
+  0x1009FEC64([section + 0x168], 1, msg); for ≥ 128 the hook must send NRPN 36:15/16 instead, then call
+  0x1009C8394 (labels) and 0x1009C8598. **Core in**: CC 62/63 → 0x10067D290(value, menu_slider(section +
+  0x1E8/0x1F0), 0), 0x1009C8598, 0x1009C8394; the Param B MIDI stub should do the same on CC 38 of 36:15/16
+  with 128 + value.
+- **Names already in the app** (__cstring 0x101AF0300–0x101AF0760): the 36 bank names (the app spells
+  "Reso", "Fold"; Iron says "Reso 1", "Fold 1"), PWM, Clocked / Sine / Square Noise, the 33 WavMods, the
+  Argon filters ("Sallen Key"; Iron says "Sallen-Key"), and Phase Mod / Hard Sync / Wind Sync / Inverter /
+  Sync RM at 0x101AF7325…; "Distortion" at 0x101AF503A.
+- **XCore list**: header table index 112 (6 entries: RM … Contour Single), built like the Core lists but
+  with `mov w8, #0x30` and count 6; the XCore menu (+0x1F8) gets range 0..size − 1 of the section's list
+  0x102BDC420 (0x1009C51A8), so extending the 258 list builds is enough.
+- **Parameter tree** (0x100AA5xxx, 0x100AC0404(tree, id, name, …, min w6, max w7)): every Carbon entry is
+  0–127, Osc1Core at 0x100AA5C74 / Osc2Core at 0x100AA6178's `mov w7, #0x7f`.
+- **Filter graph**: the Carbon plotter (MMK_Filter_Plotter, +0x15C) has only modes 0 Cobalt / 1 Carbon. The
+  Argon editor uses its own Component `ArgonFilterGraph` (vtable 0x102AC76B0, 0x250 bytes, ctor
+  0x100661038(this, sender); fields +0x210/+0x214/+0x218 cutoff/reso/morph, +0x220 curve kind, +0x134 mouse
+  mode: 0 sends CC 34 through +0x238, 1 moves the attached sliders). API: 0x1006647B0 / 0x100664818 /
+  0x100664880 attach the cutoff / reso / morph juce::Slider (it listens to them), 0x1006648E8 setType(0–7;
+  curve kinds 0 1 0 1 2 4 3 5 at +0x220), 0x100664ED8 re-read sliders and repaint. The glue attaches none
+  and writes the three values itself.
+- **Carbon filter section** (ctor 0x10098000C, vtable 0x102AF56B8: 31 paint 0x100981468, 40 resized
+  0x100981524): ValueTree "GraphTree" (FilterType 0x2A, Cutoff 0x22, Resonance 0x23, Warp 0x21,
+  FilterCutoffScaling 0xC5). Knobs Cutoff +0x1A8, Reso +0x1B0, Warp +0x1B8 (make_unique 0x1007E74C4, 0x308
+  bytes, ctor 0x1007F850C, built from a config struct; its Slider is at +0x18, its title Label at +0x278),
+  menus Type +0x1C0 / Scaling +0x1C8 (0x1007E75D4, 0x358 bytes), plotter +0x1A0 (0x1000B61D0, mode 1),
+  "Filt" control +0x1D8. Allocated by 0x1009FA260 (operator new(0x210), constructor wrapper 0x100981284
+  (section, editor, int, tree)) at editor + 0x288, next to the oscillator section (+0x280). It sends nothing
+  itself (no call to the editor's senders in it); its values go through the GraphTree. The Distortion knob
+  sends with the editor's NRPN sender instead.
+- Room: __TEXT padding is nearly used; the Mach-O header has room for one more segment only, so the new glue
+  shares the multi's segment (now `__IRON`, created when either is on).
 
 ## Feature differences (first pass: panel UI strings unique to each model)
 

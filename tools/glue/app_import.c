@@ -15,8 +15,10 @@
 
 typedef uint8_t u8;
 
-/* Level1 for each Mix value, then Level2 (built by modalapp_patch_macos.py from Carbon's Level curve) */
-extern const u8 import_levels[256];
+/* Level1 for each Mix value, then Level2 (built by modalapp_patch_macos.py from Carbon's Level curve), then
+ * 1 for Iron's 2026-11-04 patch layout (Free Run in bit 6 of +0x65, Distortion at +0x02), 0 for the older
+ * one (Free Run at +0x02) */
+extern const u8 import_levels[257];
 
 enum {
 	COBALT = 0x19, CARBON = 0x1D,
@@ -131,6 +133,10 @@ void cobalt_import(u8 *d)
 	r[0x0A] = import_levels[128 + mix];
 	r[0x08] = 0;
 	r[0x65] = 0;
+	if (import_levels[256]) {          /* Cobalt's Free Run (+0x02, 0 / 1) */
+		r[0x65] = r[0x02] ? 0x40 : 0;
+		r[0x02] = 0;
+	}
 
 	/* filter: Type renumbered, Morph is Warp (+0x17, unchanged), Cutoff Scaling Legacy/Relative/Bipolar ->
 	 * Relative/Bipolar */
