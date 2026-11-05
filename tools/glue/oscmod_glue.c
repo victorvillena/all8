@@ -47,6 +47,8 @@
  * renders silent voices too, so with Spread on the silent ones are skipped and that pays for the second instances:
  * sub_plan keeps first and second instances together at MAX_INSTANCES, the work of four voices at Spread 0. So one or
  * two sounding voices have Spread, three have it on the newest, four don't. A voice losing it fades out over a block.
+ * That block can't render the voice whose start caused it as well, or it holds a fifth pair and may miss its deadline,
+ * which clicks on every voice of the slave: the new voice waits a block and fades in (sub_enter).
  */
 #include <stdint.h>
 
@@ -80,6 +82,7 @@
 #define CLOCKED_NOISE 133                   /* doesn't follow the pitch: Argon's Spread leaves it alone */
 #define FIRST_ARGON 96                      /* Argon types keep a 32-bit phase in state word 0 */
 #define MAX_INSTANCES 4                     /* oscillator pairs a block can render, as at Spread 0 */
+#define ENTER_RAMP  64                      /* samples a voice that waited fades in over: 0.67 ms */
 #define SILENT      1e-5f                   /* amp envelope below this: -100 dB */
 
 /* ---- Carbon 1.1 slave ---- */
@@ -152,6 +155,7 @@ static uint8_t sub_on, sub_mod;             /* second instances running; a slot 
 static uint8_t sub_sounding[N_VOICES];      /* the amp envelope is open: the voice renders */
 static uint8_t sub_live[N_VOICES];          /* it has a second instance */
 static uint8_t sub_fade[N_VOICES];          /* it loses that in this block */
+static uint8_t sub_enter[N_VOICES];         /* it waited for a fade, and fades in on its first block */
 static uint32_t sub_age[N_VOICES], sub_clock;   /* the order the voices started in */
 uint8_t *om_sub_state;                      /* read by the pitch stub: the state to render instead */
 uint8_t om_combine;                         /* read by the combine's stub instead of XCore */
@@ -230,7 +234,7 @@ static void init(void)
     sub_on = sub_mod = 0;
     sub_clock = 0;
     for (int i = 0; i < N_VOICES; i++)
-        sub_sounding[i] = sub_live[i] = sub_fade[i] = 0;
+        sub_sounding[i] = sub_live[i] = sub_fade[i] = sub_enter[i] = 0;
     om_sub_state = 0;
     magic = MAGIC;
 }
@@ -252,13 +256,15 @@ static void sub_start(void)
 {
     for (int i = 0; i < N_VOICES; i++) {
         sub_seed(i);
-        sub_sounding[i] = sub_live[i] = sub_fade[i] = 0;
+        sub_sounding[i] = sub_live[i] = sub_fade[i] = sub_enter[i] = 0;
     }
 }
 
 /* this block's voices: which render, and which of those have a second instance. A voice starting takes up its
    second instance where it stopped, as a note-on doesn't reset a detuned one; one already sounding has to carry on
-   from the first, as does any after a type change */
+   from the first, as does any after a type change. Only a voice starting takes room from the others, so any fade has
+   one to blame, and that one waits: with it silent for a block, the fade's pair takes its place and no block goes over
+   MAX_INSTANCES. It counts as starting again in the next block, as sub_sounding says it hasn't yet */
 static void sub_plan(void)
 {
     int sounding = 0, live = 0;
@@ -271,7 +277,7 @@ static void sub_plan(void)
         sub_sounding[i] = (uint8_t)on;
         sub_fade[i] = 0;
         if (!on)
-            sub_live[i] = 0;
+            sub_live[i] = sub_enter[i] = 0;
         sounding += on;
         live += sub_live[i];
     }
@@ -283,11 +289,17 @@ static void sub_plan(void)
                 v = i;
         sub_live[v] = 0;
         sub_fade[v] = 1;
+        for (int i = 0; i < N_VOICES; i++)
+            if (rose[i] && !sub_enter[i]) {          /* one that has already waited goes ahead */
+                sub_sounding[i] = 0;
+                sub_enter[i] = 1;
+            }
     }
     for (; live < room; live++) {                    /* the newest come first */
         int v = -1;
         for (int i = 0; i < N_VOICES; i++)
-            if (sub_sounding[i] && !sub_live[i] && !sub_fade[i] && (v < 0 || (int32_t)(sub_age[i] - sub_age[v]) > 0))
+            if (sub_sounding[i] && !sub_live[i] && !sub_fade[i] && !sub_enter[i] &&
+                (v < 0 || (int32_t)(sub_age[i] - sub_age[v]) > 0))
                 v = i;
         if (v < 0)
             break;
@@ -882,6 +894,15 @@ void om_render2(float *out, int osc, int voice, const float *contour)
     const float *a1 = block_buf + voice * BLOCK;     /* osc 1 */
     pair(v, hist(voice), out, a1, x, mode, known, state_of(1, voice), state_of(0, voice));
     om_combine = (uint8_t)mode;
+    if (sub_on && sub_enter[voice] && block_buf) {   /* the envelope has had a block's start: don't step up to it */
+        sub_enter[voice] = 0;
+        float *e1 = block_buf + voice * BLOCK;
+        for (int n = 0; n < ENTER_RAMP; n++) {
+            float g = (1.0f / (float)ENTER_RAMP) * (float)n;
+            out[n] *= g;
+            e1[n] *= g;
+        }
+    }
     if (!spread)
         return;
 

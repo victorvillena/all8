@@ -1318,14 +1318,47 @@ which pays for second instances, up to `MAX_INSTANCES` = 4 first and second toge
 Notes alternate between the slaves, so up to four notes all have Spread, five or six have two of them with it, seven or
 eight none. In Multi that's per part: two notes, then one of three, then none of four. A voice is silent with its
 envelope under 1e-5 at both ends of the block; a release tail counts as sounding. The oldest voice loses its second
-instance first, with one block's fade. It can gain one mid-note when there's room, from the first instance, so in
-phase and without a step. Without a second instance a voice is about 3 dB louder than the mean of two detuned ones.
+instance first, with one block's fade, and the voice that took its room waits out that block (see "Clicks at the fifth
+note"). It can gain one mid-note when there's room, from the first instance, so in phase and without a step. Without a
+second instance a voice is about 3 dB louder than the mean of two detuned ones.
 
 Costs are 9 oscillator pairs × 5 XCore (0, 2, 6, 7, 11). The 1.06 is XCore 2 at two voices, as XCore 0–3 run in glue
-then. Single blocks go over that: 1.18 when a voice fades (a fifth pair for a block), 1.26 at note-ons with XCore 6–11,
-where a note-on block costs more per pair: a four-note chord at Spread 0 costs 1.43 there. A single overrun repeats one
-block once. At a deadline of 1.07× Spread 0, chords built up and released lose 2 ticks (6 with XCore 6–11), the old
-build 737 of 737, and the tail is silent with nothing frozen.
+then. Single blocks went over that: 1.18 when a voice faded (a fifth pair for a block, gone now: see below), 1.26 at
+note-ons with XCore 6–11, where a note-on block costs more per pair: a four-note chord at Spread 0 costs 1.43 there. A
+single overrun repeats one block once. At a deadline of 1.07× Spread 0, chords built up and released lost 2 ticks (6 with
+XCore 6–11), the old build 737 of 737, and the tail was silent with nothing frozen (measured before the fix below).
+
+**Clicks at the fifth note (hardware report, 2026-11-05).** Spread on, playing `patches/cobalt/400-V2 in Blue.syx`: clicks
+going from 4 to 5 voices. Status: fixed in emulation, **not yet confirmed on hardware**, and the cause is inferred, as
+the real deadline still isn't known.
+- *Not the fade.* Against an uncapped build, 4 types × 6 XCore × 2 Spreads: bit-identical up to the note, no sample-level
+  step at any point of the fade. On two detuned saws it's a smooth change of shape, under the attack of a new note. A
+  sine pair puts its splatter at −60 dB (over 300 Hz away) for one block, −72 dB for 8. So a longer fade wouldn't have
+  helped, and would have held the overload for longer.
+- *The fifth pair.* A voice starting on a slave with two second instances rendered 3 + 2 pairs in that block, the only
+  blocks that did: 571k on this patch, 1.156× Spread 0 steady, where a second note on a slave peaks at 526k, 1.065×. It's
+  what sets 4 → 5 apart. As notes 1–4 don't click, the real deadline on this patch is probably above 1.065×.
+- *What a miss sounds like.* Under the tick model with a deadline of 1.12×: one lost tick, jumps at two block edges of the
+  mix, and a phase jump in voices that have nothing to do with the note. That's a real click on the whole slave, the only
+  one found.
+- *Fix.* Room only shrinks when a voice starts, so every fade has a voice to blame: `sub_plan` keeps that voice silent for
+  the fade's block, so the fade's pair takes its place, and it enters in the next block with a 0.67 ms ramp
+  (`sub_enter`, `ENTER_RAMP`). One that has already waited a block goes ahead, so a run of starts can't delay a voice twice.
+  **No block renders more than 4 pairs now**, or 8 dispatcher calls: random playing, 4 patches × 2 seeds, 900 blocks each,
+  had 10 and 12 before, never over 8 after.
+- *Results.* This patch 571k → 528k (1.069×), and lost ticks at this note 1 → 0 for deadlines 1.07–1.15×. Under the tick
+  model it now loses ticks at the same deadlines as a second note does (1.055–1.065: one each; 1.07: none). 5 types × 5 XCore: the fifth note costs at most 1% over notes 1–4 at XCore 0–2, and less than them
+  at XCore 6–11, where it's now under a note-on at Spread 0. Spread 0 bit-identical (36 of 36), and so are the voices not involved.
+- *Cost of it.* The fifth note or later can start one block (2.7 ms) late, and loses that block of its attack: the 0.67 ms
+  ramp keeps the snap, but a fast filter envelope's first sweep is gone (in Blue, a 1 ms transient). Slow attacks don't
+  change: the envelope is near 0 in that block. Some patches show no delay at all (Tektwing SQJS: lag 0, correlation 1.0).
+- *Seen, not explained.* The waiting block isn't quite silent on Blue: filter input exactly 0, output a smooth 0.2 peak at the
+  envelope's start, the same for any oscillator type and on a voice that has played before, so it comes from the filter or
+  the envelope path, not from what's rendered. Not checked on stock.
+- *If it still clicks.* Then the fifth note isn't the only thing over the deadline, or it isn't the deadline. The next
+  saving is the filter: 43k per voice per block, and it runs on silent voices. Skipping it there would pay for most of a pair,
+  but it means stubs in Carbon's two wrappers (`engine(buf, state, voice, reso, warp)`), the glue's two loops, and care with
+  state: the VCA is after the filter, so a voice stops with its filter at full level, and the cutoff smoother is inside.
 
 **Not known:** the real margin. The hardware may manage 5 or 6 pairs, which would give three notes per slave all of
 Spread. `MAX_INSTANCES` is the one number to try; 8 is the build that failed. The slave's busy pin (0x400E1000 +0x30 /
@@ -1338,6 +1371,7 @@ instruction Phase Mod on Square Noise may already be near it. A late block there
   isn't called then, so they keep the relation they have.
 - Argon's Free Run off start phase is pseudo-random from a table; here it is whatever has accumulated.
 - Spread going to 0 with a note held drops the second pair at once (a step in timbre, as Spread isn't smoothed).
+- Two voices losing their second instances in one block still means two fades in it: no fifth pair, as both new voices wait.
 - With Spread on, silent voices stop their phases and Drift, so Free Run's oscillators don't run on between notes
   (inaudible in one voice; the voices' relation to each other differs from Spread 0).
 - Param B and Spread aren't randomised by Randomise Patch. The sequencer's lanes can't record it.

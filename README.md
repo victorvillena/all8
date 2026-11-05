@@ -249,7 +249,8 @@ python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
   **A slave doesn't have the time for Spread on all its voices**, so it's limited by polyphony: up to four notes all
   have it, of five or six notes two do, the newest on each slave, and seven or eight notes play without it. In Multi,
   each part has it on up to two notes, on one of three, and not on four. A voice losing it fades out over a block and
-  sounds a little louder. The patched MODALapp doesn't show it yet.
+  sounds a little louder, and the note that took it starts up to a block (2.7 ms) late, which keeps the slave within its
+  time. The patched MODALapp doesn't show it yet.
 - **Osc2 Tune Mode** (2026-11-04, checked in emulation only): Argon's, on every oscillator type and every XCore. The new
   **Tune Mode** entry follows Fine in the Osc2 menu. **Semitones** is Carbon's own tuning. In **Ratios**, Osc2 follows
   Osc1's pitch at a ratio that Tune2 picks: a just-intonation scale from ×1/4 (Tune 0) through ×1 (64) to ×4 (127), for
