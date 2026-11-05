@@ -41,8 +41,16 @@ Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported
                    files, converted by the glue (glue/app_import.c): the model byte becomes Carbon's, the
                    Algs become Cores 56-95, Param B moves to Iron's +0x66/+0x67, Mix becomes the two
                    oscillator Levels (a centred Mix gives both full Level), and the filter Type, Cutoff
-                   Scaling, LFO Shapes and Modes (Transform 0) and mod destinations are renumbered (with
-                   dump-layout, Free Run goes to Iron's bit 6 of +0x65). Carbon files import as before.
+                   Scaling, LFO Shapes and Modes (Transform 0) and mod destinations are renumbered. With
+                   dump-layout every file ends up in Iron's layout (Free Run in bit 6 of +0x65, Cutoff
+                   Scaling and the layout bit in +0x27): Carbon files get what the synth would do to them
+                   on loading, and files already in that layout are left alone.
+  argon-import     (feature argon-import, needs cobalt-import and the Argon features) the same for Argon8
+                   patch files: the two oscillators swap (Argon's OscMod changes Osc1, Iron's XCore Osc2),
+                   Banks become types 96-135, WavMod Param B, OscMod XCore and XMod, Mix the two Levels,
+                   Spread +0x63, Osc2 Tune Mode bit 5 of +0x27, the filter Types 38-45; the LFOs' Rates
+                   and morphing Shapes go onto Carbon's curve and its Shape + Transform, and the mod slots
+                   are renumbered.
   dump-layout      (feature dump-layout) patch dumps are read in Iron's layout from 2026-11-04: Distortion at
                    +0x02, Free Run in bit 6 of XCore's byte +0x65, bit 7 of the oscillator types in its bits
                    4 / 5 (glue/app_argon.c, argon_dump).
@@ -79,12 +87,13 @@ Usage:
                                 [--no-cobalt-cores] [--no-cobalt-filters] [--no-param-b]
                                 [--no-multi] [--no-cobalt-import] [--no-dump-layout]
                                 [--no-argon-cores] [--no-oscmod] [--no-argon-filters]
-                                [--no-spread] [--no-tune-mode]
+                                [--no-spread] [--no-tune-mode] [--no-argon-import]
   modalapp_patch_macos.py check [--app SRC.app]
 """
 import argparse
 import glob
 import hashlib
+import math
 import os
 import plistlib
 import shutil
@@ -442,9 +451,8 @@ LAYOUT_MOVES = {                           # fmov d<n>, #old -> #new before a gr
 #                  there, 0xC3) and XCore alone at +0x65, then sends Distortion (36:17) and any type
 #                  above 127 (36:15 / 36:16) as NRPNs, as Iron does live. A record with +0x27 bit 4 has
 #                  Cutoff Scaling in bit 3 of that byte: the copy gets it back at +0x63 and the LFO Syncs
-#                  alone at +0x27. The Cobalt import writes Free Run as bit 6 too; it leaves Cutoff Scaling
-#                  at +0x63, which the synth converts. Without it (an Iron older than 2026-11-04) dumps are
-#                  decoded as before.
+#                  alone at +0x27. The patch import writes that layout too. Without it (an Iron older than
+#                  2026-11-04) dumps are decoded as before.
 #   argon-cores    types 96-135 (Argon's 36 banks, PWM, Clocked / Sine / Square Noise): their names in the
 #                  Core lists, "Wave" as their Contour title and "WavMod" as Param B's (Square Noise
 #                  too); the parameter list's Osc1Core / Osc2Core range 0-135. A Core above 127 goes out
@@ -485,9 +493,9 @@ LAYOUT_MOVES = {                           # fmov d<n>, #old -> #new before a gr
 #                  Iron allows every source on both rows. The Free button moves from above XMod to the
 #                  corner under the section's title, for the knob, on the desktop only.
 #   tune-mode      a menu of the Core menus' class, NRPN 36:19 both ways.
-#                  Both are read from patch dumps. Only the master's records hold them: the panel's answer to
-#                  the editor's state request (0x426370) sends the panel's own copy, which has neither, so
-#                  on connecting they show 0 until a patch is loaded or they're changed.
+#                  Both are read from patch dumps. An Iron from before 2026-11-05 leaves them out of its answer
+#                  to the editor's state request (0x426370), so with one they show 0 on connecting until a
+#                  patch is loaded or they're changed.
 ARGON_BANKS = [                            # types 96-131, Argon's banks 0-35 (Iron's names)
     "VA", "002 1", "002 2", "002 3", "002 4", "Retro", "Math", "Formant", "Terrain", "Peaks", "Complex 1",
     "Complex 2", "Harmonic 1", "Harmonic 2", "Jumble", "Perc", "Reso 1", "Reso 2", "Sweep", "Fold 1", "Fold 2",
@@ -910,7 +918,7 @@ def editor_block(cores, filter_names, param_b=False, router_calls=(), feats=(), 
     if param_b:
         param_b_stubs(a, addr, router_calls, n_cores, glue if argon_cores else None)
     block = data + a.code()
-    if EDITOR_AT + len(block) > IMPORT_AT:
+    if EDITOR_AT + len(block) > TEXT_PAD[1]:
         sys.exit("the editor stubs don't fit in __TEXT's padding")
     return block, addr, tail
 
@@ -1078,15 +1086,20 @@ def argon_block(base, feats):
     return head + text + a.code(), addr
 
 
-# Cobalt patch import (feature cobalt-import). The Carbon Preset Manager imports a patch file (Import, or
-# Import Bank from Folder) in 0x1009E1388: it reads the whole file into a 137-byte stack buffer at
+# Patch import (features cobalt-import, argon-import). The Carbon Preset Manager imports a patch file (Import,
+# or Import Bank from Folder) in 0x1009E1388: it reads the whole file into a 137-byte stack buffer at
 # x29 - 0xA1 (`blr` at 0x1009E156C), then requires F0 ... F7, the Modal ID, model 0x1D ("is not a
 # CARBON SysEx message") and type 02 ("is not a CARBON patch"), and sends bytes 1-135 on. It is the
 # Carbon editor's only 137-byte read. The first check, `ldurb w8, [x29, #-0xa1]` at 0x1009E1574, becomes
-# a call to a stub that passes the buffer to the glue (glue/app_import.c, cobalt_import), then does that
-# load. The glue turns a Cobalt8 patch dump (F0 00 21 07 19 02 <bank> <slot> <128 bytes> F7) into
-# Iron's format in place and leaves anything else alone, so Carbon files import as before and Argon
-# files are still refused. What it converts (convert_cobalt_patch below does the same, for checking):
+# a call to a stub that passes the buffer to the glue (glue/app_import.c, patch_import), then does that
+# load. The glue turns a patch dump (F0 00 21 07 <model> 02 <bank> <slot> <128 bytes> F7) into Iron's format
+# in place and leaves anything else alone. It goes in the glue segment, as it doesn't fit in __TEXT's padding
+# with Argon's tables. What it converts (convert_patch below does the same, for checking):
+#
+# Carbon (with dump-layout): what the synth's am_convert does on loading, so that the saved record is Iron's
+# from the start. A record with the layout bit is Iron's already and is left alone.
+#
+# Cobalt:
 #   - Model byte 0x19 -> 0x1D.
 #   - Osc1/2 Alg (+0x31/+0x32, 0-39) -> Core 56-95 (Iron's Cobalt Cores, same order).
 #   - Osc1/2 Param B (+0x09/+0x0A) -> +0x66/+0x67, where Iron keeps it.
@@ -1103,11 +1116,23 @@ def argon_block(base, feats):
 #   - Mod matrix: destinations 16-54 move up 3 (Carbon has LFO1-3 Transform at 16-18); Mix -> Osc2
 #     Level, plus Osc1 Level with the opposite depth in a free slot; Param B slots are cleared.
 #   - With dump-layout (Iron's 2026-11-04 layout), Free Run (Cobalt's +0x02) goes to bit 6 of +0x65 and
-#     +0x02 (Distortion on Iron) is 0. Without it, Free Run stays at +0x02.
+#     +0x02 (Distortion on Iron) is 0, and Cutoff Scaling goes to +0x27 with the layout bit. Without it,
+#     Free Run stays at +0x02 and Cutoff Scaling at +0x63.
+#
+# Argon (all read from the Argon 3.2 firmware: see NOTES.md, "Argon patch import"):
+#   - Model byte 0x18 -> 0x1D. Osc1 and Osc2 swap, in everything that has a side.
+#   - Banks -> types 96-131 (bit 7 in +0x65); Osc2's 123-126 -> 132-135; Wave -> Contour; WavMod -> Param B.
+#   - Osc Mode (+0x0B >> 4) -> XCore 6, 0, 0, 7, 8, 9, 10, 11; OscMod amount -> XMod (Amp Mod's is about
+#     half: table). Mix -> the two Levels, at the crossfade's own gains. Spread +0x0A -> +0x63.
+#   - Filter Type + 38, Cutoff Scaling as for Cobalt, Free Run, Vintage, Voice Width and Linked Sequence
+#     to Carbon's places. AEG Amount (+0x1C) is bipolar on Argon, and only positive on Carbon.
+#   - LFOs: Rate is on another curve, and LFO2's first half covers all of it. Shape morphs sine, a fatter sine,
+#     falling ramp, square, S&H: the Carbon Shape and Transform closest to each value. LFO3 is off.
+#   - Ratios: Iron's Osc1 (Argon's Osc2) has the upper pitch, Iron's Osc2 the inverse ratio.
+#   - Mod matrix: renumbered and swapped, with Mix as for Cobalt. Slots Iron's panel doesn't allow are cleared.
 IMPORT_SITE = 0x1009E1574                  # ldurb w8, [x29, #-0xa1]: the buffer's first byte
 IMPORT_BUF = -0xA1                         # the 137-byte buffer, from x29
-IMPORT_AT = TEXT_PAD[1] - 0x600            # the end of __TEXT's padding, after the editor block
-COBALT_MODEL, CARBON_MODEL = 0x19, 0x1D
+ARGON_MODEL, COBALT_MODEL, CARBON_MODEL = 0x18, 0x19, 0x1D
 N_COBALT_ALGS = 40
 # Carbon 1.1 slave: an oscillator's gain is the curve 0x452298 (256 floats) at Level / 127 * 255,
 # interpolated; Level 127 (1.0) is clamped to 0.99006. Gain x 10000 for Level 0-127:
@@ -1139,24 +1164,173 @@ def mix_levels():
     return out
 
 
-def convert_cobalt_patch(dump, iron_layout=True):
-    """What the glue does to a 137-byte patch dump, in Python (for checking the glue against).
-    iron_layout: Iron's 2026-11-04 patch layout (feature dump-layout), Free Run in bit 6 of +0x65"""
-    d = bytearray(dump)
-    if len(d) != 137 or d[:4] != b"\xF0\x00\x21\x07" or d[4] != COBALT_MODEL or d[5] != 2 or d[136] != 0xF7:
-        return d
-    rec = d[8:136]
-    d[4] = CARBON_MODEL
+# Argon
+FLAG_LAYOUT, FLAG_ARGON = 1, 2             # import_tab.flags
+FIRST_BANK_TYPE, TYPE_PWM, TYPE_CLOCKED = 96, 132, 133
+XCORES = [6, 0, 0, 7, 8, 9, 10, 11]        # for each Argon Osc Mode (Phase Mod ... Sync RM)
+ARGON_OSC2_PITCH, ARGON_OSC_MOD, ARGON_OSC1_PITCH = 4, 5, 33
+DEST_CLEAR, DEST_MIX = 0xFF, 0xFE
+# Argon's mod destination -> Iron's, the two oscillators swapped: Osc1/2 Wave, Mix, Global Pitch, Osc2 Pitch,
+# Osc Mod Amt, LFO1/2 Rate, Shape and Depth, Filter Cutoff, Reso, Morph, FEG, AEG and MEG ADSR + Amount,
+# Distortion, Osc Spread, Voice Glide, Osc1 Pitch, FX Amount, FX1-3 A-F, "-"
+ARGON_DESTS = ([1, 0, DEST_MIX, 38, 5, 2, 7, 8, 10, 11, 13, 14] + list(range(19, 37)) + [59, 60, 37, 6]
+               + list(range(39, 58)) + [DEST_CLEAR])
+ARGON_LAST_SOURCE = 10
+LFO_SYNC_ON, LFO2_KEYED = 64, 64
+AEG_ZERO = 0x7FFF
+# LFO2 from Rate 64: the voice's pitch x these, four Rates each (f/128 ... f*2.5). Iron has no key-tracked LFO:
+# they're taken at middle C, so most of them are its fastest rate.
+LFO2_RATIOS = [1 / 128, 1 / 64, 1 / 32, 1 / 16, 1 / 8, 3 / 16, 1 / 4, 3 / 8, 1 / 2, 3 / 4, 1, 5 / 4, 4 / 3, 3 / 2, 2, 5 / 2]
+MIDDLE_C = 261.63
+# (first Argon Shape, Carbon Shape, Transform): the closest of Carbon's waves over a cycle (phase aside) to
+# Argon's at that Shape. Its Shape crossfades four tables, sine (0), a fatter sine (32), a falling ramp (64) and
+# a square (96), then a slewed S&H, which has no fixed wave, so it starts at the middle of the last crossfade.
+# Carbon's: 4 Sine-Saw, 31 Tri Low Sync, 40 Tri Clamp, 58 Sqr Leaky, 112 Ramp< Clamp, 121 S+H Ramped.
+ARGON_LFO_SHAPES = [
+    (0, 4, 63), (25, 40, 0), (34, 4, 60), (35, 4, 58), (36, 4, 56), (37, 4, 54), (38, 4, 52), (39, 4, 48),
+    (40, 4, 46), (41, 4, 42), (42, 4, 40), (43, 4, 36), (44, 4, 32), (45, 4, 28), (46, 4, 24), (47, 4, 20),
+    (48, 4, 14), (49, 4, 2), (57, 31, 2), (60, 112, 63), (67, 31, 2), (72, 4, 2), (79, 58, 38), (81, 58, 40),
+    (82, 58, 42), (83, 58, 44), (85, 58, 46), (86, 58, 48), (88, 58, 50), (89, 58, 52), (91, 58, 54), (92, 58, 56),
+    (93, 58, 58), (95, 58, 60), (96, 58, 63), (112, 121, 63),
+]
+# Each Tune's semitones, as the panels show them. A Tune in Ratios is the just version of these, in Argon's
+# slave's table (0x45BEF0): the chromatic ratios below, with the octaves of the semitones
+TUNE_SEMIS = [
+    -24, -24, -24, -24, -23, -23, -22, -22, -21, -21, -21, -20, -20, -20, -19, -19, -19, -18, -18, -17, -17, -17,
+    -16, -16, -15, -15, -15, -14, -14, -13, -13, -12, -12, -12, -12, -11, -11, -10, -10, -9, -9, -9, -8, -8, -8, -7,
+    -7, -7, -6, -6, -5, -5, -5, -4, -4, -3, -3, -3, -2, -2, -1, -1, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5,
+    6, 6, 7, 7, 7, 8, 8, 9, 9, 9, 10, 10, 11, 11, 12, 12, 12, 12, 13, 13, 14, 14, 15, 15, 15, 16, 16, 16, 17, 17, 17,
+    18, 18, 19, 19, 19, 20, 20, 21, 21, 21, 22, 22, 23, 23, 24, 24, 24, 24,
+]
+JUST_RATIOS = [1, 16 / 15, 9 / 8, 6 / 5, 5 / 4, 4 / 3, 64 / 45, 3 / 2, 8 / 5, 5 / 3, 16 / 9, 15 / 8]
+FINE_ZERO, FINE_BIAS, FINE_CENTS = 63, 16, 100 / 63
+
+
+def carbon_lfo_rate(hz):
+    """The Carbon LFO Rate closest to hz: Carbon's table (slave 0x44A858) is 0.0001 + 18 (Rate / 127)^3"""
+    return min(127, round(127 * (max(hz - 0.0001, 0) / 18) ** (1 / 3)))
+
+
+def argon_mix_levels():
+    """(Level of Argon's Osc1, of its Osc2) for each Mix. Argon crossfades o1 + m (o2 - o1), m = Mix / 128 and 1 at
+    127 (setter ID 0x12), and Iron's Argon filters expect its levels, so these are the gains themselves."""
+    def level(gain): return min(range(128), key=lambda n: (abs(LEVEL_GAIN[n] - gain * 10000), n))
+    return [(level(1 - m), level(m)) for m in (1.0 if v == 127 else v / 128 for v in range(128))]
+
+
+def argon_lfo_rates():
+    """Iron's Rate for each of Argon's, Sync off, for LFO1 and LFO2. Argon's Hz (0x4400F4, 0x4401A4) is
+    0.02 + 32 x^3, with x = Rate * 32 / 4095 on LFO1 and Rate / 64 on LFO2"""
+    lfo1 = [carbon_lfo_rate(0.02 + 32 * (v * 32 / 4095) ** 3) for v in range(128)]
+    lfo2 = [carbon_lfo_rate(0.02 + 32 * (v / 64) ** 3) if v < LFO2_KEYED
+            else carbon_lfo_rate(LFO2_RATIOS[(v - LFO2_KEYED) // 4] * MIDDLE_C) for v in range(128)]
+    return lfo1, lfo2
+
+
+def argon_aeg_amount(v):
+    """Argon's AEG Amount (+0x1C) -> Carbon's. Argon (slave 0x431E70, 0x441E6C) takes u = v << 9, full from 126,
+    and its gain is ((u - 0x7FFF) / 0x7FFF)^2, 0 at 63; below that it inverts the envelope, which Carbon can't.
+    Carbon's gain is (v / 127)^2."""
+    if v >= 126 or v < 63:
+        return 127
+    return round(127 * max(v * 512 - AEG_ZERO, 0) / AEG_ZERO)
+
+
+def argon_oscmod():
+    """(XMod, XMod in Amp Mod) for each OscMod amount m: Argon's amount is m << 8, 0x7FFF from 124. Amp Mod is
+    XCore 0 at km / (1 - m + 2km), k = 0.4883 (NOTES.md, "Argon OscMod vs Carbon XCore")"""
+    def amount(v): return 1.0 if v >= 124 else v / 128
+    def amp(m): return 0.4883 * m / (1 - m + 2 * 0.4883 * m)
+    return [round(127 * amount(v)) for v in range(128)], [round(127 * amp(amount(v))) for v in range(128)]
+
+
+def just_ratio(semis):
+    octave, step = divmod(semis, 12)
+    return JUST_RATIOS[step] * 2.0 ** octave
+
+
+def tune_of(semis):
+    """The Tune in the middle of a semitone's Tunes"""
+    tunes = [t for t, s in enumerate(TUNE_SEMIS) if s == semis]
+    return tunes[(len(tunes) - 1) // 2]
+
+
+def import_pairs(data):
+    """Each destination's allowed sources as two bytes, from the app's table, with Iron's two destinations, which
+    take every source (see mod_pairs)"""
+    out = []
+    for row in range(N_MOD_DESTS + MOD_EXTRA_ROWS):
+        words = struct.unpack_from(f"<{MOD_ROW_WORDS}I", data, MOD_PAIRS - TEXT_VMADDR + 4 * MOD_ROW_WORDS * row) \
+            if row < N_MOD_DESTS else [1] * MOD_ROW_WORDS
+        bits = sum(1 << source for source, w in enumerate(words) if w)
+        out += [bits & 0xFF, bits >> 8]
+    return out
+
+
+def import_tables(data, iron_layout=True, argon=True):
+    """struct import_tab of glue/app_import.c, field by field: [(name, values)]"""
+    levels, argon_levels = mix_levels(), argon_mix_levels()
+    xmod, xmod_amp = argon_oscmod()
+    rate1, rate2 = argon_lfo_rates()
+    shapes = [next(e for e in reversed(ARGON_LFO_SHAPES) if e[0] <= v) for v in range(128)]
+    cents = [1200 * math.log2(just_ratio(s)) - 100 * s for s in TUNE_SEMIS]
+    return [
+        ("flags", [(FLAG_LAYOUT if iron_layout else 0) | (FLAG_ARGON if argon else 0)]),
+        ("level", [l1 for l1, _ in levels] + [l2 for _, l2 in levels]),
+        ("argon_level", [l1 for l1, _ in argon_levels] + [l2 for _, l2 in argon_levels]),
+        ("pairs", import_pairs(data)),
+        ("xmod", xmod), ("xmod_amp", xmod_amp),
+        ("rate", rate1 + rate2),
+        ("shape", [e[1] for e in shapes]), ("transform", [e[2] for e in shapes]),
+        ("aeg", [argon_aeg_amount(v) for v in range(128)]),
+        ("dest", [d & 0xFF for d in ARGON_DESTS]),
+        ("semis", [s + 24 for s in TUNE_SEMIS]),
+        ("tune", [tune_of(s) for s in range(-24, 25)]),
+        ("ratio_inverse", [tune_of(-s) for s in TUNE_SEMIS]),
+        ("ratio_fine", [round(c / FINE_CENTS) + FINE_BIAS for c in cents]),
+    ]
+
+
+def carbon_to_iron(rec):
+    """A stock Carbon record's Free Run and Cutoff Scaling in Iron's places, as the synth's am_convert"""
+    if rec[0x27] & 0x10:
+        return
+    if not rec[0x65] & 0x40 and rec[0x02] == 1:
+        rec[0x65] |= 0x40
+        rec[0x02] = 0
+    iron_layout_bytes(rec)
+
+
+def iron_layout_bytes(rec):
+    rec[0x27] = rec[0x27] & 7 | 0x10 | (8 if rec[0x63] else 0)
+    rec[0x63] = 0
+
+
+def add_mix_slots(slots, mix, dest):
+    def empty(s): return s[0] == 0x7F or s[1] == 0x7F
+    for m in mix:
+        free = next((s for s in slots if empty(s)), None)
+        if free is not None:
+            free[:] = [m[0], dest, max(0, 126 - m[2])]
+
+
+def pair_allowed(t, source, dest):
+    return dest < 61 and source < 12 and t["pairs"][2 * dest + (source >> 3)] >> (source & 7) & 1
+
+
+def convert_cobalt(rec, t):
+    iron_layout = t["flags"][0] & FLAG_LAYOUT
     for off in (0x31, 0x32):
         rec[off] = N_CARBON_CORES + min(rec[off], N_COBALT_ALGS - 1)
     rec[0x66], rec[0x67] = rec[0x09], rec[0x0A]
-    rec[0x09], rec[0x0A] = mix_levels()[rec[0x08] & 0x7F]
+    mix = rec[0x08] & 0x7F
+    rec[0x09], rec[0x0A] = t["level"][mix], t["level"][128 + mix]
     rec[0x08] = rec[0x65] = 0
     if iron_layout:                             # Cobalt's Free Run (+0x02, 0 / 1) -> +0x65 bit 6
         rec[0x65] = 0x40 if rec[0x02] else 0
         rec[0x02] = 0
-    t = min(rec[0x33], 30)
-    rec[0x33] = 34 + t if t < 4 else t - 4 if t < 6 else t + 2
+    f = min(rec[0x33], 30)
+    rec[0x33] = 34 + f if f < 4 else f - 4 if f < 6 else f + 2
     rec[0x63] = 1 if rec[0x63] >= 2 else 0
     def mode(v): return 0 if v < 42 else 1 if v < 84 else 2
     rec[0x28] = mode(rec[0x2A]) | mode(rec[0x2B]) << 2 | mode(rec[0x28]) << 4
@@ -1176,43 +1350,131 @@ def convert_cobalt_patch(dump, iron_layout=True):
             s[:] = EMPTY_SLOT
         elif s[1] > 15:
             s[1] += 3
-    for m in mix:
-        free = next((s for s in slots if empty(s)), None)
-        if free is not None:
-            free[:] = [m[0], 3, max(0, 126 - m[2])]
+        if not empty(s) and not pair_allowed(t, s[0], s[1]):
+            s[:] = EMPTY_SLOT
+    add_mix_slots(slots, mix, 3)
     rec[MOD_SLOTS:MOD_SLOTS + 24] = bytes(b for s in slots for b in s)
+    if iron_layout:
+        iron_layout_bytes(rec)
+
+
+def convert_argon(rec, t):
+    a = bytes(b & 0x7F for b in rec)
+    rec[:] = a
+    ratios = a[0x62] != 0
+    def bank_type(bank):
+        if bank == 127:
+            return TYPE_CLOCKED
+        return TYPE_PWM + bank - 123 if bank >= 123 else FIRST_BANK_TYPE + min(bank, 35)
+    slots = [list(a[MOD_SLOTS + 3 * i:MOD_SLOTS + 3 * i + 3]) for i in range(8)]
+    def empty(s): return s[0] == 0x7F or s[1] == 0x7F
+
+    mode = a[0x0B] >> 4
+    routed = any(not empty(s) and s[1] == ARGON_OSC_MOD for s in slots)
+    xcore = 0 if mode == 0 and a[0x09] == 0 and not routed else XCORES[mode]
+    rec[0x08] = (t["xmod_amp"] if mode == 2 else t["xmod"])[a[0x09]]
+
+    type1, type2 = bank_type(a[0x32]), bank_type(min(a[0x31], 35))
+    rec[0x31], rec[0x32] = type1 & 0x7F, type2 & 0x7F
+    rec[0x65] = xcore | (type1 >> 7) << 4 | (type2 >> 7) << 5 | (0x40 if a[0x63] else 0)
+    rec[0x06], rec[0x07] = a[0x07], a[0x06]
+    def param_b(w): return (min(w, 32) * 128 + 32) // 33
+    rec[0x66], rec[0x67] = param_b(a[0x5F]), param_b(a[0x5E])
+    rec[0x09], rec[0x0A] = t["argon_level"][128 + a[0x08]], t["argon_level"][a[0x08]]
+    rec[0x63] = a[0x0A]
+
+    def clamp(v): return max(0, min(127, v))
+    if ratios:
+        semis = t["semis"][a[0x03]] + t["semis"][a[0x14]] - 48
+        rec[0x03] = t["tune"][max(-24, min(24, semis)) + 24]
+        rec[0x04] = clamp(a[0x04] + a[0x15] - FINE_ZERO + t["ratio_fine"][a[0x14]] - FINE_BIAS)
+        rec[0x14] = t["ratio_inverse"][a[0x14]]
+        rec[0x15] = clamp(2 * FINE_ZERO - a[0x15])
+    else:
+        rec[0x03], rec[0x04], rec[0x14], rec[0x15] = a[0x14], a[0x15], a[0x03], a[0x04]
+
+    rec[0x33] = 38 + min(a[0x33], 7)
+    rec[0x1C] = t["aeg"][a[0x1C]]
+
+    sync1, sync2 = a[0x27] >= LFO_SYNC_ON, a[0x28] >= LFO_SYNC_ON and a[0x23] < LFO2_KEYED
+    rec[0x1A] = a[0x1A] if sync1 else t["rate"][a[0x1A]]
+    rec[0x23] = a[0x23] * 2 if sync2 else t["rate"][128 + a[0x23]]
+    rec[0x1D], rec[0x26] = t["shape"][a[0x1D]], t["shape"][a[0x26]]
+    rec[0x2A], rec[0x2B] = t["transform"][a[0x1D]], t["transform"][a[0x26]]
+    def mode_of(v): return 0 if v < 42 else 1 if v < 84 else 2
+    rec[0x28] = mode_of(a[0x2A]) | mode_of(a[0x2B]) << 2
+    rec[0x27] = int(sync1) | int(sync2) << 1 | (8 if a[0x65] >= 2 else 0) | 0x10 | (0x20 if ratios else 0)
+    rec[0x0B], rec[0x60], rec[0x61], rec[0x64] = 127, 30, 0, TRANSFORM_ZERO
+    rec[0x5E], rec[0x5F], rec[0x62] = a[0x60], a[0x61], a[0x64]
+
+    mix = []
+    for s in slots:
+        if empty(s):
+            s[:] = EMPTY_SLOT
+            continue
+        src, dst = s[0], s[1]
+        to = t["dest"][dst] if dst < len(t["dest"]) else DEST_CLEAR
+        if ratios and dst == ARGON_OSC2_PITCH:
+            to = DEST_CLEAR
+        if ratios and dst == ARGON_OSC1_PITCH:
+            to = 5
+        if src > ARGON_LAST_SOURCE or to == DEST_CLEAR:
+            s[:] = EMPTY_SLOT
+            continue
+        s[0] = src if src < 2 else src + 1
+        if to == DEST_MIX:                      # more Mix is more of Argon's Osc2, which is Iron's Osc1
+            s[1] = 3
+            mix.append(s)
+        else:
+            s[1] = to
+        if not pair_allowed(t, s[0], s[1]):
+            s[:] = EMPTY_SLOT
+    add_mix_slots(slots, mix, 4)
+    rec[MOD_SLOTS:MOD_SLOTS + 24] = bytes(b for s in slots for b in s)
+
+
+def convert_patch(dump, tables):
+    """What the glue does to a 137-byte patch dump, in Python (for checking the glue against). tables:
+    import_tables()"""
+    t = dict(tables)
+    d = bytearray(dump)
+    if len(d) != 137 or d[:4] != b"\xF0\x00\x21\x07" or d[5] != 2 or d[136] != 0xF7:
+        return d
+    rec = d[8:136]
+    if d[4] == CARBON_MODEL and t["flags"][0] & FLAG_LAYOUT:
+        carbon_to_iron(rec)
+    elif d[4] == COBALT_MODEL:
+        d[4] = CARBON_MODEL
+        convert_cobalt(rec, t)
+    elif d[4] == ARGON_MODEL and t["flags"][0] & FLAG_ARGON:
+        d[4] = CARBON_MODEL
+        convert_argon(rec, t)
     d[8:136] = rec
     return d
 
 
-def import_block(iron_layout=True):
-    """(bytes at IMPORT_AT, stub address): the Mix -> Level tables and the layout flag, the glue, then the
-    stub. The stub is called in place of the load at IMPORT_SITE, with the caller's x29. The glue may use
-    the caller-saved registers: none is live after the read's blr."""
+def import_block(base, data, iron_layout=True, argon=True):
+    """(bytes at base, stub address): the tables, the glue, then the stub. The stub is called in place of the load
+    at IMPORT_SITE, with the caller's x29. The glue may use the caller-saved registers: none is live after the
+    read's blr."""
     arm64_obj, glue = load_app_glue("app_import")
-    levels = mix_levels()
-    tables = bytes(l1 for l1, _ in levels) + bytes(l2 for _, l2 in levels) + bytes([int(iron_layout)])
+    tables = bytes(b for _, values in import_tables(data, iron_layout, argon) for b in values)
     tables += bytes(-len(tables) % 16)
-    text, addr = arm64_obj.link_object(glue, IMPORT_AT + len(tables), {"import_levels": IMPORT_AT})
+    text, addr = arm64_obj.link_object(glue, base + len(tables), {"import_tab": base})
     text += bytes(-len(text) % 4)
-    a = Asm(IMPORT_AT + len(tables) + len(text))
+    a = Asm(base + len(tables) + len(text))
     stub = a.pc
     a(sub_imm(0, 29, -IMPORT_BUF), stp_pre(29, 30, -0x10), add_imm(29, SP, 0))
-    a.b(addr["cobalt_import"], link=True)
+    a.b(addr["patch_import"], link=True)
     a(ldp_post(29, 30, 0x10), ldurb(8, 29, IMPORT_BUF), RET)
-    block = tables + text + a.code()
-    if IMPORT_AT + len(block) > TEXT_PAD[1]:
-        sys.exit("the import glue doesn't fit in __TEXT's padding")
-    return block, stub
+    return tables + text + a.code(), stub
 
 
-def import_patches(iron_layout=True):
-    block, stub = import_block(iron_layout)
+def import_patches(addr):
     return [
-        Patch("import-block", IMPORT_AT, bytes(len(block)), block, "Cobalt patch converter (__TEXT padding)"),
         Patch("import-hook", IMPORT_SITE, struct.pack("<I", ldurb(8, 29, IMPORT_BUF)),
-              struct.pack("<I", branch(IMPORT_SITE, stub, link=True)),
-              "Preset Manager import: Cobalt8 patch files converted to Carbon/Iron"),
+              struct.pack("<I", branch(IMPORT_SITE, addr["import-stub"], link=True)),
+              "Preset Manager import: Carbon, Cobalt8 and Argon8 patch files converted to Iron's format"),
     ]
 
 
@@ -1233,7 +1495,7 @@ def import_patches(iron_layout=True):
 #     Seq Bank button is hidden and its right-click menu (Export / Import) does nothing: Iron sends
 #     and receives the sequencer's data there, not the multis, and a received sequence would replace
 #     the multi in its slot.
-GLUE_SEG = "__IRON"                        # the glue segment: the multi's and the Argon features' glue
+GLUE_SEG = "__IRON"                        # the glue segment: the multi's, the Argon features' and the import's glue
 GLUE_SEG_SIZE = 0x8000
 MULTI_DATA = 0x102BFF000                   # __DATA after __common (0x102BFE4A8), up to 0x102C00000
 MULTI_GLOBALS = {"multi_vtables": MULTI_DATA, "multi_cache": MULTI_DATA + 0x200}
@@ -1370,6 +1632,9 @@ def glue_segment(data, base, feats, list_size):
     if feats & MOD_DEST_FEATURES:
         addr["mod-pairs"] = base + len(blob)
         blob += mod_pairs(data)
+    if "cobalt-import" in feats:
+        block, addr["import-stub"] = import_block(base + len(blob), data, "dump-layout" in feats, "argon-import" in feats)
+        blob += block + bytes(-len(block) % 16)
     lists_at = base + len(blob) if list_size else None
     if len(blob) + list_size > GLUE_SEG_SIZE:
         sys.exit("the glue doesn't fit in its segment")
@@ -1488,7 +1753,7 @@ def plan(data, feats, device_name=None, quiet=False):
     editor = cores or filters or "oscmod" in feats
     argon = feats & set(ARGON_FEATURES)
     seg_vm, addr, lists_at = None, {}, None
-    if "multi" in feats or argon:
+    if "multi" in feats or argon or "cobalt-import" in feats:
         list_size = 0
         if argon and editor:                    # the name lists' data goes in the segment
             names = filter_list_inits(data)[1] if filters else None
@@ -1512,7 +1777,7 @@ def plan(data, feats, device_name=None, quiet=False):
             off = seg_off + lists_at - seg_vm
             data[off:off + len(tail)] = tail
     if "cobalt-import" in feats:
-        patches += import_patches("dump-layout" in feats)
+        patches += import_patches(addr)
     return patches, seg_vm
 
 
@@ -1524,8 +1789,8 @@ FEATURES = [
     ("param-b", "Carbon editor: a Param B knob per oscillator (Iron with Param B over NRPN)", ("cobalt-cores",)),
     ("multi", "Carbon editor: the Sequencer panel becomes Iron's Multi panel (Iron with the multi "
               "over NRPN)", ()),
-    ("cobalt-import", "Carbon Preset Manager: import Cobalt8 patch files, converted to Iron's format",
-     ("cobalt-cores",)),
+    ("cobalt-import", "Carbon Preset Manager: import Cobalt8 patch files, converted to Iron's format, and "
+                      "put Carbon files in Iron's layout", ("cobalt-cores",)),
     ("dump-layout", "Carbon editor: patch dumps in Iron's 2026-11-04 layout (Distortion at +0x02, Free Run "
                     "and the type bits in XCore's byte)", ()),
     ("argon-cores", "Carbon editor: types 96-135 are Argon's banks, PWM and noises, with WavMod as Param B",
@@ -1535,6 +1800,8 @@ FEATURES = [
                       "graph, a Distortion knob and the Distortion mod destination", ("cobalt-filters", "dump-layout")),
     ("spread", "Carbon editor: a Spread knob and the Osc Spread mod destination", ("argon-cores",)),
     ("tune-mode", "Carbon editor: an Osc2 Tune Mode menu", ("argon-cores",)),
+    ("argon-import", "Carbon Preset Manager: import Argon8 patch files, converted to Iron's format",
+     ("cobalt-import", "oscmod", "argon-filters", "spread", "tune-mode")),
 ]
 
 

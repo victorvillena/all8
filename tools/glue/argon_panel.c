@@ -22,6 +22,10 @@
  *                Square Noise (whose square goes through it); Spread shows a number up to 63 and
  *                then the interval's name, 8 values each, as Argon's panel does (0x41CFE0); Osc2 Tune
  *                Mode shows Semitones or Ratios
+ *   ap_state_record 0x426370 with a null record (the answer to the editor's state request): its copy of
+ *                this panel's patch is put in a saved record's layout, so the editor gets what a patch
+ *                load gives it: Spread, Tune Mode, Cutoff Scaling and the types' bit 7 where a record
+ *                has them
  */
 #include <stdint.h>
 
@@ -40,12 +44,17 @@ typedef uint8_t u8;
 #define LAYOUT_BIT  0x10
 #define ID_TUNE_MODE 0xBF
 #define TUNE_MODE_BIT 0x20
+#define XCORE_BITS  0x0F
+#define TYPE1_HI_BIT 0x10                         /* +0x65 of a record: bit 7 of the types */
+#define TYPE2_HI_BIT 0x20
 #define FIRST_ARGON 96
 #define N_BANKS     36
 #define SQUARE_NOISE 135
 #define SPREAD_FIRST_INTERVAL 64
 
 extern volatile u8 ap_patch[128];                 /* 0x2000D528 */
+extern volatile u8 ap_spread_ram[1];              /* SPREAD_RAM */
+extern volatile u8 ap_tune_mode_ram[1];           /* TUNE_MODE_RAM */
 extern void ap_orig_send(int id, int value);
 extern void ap_orig_setter(int id, int value, int flag);
 extern void ap_orig_midi_out(int ch, int id, int value, int flags);
@@ -105,6 +114,17 @@ void ap_midi_out(int ch, int id, int value, int flags)
         value &= 0x7F;
     }
     ap_orig_midi_out(ch, id, value, flags);
+}
+
+/* r: the patch, each byte & 0x7F. This panel's +0x63 is Cutoff Scaling, its +0x27 the LFO Syncs alone, and
+ * +0x31 / +0x32 hold all 8 bits of the types. */
+void ap_state_record(u8 *r)
+{
+    r[0x27] = (u8)((r[0x27] & LFO_SYNC_BITS) | LAYOUT_BIT | (r[0x63] ? CUTOFF_SCALING_BIT : 0)
+                   | (ap_tune_mode_ram[0] ? TUNE_MODE_BIT : 0));
+    r[0x63] = ap_spread_ram[0] & 0x7F;
+    r[0x65] = (u8)((r[0x65] & (FREE_RUN_BIT | XCORE_BITS)) | (ap_patch[0x31] & 0x80 ? TYPE1_HI_BIT : 0)
+                   | (ap_patch[0x32] & 0x80 ? TYPE2_HI_BIT : 0));
 }
 
 void ap_format(int record, int value, char *out)

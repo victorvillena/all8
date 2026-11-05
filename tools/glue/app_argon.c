@@ -11,8 +11,8 @@
  * Distortion 36:17, and for a type above 127 36:15 / 36:16 (CC 6 = 1, CC 38 = bits 0-6) after the Core's
  * low bits. A record with +0x27 bit 4 keeps Cutoff Scaling in bit 3 of that byte: the copy has it back
  * at +0x63, with the LFO Syncs alone at +0x27. Such a record also holds Spread at +0x63 and Osc2 Tune Mode
- * in bit 5 of +0x27, sent as 36:18 and 36:19. Any other record has neither (stock patches, and the panel's
- * answer to the editor's state request), and they go out as 0.
+ * in bit 5 of +0x27, sent as 36:18 and 36:19. Any other record has neither (stock patches, and an older
+ * Iron's answer to the editor's state request), and they go out as 0.
  *
  * Types 96-135 (argon-cores). The Core menus list them (the name list stubs). A Core above 127 can't be
  * CC 62 / 63: argon_osc_listener sends it as NRPN 36:15 / 36:16 instead; argon_midi takes them from the

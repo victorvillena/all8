@@ -394,7 +394,7 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
   manual links and firmware update menus still point at Carbon8.
 - The features below are all built in unless turned off with `--no-<feature>` (`build -h` lists them), so the
   command stays the same as features are added. Turning off one that others need turns those off too, with a
-  note (`--no-cobalt-cores` also leaves out `param-b`, `cobalt-import` and `argon-cores`). They are for Iron: on a
+  note (`--no-cobalt-cores` also leaves out `param-b`, `cobalt-import`, `argon-cores` and `argon-import`). They are for Iron: on a
   firmware without them, the editor offers controls the synth doesn't have.
 - `cobalt-cores` makes the Carbon editor follow Iron's Cores 56–95 (Cobalt's 40 oscillators): the Core
   name, the Contour knob's label (Cobalt's Param A name, such as `Shape 1`) and the waveform, which the app draws
@@ -452,13 +452,38 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
   - with `dump-layout`, Cobalt's Free Run goes to bit 6 of XCore's byte, where Iron now keeps it, and
     Distortion is 0.
 
-  Carbon files import as before; Argon files are still refused. The converter is C glue
-  (`tools/glue/app_import.c`, compiled as `app_import.json`). The value mappings were read from the Cobalt 2.1
-  and Carbon 1.1 firmwares (see NOTES.md, "Patch files and their model"). Checked offline only (2026-10-31): in
-  an emulator the glue matches the tool's Python version of the conversion (`convert_cobalt_patch`) on the
-  sample patches in `patches/` and 2,000 random ones, and the converted values name the same filter, Cutoff
-  Scaling, LFO Modes and mod sources and destinations in Carbon's panel code as the originals do in Cobalt's.
-  Not yet tried with the synth.
+  With `dump-layout`, every imported patch is saved in Iron's layout, with Cutoff Scaling in +0x27 and its
+  layout bit set. A Carbon file gets the conversion the synth would otherwise do when the patch is loaded, so it
+  sounds the same; a file already in Iron's layout, such as an export from this app, is left alone. The converter
+  is C glue (`tools/glue/app_import.c`, compiled as `app_import.json`) in the `__IRON` segment. The value
+  mappings were read from the firmwares (see NOTES.md, "Patch files and their model"). Not yet tried with the
+  synth: see "Argon patch import" there for what was checked.
+- `argon-import` (needs `cobalt-import`, `oscmod`, `argon-filters`, `spread` and `tune-mode`) does the same for
+  Argon8 patch files (`F0 00 21 07 18 02 …`):
+  - the two oscillators swap, because Argon's OscMod changes Osc1 and Iron's XCore changes Osc2. Argon's Osc1 is
+    Iron's Osc2 everywhere: Bank, Wave, WavMod, Tune, Fine, and the mod destinations;
+  - Banks become types 96–131, and Osc2's PWM and noises 132–135. Wave is Contour, WavMod is Param B;
+  - Osc Mode becomes XCore: Phase Mod 6, Ring Mod and Amp Mod 0, Hard Sync 7, Wind Sync 8, Shaper 9, Inverter 10,
+    Sync RM 11, with the OscMod amount as XMod. A Phase Mod patch with no amount and no modulation of it gets
+    XCore 0, the same plain sum for less of the slave's time;
+  - Mix becomes the two Levels at the crossfade's own gains, so a patch keeps its balance and its loudness. Spread,
+    Osc2 Tune Mode, Distortion, Free Run, Vintage and Voice Width go to Iron's places;
+  - the filter is Type 38–45, with Morph as Warp. AEG Amount moves to Carbon's scale;
+  - the LFOs: each Rate moves to the value with the same Hz. LFO2's Rate 0–63 covers the whole range on Argon, so
+    it's doubled when synced. Argon's continuous Shape becomes the closest Carbon Shape and Transform;
+  - mod sources move up past LFO3, the destinations are renumbered and swapped, and Osc Mix becomes the two Levels
+    as for Cobalt.
+
+  Some of an Argon patch has no equivalent on Iron:
+  - LFO2 Rate 64 and above follows the note, up to audio rate (f/128 … f*2.5). Iron's LFOs stop at 18 Hz and
+    don't follow the note, so these are taken at middle C, and most become Iron's fastest rate;
+  - LFO1 and LFO2 faster than 18 Hz play at 18 Hz;
+  - a Retrig LFO starts a quarter cycle apart from Argon's on a sine, as Carbon's waves start at their lowest point;
+  - Osc Mix on a full mod matrix keeps only the Osc1 Level half;
+  - mod pairs Iron's panel doesn't allow are cleared (LFO1 > LFO1 Rate, LFO2 > LFO2 Rate, LFO1 or MEG > LFO2 Shape,
+    MEG > FEG Amount, LFO2 > Voice Glide: 43 slots over 1,213 patches);
+  - an AEG Amount below 0 inverts the envelope on Argon, which Carbon can't: it becomes the full amount;
+  - in Ratios, Tune sums past ±24 semitones lose an octave, and the tritone's interval is 20 cents out.
 - `dump-layout` reads patch dumps (`1D 02`: the synth's edit buffer on connecting and after every patch
   load) in Iron's layout from 2026-11-04: Distortion at +0x02, and in XCore's byte (+0x65) Free Run (bit 6)
   and bit 7 of each oscillator's type (bits 4 / 5), and Cutoff Scaling in the LFO Syncs' byte (+0x27 bit 3).
@@ -492,8 +517,9 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
 - `tune-mode` (needs `argon-cores`) adds an Osc2 **Tune Mode** menu, Semitones or Ratios, on Osc2's side
   (NRPN 36:19 both ways, also set from patch dumps).
 
-  Both show a patch's value once the synth loads a patch or you change them. On connecting they show 0 and
-  Semitones whatever the synth has, as the panel's answer to the app doesn't include them.
+  Both follow the synth on connecting, on a patch load and when you change them. Types above 127 and Osc1's Param B
+  are right on connecting too. All of that needs an Iron set from 2026-11-05 on: with an older one, Spread and Tune
+  Mode show 0 and Semitones on connecting, until a patch is loaded or they're changed.
 
   The glue for these features is `tools/glue/app_argon.c` (compiled as `app_argon.json`), in the
   added segment. Checked offline only (2026-11-04): the copy builds and is signed, and in an emulator, with

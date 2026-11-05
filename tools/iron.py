@@ -108,7 +108,8 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           with cases of its own in the ID switches; Patch+Level1 turns it, and ap_format names the intervals.
           Osc2 Tune Mode comes out of ID 0x34 the same way into a RAM byte of its own (TUNE_MODE_RAM).
           Argon (tools/glue/argon_panel.c): the panel keeps 8-bit types; hooks on the queue to the
-          master, the setter, MIDI out and the value text convert them (see the glue).
+          master, the setter, MIDI out and the value text convert them (see the glue). The answer to the
+          editor's state request is put in a saved record's layout, with Spread and Osc2 Tune Mode.
 
 Multi (replaces the sequencer; leave it out with --no-multi). Details in NOTES.md, "Multi":
   A multi puts patch A on slave 1 (voices 0, 2, 4, 6) and patch B on slave 2 (voices 1, 3, 5, 7), with
@@ -1649,6 +1650,10 @@ class CarbonPanel:
     XMOD_RECORD, OSC_GROUP = 4, 3
     SPREAD_RAM = 0x2001FFF0                # Spread: +0x63 of this panel's copy is Cutoff Scaling (old heap top, free)
     TUNE_MODE_RAM = 0x2001FFF1             # Osc2 Tune Mode: this panel's +0x27 keeps only the Syncs
+    # 0x426370(record, bank, slot, flags) sends a patch dump; a null record (only the editor's state request,
+    # 0x4304AE) copies this panel's patch & 0x7F to sp + 4, then add r4,sp,#4 ; b DUMP_SEND here
+    DUMP_NULL_DONE = 0x426452
+    DUMP_SEND = 0x426382
     FREE_RUN_KNOB = 0x435FF6               # knob handler, Patch+XMod: ldrb.w r9,[r2,#2] (Free Run), then ID 0xC3
     XCORE_KNOB = 0x436972                  # knob handler, XCore: ldrb.w r9,[r3,#0x65]
     # knob handler 0x435DE0: one case per knob loads r9 = value, r0 = max, r10 = ID, then goes to KNOB_SET
@@ -1946,7 +1951,8 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     glue = load_glue("argon_panel")
     externs = {"ap_patch": P.PATCH, "ap_wavmod_names": wavmod_names, "ap_param_b_records": b_records,
                "ap_orig_send": send_tramp | 1, "ap_spread_names": spread_names, "ap_spread_record": spread_record,
-               "ap_tune_mode_names": tune_mode_names, "ap_tune_mode_record": tune_mode_record}
+               "ap_tune_mode_names": tune_mode_names, "ap_tune_mode_record": tune_mode_record,
+               "ap_spread_ram": P.SPREAD_RAM, "ap_tune_mode_ram": P.TUNE_MODE_RAM}
     hooks = {"setter": (P.SETTER, "2de9f043", "ap_setter", "ap_orig_setter"),
              "midi_out": (P.MIDI_OUT, "2de9f043", "ap_midi_out", "ap_orig_midi_out"),
              "format": (P.FORMAT, "70b50b46", "ap_format", "ap_orig_format")}
@@ -1969,6 +1975,19 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     put(img, func, thumb.enc_b_w(func, asyms["ap_send"] & ~1))
     hooked[func] = asyms["ap_send"] | 1
     syms.update(argon_glue=asyms, argon_send_tramp=send_tramp)
+
+    # the answer to the editor's state request goes in a saved record's layout (ap_state_record)
+    a = P.DUMP_NULL_DONE
+    expect(img, a, "01ac95e7", "patch dump: end of the null record's copy")   # add r4,sp,#4 ; b DUMP_SEND
+    check(a + 6 - 0xD6 == P.DUMP_SEND, "patch dump: b DUMP_SEND")
+    s = Asm((at + 15) & ~15)
+    s.h(0xA801)                                           # add r0,sp,#4
+    s.bl(asyms["ap_state_record"])
+    s.h(0xAC01)                                           # add r4,sp,#4
+    s.b(P.DUMP_SEND)
+    stub_at = emit(s.assemble(), 16)
+    put(img, a, thumb.enc_b_w(a, stub_at))
+    syms["state_record"] = stub_at
 
     # multi glue: trampolines, then the glue (its init runs at boot, below)
     if multi:
@@ -2205,6 +2224,10 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     check(img[P.OFFSET_TO_ID + OFF_DIST - BASE] == ID_FREE_RUN and img[P.OFFSET_TO_ID + 0x65 - BASE] == ID_XCORE,
           "panel offset -> ID table")
     img[P.OFFSET_TO_ID + OFF_DIST - BASE] = ID_DIST
+    # and +0x66 as Osc1's Param B, as on the slaves and the master (+0x67 is 0xB7 already)
+    check(img[P.OFFSET_TO_ID + OFF_PARAM_B[0] - BASE] == 0 and img[P.OFFSET_TO_ID + OFF_PARAM_B[1] - BASE] == ID_PARAM_B[1],
+          "panel offset -> ID table: Param B")
+    img[P.OFFSET_TO_ID + OFF_PARAM_B[0] - BASE] = ID_PARAM_B[0]
     # Cutoff Scaling comes with the LFO Syncs' byte (ap_setter); it stays at +0x63 of the panel's copy, and a
     # record's +0x63 is Spread, which goes to SPREAD_RAM
     check(img[P.OFFSET_TO_ID + OFF_SPREAD - BASE] == ID_CUTOFF_SCALING, "panel offset -> ID table: +0x63")

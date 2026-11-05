@@ -175,9 +175,9 @@ field: `min` is the bit position. The ID → offset mapping comes from each mast
 | +08 | Mix (0x12) | Mix (0x12) | XMod (0x12) |
 | **+09, +0A** | OscMod, Spread (0x13/0x14, shared) | **Osc1/2 Param B** (0x13/0x14) | Osc1/2 Level (0x13/0x14) |
 | +0B | Osc Mode (0x15, 0–112) | LFO3 Depth (0x0D) | LFO3 Depth (0x0D) |
-| +0C–+16 | AEG ADSR, FEG ADSR, Osc2 Tune/Fine, AEG Amount | = | = |
+| +0C–+16 | FEG ADSR, AEG ADSR, Osc2 Tune/Fine, FEG Amount | = | = |
 | +17–+19 | Filter Morph / Cutoff / Reso (0x21–0x23) | = | Warp / Cutoff / Reso |
-| +1A–+26 | LFO1 Rate, Depth, FEG Amt, LFO1 Shape (+1D), Octave, MEG ADSR, LFO2 Rate, Depth, MEG Amt, LFO2 Shape (+26) | = (shape max 108) | = (shape max 126) |
+| +1A–+26 | LFO1 Rate, Depth, AEG Amt, LFO1 Shape (+1D), Octave, MEG ADSR, LFO2 Rate, Depth, MEG Amt, LFO2 Shape (+26) | = (shape max 108) | = (shape max 126) |
 | +27 | LFO1 Sync (0x34) | LFO1/2/3 Sync, bits 0/1/2 (0x34) | same as Cobalt |
 | +28 | LFO2 Sync (0x36) | LFO3 Mode (0x36, 0–84) | LFO1/2/3 Mode, 2 bits each at bits 0/2/4 (0x36) |
 | +29 | FX Clock Sync (0x37) | = | = |
@@ -1375,8 +1375,8 @@ instruction Phase Mod on Square Noise may already be near it. A late block there
 - With Spread on, silent voices stop their phases and Drift, so Free Run's oscillators don't run on between notes
   (inaudible in one voice; the voices' relation to each other differs from Spread 0).
 - Param B and Spread aren't randomised by Randomise Patch. The sequencer's lanes can't record it.
-- The waveform display shows the first instance. The patched MODALapp has Spread and destination 60 (`spread`), but
-  shows 0 on connecting: see "Carbon editor: Spread and Osc2 Tune Mode".
+- The waveform display shows the first instance. The patched MODALapp has Spread and destination 60 (`spread`): see
+  "Carbon editor: Spread and Osc2 Tune Mode".
 
 **Found on the way, not Spread's, both fixed.**
 - **Going from an Argon type to a Carbon Core without a note-on could crash the slave.** Argon banks, Sine Noise and
@@ -1473,8 +1473,8 @@ has to be tested through `0x42B800` with the bytes the master actually sends.
   aren't cycles.
 
 **Limits.** Going back to an older Iron or stock Carbon, a patch in Ratios plays as Semitones: its Tune2 then means
-semitones. The patched MODALapp has it (`tune-mode`), but shows Semitones on connecting: see "Carbon editor: Spread and
-Osc2 Tune Mode". Argon patches aren't imported, so nothing maps Argon's +0x62 yet.
+semitones. The patched MODALapp has it (`tune-mode`): see "Carbon editor: Spread and
+Osc2 Tune Mode". The Argon import maps Argon's +0x62: see "Argon patch import".
 
 ### Freeing +0x63 (2026-11-04)
 
@@ -1512,8 +1512,8 @@ This means Spread needs another home in those two copies (a glue variable on the
   0x204115C4), then returns the Syncs alone. Offset → ID table: +0x63 → 0.
 - *Panel.* `ap_setter`, ID 0x34 with flag 1: the same split. Offset → ID table: +0x63 → 0.
 - *App.* `argon_dump`: with the layout bit, its copy gets Cutoff Scaling back at +0x63 and the Syncs alone at
-  +0x27. Otherwise the record is decoded as before, so old files still load. The Cobalt import still writes
-  Cutoff Scaling at +0x63 with the bit clear, and the synth converts it on load.
+  +0x27. Otherwise the record is decoded as before, so old files still load. The patch import writes the new
+  layout itself: see "Argon patch import".
 
 **Master readers left alone.** The other +0x63 and +0x27 readers can't get these IDs:
 - 0x4139A8, 0x43D406, 0x43F2EA, 0x43FABE, 0x4317B6, 0x432466: sequencer parameter lanes. 0x34 and 0xC5 have
@@ -2651,8 +2651,8 @@ It puts the new name, followed by a copy of "CA8", in the zero padding at the en
 - Cobalt 2.1 slave Mix (0x439D40): m = Mix · (1/127), Mix ≥ 126 → 1.0; the voice is `o1 + m·(o2 − o1)`.
 - Carbon 1.1 slave Level (0x41F3FC): Level · (1/127) (0x41F214) plus mod, × 255, linear interpolation in the
   256-float curve 0x452298 (≈ cubic: index 128 ≈ 0.12); values ≥ 1.0 give 0.99006 (0x41F20C).
-- Conversion: hook 0x1009E1574 → stub → glue `cobalt_import` (tools/glue/app_import.c) at the end of __TEXT's
-  padding. Model → 0x1D; Alg +0x31/+0x32 → Core 56 + Alg (Alg clamped to 39); Param B +0x09/+0x0A →
+- Conversion: hook 0x1009E1574 → stub → glue `patch_import` (tools/glue/app_import.c) in the `__IRON` segment.
+  Model → 0x1D; Alg +0x31/+0x32 → Core 56 + Alg (Alg clamped to 39); Param B +0x09/+0x0A →
   +0x66/+0x67; Mix → Level1/Level2 = the Levels whose gains are closest to min(1, 2(1 − m)) and min(1, 2m) of
   full (so Mix 63/64 → 127/127, Mix 0 → 127/0, Mix 108 → 84/127); XMod +0x08 = XCore +0x65 = 0. The rest below.
 - How the mappings were found: value names from each panel's value-to-text routine (Cobalt 0x41C888, Carbon
@@ -2756,8 +2756,8 @@ from 128 to 160 pointers (136 types).
   Layout: the two grid layout calls (0x1009817A8 small, 0x100981BB4 desktop; `this` at [x29 − 0x40])
   go through stubs that add the knob's cell, lay out, and set the graph's bounds to the plotter's; the
   Type / Cutoff Scaling grid_add calls get new cells.
-- **cobalt-import**: with dump-layout, Free Run (Cobalt +0x02) → +0x65 bit 6 and +0x02 = 0 (a flag byte
-  after the Level tables, `import_levels[256]`).
+- **cobalt-import**: with dump-layout, Free Run (Cobalt +0x02) → +0x65 bit 6 and +0x02 = 0, and Cutoff Scaling →
+  +0x27 bit 3 with the layout bit (`import_tab.flags`).
 
 Filter section grid (resized 0x100981524; cells row, column, width, height). Small screens, 36 rows × 16
 columns: title (0, 0, 14, 4), plotter (5, 2, 12, 6), Type (12, 4, 8, 4) → (12, 1, 8, 4), Cutoff (17, 1, 7, 9),
@@ -2780,18 +2780,12 @@ applies, the copy builds and signs. In unicorn (the patched binary mapped, the a
 calls stubbed; script kept outside the repo): the dump decode (copy and NRPNs), the waveform modes and
 WavMod, the Core listener and NRPN in, the name lists from real list sites (136 / 136 / 12 / 46 names), the
 Param B titles, the knob (create, send 36:17, receive, delete), the Argon graph (fields, type, show / hide),
-the layout cells, the router and the renderer stubs, and the Cobalt import against `convert_cobalt_patch`
+the layout cells, the router and the renderer stubs, and the Cobalt import against the tool's Python version
 (300 random patches). Not checked: launching the copy, how the knob, the moved menus and the Argon graph
 look, and anything with the synth.
 
-Still open: Argon8 patch import (model 0x18), mapped as below; the Warp knob titled "Morph" on Types 34–45;
-WavMod value names on the Param B knob; greying out Distortion on Types 0–37.
-- Argon's layout: the table under "Patch storage". Swap Osc1 and Osc2 (Argon's OscMod changes Osc1, Iron's
-  XCore changes Osc2); OscMod amount → XMod; Ring Mod / Amp Mod → XCore 0.
-- Types: banks → 96–131, with bit 7 in +0x65 bits 4/5; Argon's Osc2 extras → 132–135. Wave → Contour,
-  WavMod → Param B (33 values onto 0–127), Mix → the two Levels (as for Cobalt).
-- Filter: Type + 38, Morph → Warp, Distortion stays at +0x02 (Iron applies Argon's scaling).
-- Not mapped yet: Argon has two LFOs and its own mod destination list.
+Still open: the Warp knob titled "Morph" on Types 34–45; WavMod value names on the Param B knob; greying out
+Distortion on Types 0–37.
 
 ### Carbon editor: Spread and Osc2 Tune Mode (`spread`, `tune-mode`, checked offline only, 2026-11-05)
 
@@ -2799,18 +2793,33 @@ WavMod value names on the Param B knob; greying out Distortion on Types 0–37.
 - *Patch load:* the master sends its edit buffer, packed by 0x42F878 (a byte copy, `& 0x7F`), and the panel forwards it
   to USB raw (0x430EBC, 0x425254 with flag 1) while an editor is connected. It has the layout bit, Spread at +0x63, Tune
   Mode in bit 5 of +0x27 and the types' bit 7 in +0x65.
-- *Connecting:* the panel answers `64 01 03` (0x4304AE) with 0x426370(0, 0, 0, 1), which sends **the panel's own copy**,
-  `& 0x7F`. That copy has no layout bit, Cutoff Scaling at +0x63, the Syncs alone at +0x27, and neither Spread nor Tune
-  Mode, which are RAM bytes (SPREAD_RAM, TUNE_MODE_RAM). No NRPN follows for them. The types' bit 7 is lost the same way
-  (+0x31 / +0x32 are masked and the panel's +0x65 keeps only XCore and Free Run), so on connecting a type above 127 shows
-  as its low 7 bits, despite `dump-layout`.
+- *Connecting:* the panel answers `64 01 03` (0x4304AE) with 0x426370(0, 0, 0, 1). A null record makes it copy **the
+  panel's own patch**, `& 0x7F`, to its stack. That copy has Cutoff Scaling at +0x63, the Syncs alone at +0x27, the
+  types' bit 7 at +0x31 / +0x32 (so masked away), and neither Spread nor Tune Mode, which are RAM bytes (SPREAD_RAM,
+  TUNE_MODE_RAM). Until 2026-11-05 it went out like that, so on connecting Spread showed 0, Tune Mode Semitones, and a
+  type above 127 its low 7 bits.
 
-So `argon_dump` reads Spread and Tune Mode from layout records and sends 0 for any other, which keeps the controls from
-holding the last patch's values. **On connecting they show 0 and Semitones whatever the synth has.** The master has no
-request that sends the edit buffer without side effects: of its `1D` commands, those read all apply or re-init a patch
-(not all of the ~60 were read). The fix would be in the panel: 0x426370 is called with a null record only from the state
-request (literal 0x430708), so a hook could pass it a record built in the saved layout from the panel's copy and the two
-RAM bytes. `argon_dump` would need no change, and types above 127 would be right too.
+**The fix is on the panel** (`ap_state_record`, `iron.py`): the master has no request that sends the edit buffer without
+side effects (of its `1D` commands, those read all apply or re-init a patch; not all of the ~60 were read). A stub
+replaces the end of the null branch (`add r4,sp,#4 ; b 0x426382` at 0x426452) and fixes the stack copy in place, so
+no second buffer is needed: +0x27 gets the Syncs, Cutoff Scaling, the layout bit and Tune Mode, +0x63 Spread, and +0x65
+the types' bit 7 beside XCore and Free Run. The panel's own copy isn't touched. Only the state request passes a null
+record (the other caller, 0x428DD4, forwards a received record). `argon_dump` needed no change, and still sends 0 for
+Spread and Tune Mode on a record without the layout bit, which is what an older Iron answers. The stock app reads a
+connect dump as wrongly as it already read a patch load's.
+
+**Osc1's Param B.** The panel's offset → ID table never got ID 0xB4 at +0x66, though the slaves' and the master's did, so a
+patch load left the panel's Param B 1 at its last value, on its display and in this answer. It has it now.
+
+**Checked** (unicorn, `test_state_record.py`, scratchpad, kept outside the repo; both builds): the panel booted through
+its reset handler, a record loaded through the real receive 0x428D34, edits through the real setter, then
+0x426370(0, 0, 0, 1) called directly (not through the 0x4304AE handler). Distortion, +0x27, the types, Spread, +0x65 and
+both Param Bs come back as sent, from four records, edits on all of them and the two real Carbon patches in `patches/`;
+a record passed in goes out untouched. The answers through the real `argon_dump` give the right NRPNs. Against the
+previous build, over 202 records (those two and 200 random), the answer differs only at +0x27, +0x63, +0x65 and +0x66. The
+previous build fails this test on those fields. Some bytes aren't kept on either build, so they are unrelated to this:
++0x5F (Linked Sequence, 127 reads 100) on a real patch, and +0x2D, +0x3A, +0x42, +0x49 on random records only (a real
+patch's +0x42 of 9 survives; why random ones don't wasn't traced). Not on hardware.
 
 **Spread knob.** The Argon editor's own (setup at 0x1006E9F74): ArgonRotaryTextSlider, 0x250 bytes, make_unique 0x1000DF3F0,
 a juce::Slider at +0, title Label +0x1C0, value Label +0x1C8, value texts in a map at +0x220 (0x100679BC8(slider, value,
@@ -2849,6 +2858,103 @@ list; the table's rows and references. The bytes the glue sends, through Iron's 
 ran for 8 seconds with no crash report, with no synth connected; the build with Distortion hasn't been started. **Not
 checked:** the real knob and menu classes in the Carbon editor (it's only built once a synth connects), the Dest menus
 with the new items, how they look, and anything with the synth.
+
+### Argon patch import (`argon-import`, and every file into Iron's layout, 2026-11-05)
+
+Status: checked in emulation only, **not with the synth or in the running app**. The Preset Manager's import needs a
+synth connected.
+
+**Iron's layout for every model.** `patch_import` (`tools/glue/app_import.c`, Python `convert_patch`) is the hook's
+entry now, and picks a converter by the model byte. The converted record has the layout bit, so the synth's `am_apply` leaves it alone. With Argon's tables it
+doesn't fit in `__TEXT`'s 0x600 bytes, so block and stub moved to `__IRON`, which `cobalt-import` now creates if nothing
+else does.
+- *Carbon:* `am_convert`, in the app. A record with the layout bit is left alone: only a file that says it's Iron's can be
+  told from a stock one, so a record from an Iron older than the layout bit is read as stock, as the synth does.
+- *Cobalt:* as before, plus Cutoff Scaling → +0x27 and the layout bit.
+
+**What the Argon firmware says.** The panels' value-to-text code, run on every value of every ID (booted to get `.data`),
+agrees between Argon and Carbon except for the IDs below. The rest of a record (EGs, Arp, FX, Voice Mode, Glide, Octave,
+Pitch Bend, the depth bytes +0x50–0x5C) is copied. Corrections to what was assumed before:
+- **Osc2 Tune is +0x14, Fine +0x15** (offset → ID table).
+- **+0x1C is AEG Amount** (dest → ID: 31 → 0x33), and +0x16 FEG Amount; the ADSRs are FEG at +0x0C, AEG at +0x10. The
+  panel shows Argon's as −63..64 and Carbon's as 0..127. Argon (0x441E6C, 0x431E70): u = v << 9, 0xFFFF from 126, smoothed;
+  above 0x7FFF the gain is ((u − 0x7FFF) / 0x7FFF)², below it the envelope is inverted, with 1 − x². Carbon: (v / 127)². So
+  v' = 127 (u − 0x7FFF) / 0x7FFF. Two MPE patches are below 63; they get 127.
+- **LFO Rate isn't Carbon's curve.** Argon (0x4400F4): 0.02 + 32 (v · 32 / 4095)³ Hz, up to 31 Hz. Carbon's table 0x44A858
+  is 0.0001 + 18 (v / 127)³, within 0.003 octaves. Each Rate goes to the nearest Hz, within 0.15 octaves below 18 Hz (the
+  slowest are the coarsest); copied, 4 Hz would have played at 2.3 Hz.
+- **LFO2 Rate is two ranges** (0x4401A4). 0–63 is the whole curve at x = v / 64, and synced it's division v / 3 where LFO1's is
+  v / 6, so Iron's is 2v. Copied, 4 Hz would have played at 0.29 Hz. From 64, Sync or not, it's the voice's pitch × ratio
+  0x47B248, four Rates each: 1/128, 1/64, 1/32, 1/16, 1/8, 3/16, 1/4, 3/8, 1/2, 3/4, 1, 5/4, 4/3, 3/2, 2, 5/2. 176 of 1,213 patches
+  use this with LFO2 routed. Iron can't do it. They're taken at middle C with Sync off, so from f/8 up they're 18 Hz.
+- **LFO Shape is continuous** (0–127; generators 0x41155C, 0x411D4C): Shape << 7 picks a pair by >> 12, crossfaded by the rest:
+  tables 0x451FEC sine, 0x454FEC a fatter sine, 0x44F3EC falling ramp, 0x4523EC square, then the square against a slewed
+  S&H, all S&H from 125. It isn't Cobalt's 7 waveforms. Carbon's generator 0x41DBE0 was run for 13 Shapes × 64 Transforms at
+  an exact 1024-sample cycle and fitted, phase aside: `ARGON_LFO_SHAPES`, RMS 0.014 at Shape 0, 0.1 on average, worst 0.21 at 79 (the
+  ramp-to-square crossfade). From 112 it's S+H Ramped. The fit is for the unmodulated wave: a mod slot on Shape steps through
+  Carbon's Shapes.
+- **Sync** is a byte each, on from 64 (+0x27, +0x28). Bank 2's 36–122 play bank 35, 123–126 are the extras, and 127 is Clocked
+  Noise (setter case 0x3F; 5 patches have it, and the panel shows nothing).
+- **Sources** skip LFO3. **Destinations:** 3 is Global Pitch, 4 Osc2 Pitch, 5 Osc Mod Amt and 33 Osc1 Pitch, unlike Carbon's. See
+  `ARGON_DESTS`.
+
+**Oscillators.** Swapped, as "Argon OscMod on Iron" worked out. Mix: not as for Cobalt, whose "both full when centred" came out 6 dB
+loud, with the wrong balance, in the renders below. Argon's crossfade is m = Mix / 128 (1 at 127), and the Levels are those
+with gains 1 − m and m, as "Argon OscMod vs Carbon XCore" derived. Iron's Argon filters expect those levels too. Mod slots on
+Mix: Osc1 Level at the slot's depth, Osc2 Level at the opposite depth in a free slot (175 patches have no free slot and keep only
+the first half). XMod = 127 m with Argon's amount m (1 from 124); Amp Mod km / (1 − m + 2km). Phase Mod with amount 0 and no slot on
+Osc Mod Amt, 195 patches, gets XCore 0: Phase Mod 0 is a plain sum and costs about 27% more of the block, which
+matters for the block deadline (see "Spread and the block deadline").
+
+**Ratios.** Iron's Osc2 follows Iron's Osc1, but it's Argon's Osc2 that follows, and that's Iron's Osc1. So Iron's Osc1 takes the upper
+pitch, Tune(Tune1 + Tune2's semitones), with Fine1 + Fine2 + the just interval's distance from the semitones, and Iron's Osc2 the
+inverse ratio with 126 − Fine2. A slot on Osc1 Pitch goes to Iron's Osc1, which moves both, and one on Osc2 Pitch, which Argon ignores in
+Ratios, is cleared. `ratio` (0x45BEF0) is the just version of each Tune's semitones, up to 15.6 cents from them.
+
+**Mod pairs.** Argon allows 7 pairs Carbon's table doesn't: LFO1 > LFO1 Rate, LFO2 > LFO2 Rate, LFO1 and MEG > LFO2 Shape, MEG > FEG
+Amount, LFO1 and LFO2 > Voice Glide. They're cleared (43 slots in 1,213 patches), as is one Cobalt slot in 924, LFO1 > LFO2 Shape. The
+glue reads the pairs from a copy of the app's table 0x101B67AE4, which equals the panel's, slave's and master's.
+
+**Checked** (scratchpad, kept outside the repo). Corpus: 1,213 Argon, 924 Cobalt and 300 Carbon distinct files from the user's
+libraries.
+- *Glue against `convert_patch`:* entered through the real hook at 0x1009E1574 in the patched binary, 8,441 dumps per build (the
+  corpus; random records; random bytes with the top bit set; three bad headers, left alone), with all features, without
+  `argon-import`, and without `dump-layout` and what needs it: identical. The stub keeps x29 and sp and returns the first byte in w8.
+- *Names, against the firmwares:* every converted record through Iron's real panel code against the original through Argon's or
+  Cobalt's: oscillator types, filter, XCore, Tune, Fine, LFO Modes, and all mod slots by source and destination name. No
+  differences, and no slot Iron's panel forbids, no duplicate pairs, no byte above 127.
+- *Carbon against the real `am_convert`:* 300 factory patches through Iron's master apply 0x440980, raw and imported: same record, edit
+  buffer and sends.
+- *Master:* 164 Argon and 80 Cobalt records apply to the end and aren't rewritten; the edit buffer holds the same slots (the master
+  closes gaps, so 2 of 120 Argon and 29 of 120 Cobalt records change order, and none loses one).
+- *Audio, the oscillator section:* real patches with their mod slots, Drift, Vintage, Spread and Tune taken out, banks only, Osc1 at
+  110 Hz and Osc2 at 165. The original through Argon's own renderers (0x41F6CC …, with its mip builder 0x41AA48 and the WavMod bytes), the
+  converted record through patch receive 0x42B8A8 and Iron's block 0x41EF38. Harmonic magnitudes up to 5 kHz, after one overall gain: 56
+  patches, 7 per Osc Mode, with an OscMod amount except where Ring and Amp Mod have none. Median error 1.25%, 51 under 5%, 55 under 10%, per
+  mode at most 14.4% (Phase Mod), 1.4% (Ring), 1.3% (Amp), 7.3% (Hard Sync), 2.7% (Wind Sync), 1.6% (Shaper), 5.6% (Inverter), 6.4% (Sync
+  RM). Level within 0.31 dB in all of them. Control: the same record with the two pitches exchanged, median 70–97% per mode. It can't see
+  a swap where the oscillators nearly match (3.3% at the lowest), so it says little on those patches.
+  Set the pitches before XCore goes on: a synced Osc2 runs at ratio × its pitch, and calibrating it afterwards gave a false 99.9%.
+- *Ratios, through master and slave:* the record through 0x440980, its edit buffer through patch receive 0x42B8A8, pitch at the
+  setup's end (0x412696). The 4 real patches: intervals within 0.3 cents, pitches within 0.3. 10 made up: within 2.3 cents, except as
+  under Limits. Clearing the Tune Mode bit moves Osc2 (219.7 → 146.8 Hz), so the bit reaches the slave.
+- *Build:* the 120 distinct feature sets from turning off up to 3 features plan and apply, and all sites are stock. A full build signs and verifies, and its `__IRON` and hook are byte for byte what these tests ran. The copy wasn't started.
+
+**Not checked.** The import in the running app, with the synth. Filters, envelopes, FX and mod depths weren't rendered against Argon's:
+the depth bytes are copied on the strength of the panels' text and the code's shape (LFO Depth: bipolar around 0x7FFF, cubed, on both).
+AEG Amount is from reading the code. PWM and the noises were checked by name only, and Spread by its byte. Argon's filter cost and
+OscMod together on the block deadline weren't measured per patch.
+
+**Limits.**
+- LFO2 from Rate 64 is audio-rate on Argon: Iron's patch has a slow LFO there, so FM-like sounds from it lose that character.
+- LFO1 and LFO2 above 18 Hz play at 18 Hz (22 of LFO1's Rates).
+- Carbon's waves start at their lowest point, so a Retrig sine starts a quarter cycle from Argon's.
+- LFO Shape as a mod destination steps through Carbon's Shapes.
+- In Ratios, Tune1 + Tune2 past ±24 semitones keeps the interval and loses the octave, and the tritone's inverse isn't in the table (20
+  cents). None of the 4 real patches does either.
+- Phase Mod at high depth on bright waves differs most (about 14% in the renders), as in "Argon OscMod on Iron": both alias.
+- Cobalt keeps its Level mapping. It isn't its crossfade either (Mix 108 gives −10.5 dB where Cobalt has −15), so the same fix would
+  apply, but it's unchanged here.
 
 **Findings** (stock 3.0 (51) arm64; what the glue relies on):
 
