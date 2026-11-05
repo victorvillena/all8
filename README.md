@@ -370,12 +370,13 @@ copy of the app that accepts Carbon firmware on all three variants. The stock ap
 # Check that the installed app is the known version (MODALapp 3.0, build 51)
 python3 tools/modalapp_patch_macos.py check
 
-# For Iron: ~/Applications/MODALapp Custom.app, showing the synth under the name on the set's boot
-# screen (here IRON8), with every feature below
-python3 tools/modalapp_patch_macos.py build --set iron/
+# For Iron: ~/Applications/MODALapp Custom.app, with every feature below. A synth running Iron shows as
+# IRON8 (IRON8M, IRON8X on those units), any other Carbon-based firmware as CARBON8
+python3 tools/modalapp_patch_macos.py build
 
-# ...or under any name (without either, the app says CARBON8)
+# ...or call Iron something else, or what a set's boot screen says
 python3 tools/modalapp_patch_macos.py build --device-name "IRON 8"
+python3 tools/modalapp_patch_macos.py build --set iron/
 
 # Leave features out with --no-<feature>, e.g. for an Iron from before 2026-11-04 (no Argon types,
 # OscMod, Argon filters or Distortion; Free Run still at patch +0x02)
@@ -388,10 +389,17 @@ python3 tools/modalapp_patch_macos.py build --no-cobalt-cores --no-cobalt-filter
 python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.app" --name "MODALapp Iron" --force
 ```
 
-- `--set` reads the name and suffix that [`boot_screen.py`](#toolsboot_screenpy-boot-screen-name) put on the set's
-  panel, so the app shows the same name as the synth (`IRON` + `8`). The set must be Carbon-based. A suffix
-  left as stock counts as `8`, as the app also says CARBON8 on 8M and 8X units. `--device-name` takes the text
-  directly (printable ASCII, up to 32 characters). Without either, the app says CARBON8.
+- The app tells Iron from other firmwares by itself (feature `iron-name`): a patch dump with Iron's layout bit, which
+  Iron sends on connecting, makes it show the synth as `IRON8`, or `IRON8M`, `IRON8X` on those units, as on its boot
+  screen. Anything else stays `CARBON8` (`CARBON8M`, `CARBON8X`), so the same app works with both. It needs an Iron
+  from 2026-11-05 or later; one from 2026-11-04 shows the name from the first patch load, and an older one stays
+  `CARBON8`. The tab
+  says `CARBON8` for a moment on connecting, as does "Setting up your CARBON8...", until that dump arrives.
+- `--device-name` replaces `IRON8` (printable ASCII, up to 32 characters), and the unit's M or X still follows it.
+  `--set` takes that name from what
+  [`boot_screen.py`](#toolsboot_screenpy-boot-screen-name) put on the set's panel (`IRON` + `8`); the set must be
+  Carbon-based, and a suffix left as stock counts as `8`. With `--no-iron-name`, or a feature it needs turned off,
+  there's no detection: they name every Carbon-based synth instead, and without them the app says CARBON8.
 - Only the displayed name changes. The app still finds the synth by its USB port name (CARBON8), and its
   manual links and firmware update menus still point at Carbon8.
 - The features below are all built in unless turned off with `--no-<feature>` (`build -h` lists them), so the

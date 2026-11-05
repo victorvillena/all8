@@ -71,6 +71,9 @@ struct string { void *text; };              /* juce::String */
 struct midimsg { u8 raw[24]; };             /* juce::MidiMessage, returned through x8 */
 struct ret24 { void *p[3]; };               /* a unique_ptr returned through x8 (declared > 16 bytes) */
 struct init_list { void **items; u64 count; };   /* std::initializer_list<item *> */
+struct tree { u64 w[8]; };                  /* juce::ValueTree, returned through x8 */
+struct ident { void *name; };               /* juce::Identifier */
+struct var { u64 w[2]; };                   /* juce::var */
 
 /* ---- app functions (addresses in modalapp_patch_macos.py, ARGON_EXTERNS) ---- */
 extern void *op_new(size_t n);
@@ -124,12 +127,22 @@ extern void text_knob_set(void *s, int notify, double value);
 extern void string_from_int(struct string *s, int value);
 extern void mod_item_ctor(void *item, struct string *name, int value);
 extern void mod_list_stock(void *array, struct init_list *items);
+extern struct tree device_tree(void *dev);
+extern void tree_dtor(struct tree *t);
+extern const struct var *tree_get(struct tree *t, struct ident *id);
+extern void tree_set(struct tree *t, struct ident *id, struct var *value, void *undo);
+extern void ident_ctor(struct ident *id, const char *name);
+extern void ident_dtor(struct ident *id);
+extern void var_ctor(struct var *v, const char *text);
+extern void var_dtor(struct var *v);
+extern u8 var_is(const struct var *v, const char *text);
 /* the stock code of the two hooked entry points (trampolines placed by the tool) */
 extern u8 dump_stock(void *dev, const u8 *msg, int flag);
 extern void osc_graph_stock(void *section, int osc, int core);
 
 /* ---- placed by the tool ---- */
 extern const u8 argon_flags[];              /* in the glue segment: the features built */
+extern const char iron_name[];              /* the name a synth running Iron goes by (feature iron-name) */
 extern u8 argon_globals[];                  /* zero-filled end of __DATA */
 
 #define F_CORES   1
@@ -137,6 +150,7 @@ extern u8 argon_globals[];                  /* zero-filled end of __DATA */
 #define F_DUMPS   4
 #define F_SPREAD  8
 #define F_TUNE    16
+#define F_NAME    32
 
 /* oscillator section (editor + 0x280) */
 #define EDITOR_OSC     0x280
@@ -245,6 +259,35 @@ static void dev_nrpn(void *dev, int lsb, int data_msb, int value)
     dev_cc(dev, 38, value & 0x7F);
 }
 
+static void tree_put(struct tree *t, struct ident *id, const char *text)
+{
+    struct var v;
+    var_ctor(&v, text);
+    tree_set(t, id, &v, 0);
+    var_dtor(&v);
+}
+
+/* The layout bit is Iron's alone, so a dump that has it names the synth. The device tree's Name and Suffix
+   are what the app shows, and Suffix already holds the unit's letter (M, X or none, from its variant). The
+   tab only rebuilds its title when Suffix changes: hence the value in between. */
+static void show_iron(void *dev)
+{
+    struct tree t = device_tree(dev);
+    struct ident name, suffix;
+    ident_ctor(&name, "Name");
+    ident_ctor(&suffix, "Suffix");
+    if (!var_is(tree_get(&t, &name), iron_name)) {
+        const struct var *now = tree_get(&t, &suffix);
+        const char *letter = var_is(now, "M") ? "M" : var_is(now, "X") ? "X" : "";
+        tree_put(&t, &name, iron_name);
+        tree_put(&t, &suffix, " ");
+        tree_put(&t, &suffix, letter);
+    }
+    ident_dtor(&suffix);
+    ident_dtor(&name);
+    tree_dtor(&t);
+}
+
 u8 argon_dump(void **devp, const u8 *msg, int flag)
 {
     if (msg[5] != 2)
@@ -262,6 +305,8 @@ u8 argon_dump(void **devp, const u8 *msg, int flag)
     int layout = r[0x27] & 0x10;
     u8 ret = dump_stock(devp, copy, flag);
     void *dev = *devp;
+    if (on(F_NAME) && layout)
+        show_iron(dev);
     if (on(F_FILTERS))
         dev_nrpn(dev, NRPN_DIST, 0, r[0x02]);
     if (on(F_SPREAD))

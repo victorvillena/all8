@@ -18,9 +18,13 @@ variant 2; the stock app doesn't list it, the patched copy does, with the same M
 Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported):
   carbon-variants  the CARBON8 record's variant string becomes the existing "_MX" string, so the app
                    accepts Carbon firmware on 8M and 8X hardware.
-  device-name      (with --device-name or --set) the CARBON8 record's display name, which the app shows
-                   for the connected synth and in its menus, points at a new string in the zero padding
-                   at the end of __TEXT. The port name the app looks for, the short name and the
+  iron-name        (feature iron-name, needs dump-layout) a synth that sends a patch dump with Iron's layout bit
+                   is shown as IRON8, or IRON8M / IRON8X on those units (--device-name or --set change the name
+                   before the letter). Other Carbon-based firmwares stay CARBON8. The bit is in the dump the synth sends on connecting,
+                   from Iron's 2026-11-05 builds; an Iron from 2026-11-04 shows it from the first patch load.
+  device-name      (with --no-iron-name, and --device-name or --set) the CARBON8 record's display name, which
+                   the app shows for any Carbon-based synth and in its menus, points at a new string in the
+                   zero padding at the end of __TEXT. The port name the app looks for, the short name and the
                    lower-case name used in manual URLs stay CARBON8 / CA8 / carbon8. Checked on hardware
                    (2026-10-30).
   cobalt-*         (feature cobalt-cores) the Carbon editor knows Cores 56-95 as Cobalt's 40 oscillators:
@@ -87,7 +91,7 @@ Usage:
                                 [--no-cobalt-cores] [--no-cobalt-filters] [--no-param-b]
                                 [--no-multi] [--no-cobalt-import] [--no-dump-layout]
                                 [--no-argon-cores] [--no-oscmod] [--no-argon-filters]
-                                [--no-spread] [--no-tune-mode] [--no-argon-import]
+                                [--no-spread] [--no-tune-mode] [--no-argon-import] [--no-iron-name]
   modalapp_patch_macos.py check [--app SRC.app]
 """
 import argparse
@@ -123,6 +127,7 @@ STRINGS = {"_": 0x101AF3DD0, "_MX": 0x101AF96C6, "CA8": 0x101AF9732,      # __cs
            "Sequencer": 0x101AF7547, "Seq": 0x101AF4E83}
 TEXT_PAD = (0x102A6A9C0, 0x102A6C000)      # zeros between the end of __eh_frame (0x102A6A9B0) and __DATA_CONST
 NAME_MAX = 32
+IRON_NAME = "IRON8"                        # what the app calls a synth it finds running Iron (feature iron-name)
 
 
 def adrp(rd, pc, target):
@@ -508,7 +513,8 @@ ARGON_CORES = [(n, "Wave", "WavMod") for n in ARGON_BANKS] + \
 OSCMOD_NAMES = ["Phase Mod", "Hard Sync", "Wind Sync", "Poly Shaper", "Inverter", "Sync RM"]   # XCore 6-11
 ARGON_FILTERS = ["Standard", "Standard Notch", "Classic", "Classic Notch", "Ladder", "Ladder Hybrid",
                  "Ladder Phaser", "Sallen-Key"]                # Types 38-45 (Argon's 0-7)
-ARGON_FLAGS = {"argon-cores": 1, "argon-filters": 2, "dump-layout": 4, "spread": 8, "tune-mode": 16}   # app_argon.c F_*
+ARGON_FLAGS = {"argon-cores": 1, "argon-filters": 2, "dump-layout": 4, "spread": 8, "tune-mode": 16,
+               "iron-name": 32}            # app_argon.c F_*
 ARGON_FEATURES = ("dump-layout", "argon-cores", "oscmod", "argon-filters", "spread", "tune-mode")
 ARGON_DATA = 0x102BFF400                   # __DATA after the multi's globals (MULTI_DATA + 0x400)
 ARGON_EXTERNS = {
@@ -528,7 +534,9 @@ ARGON_EXTERNS = {
     "menu_add_item": 0x10067D544, "graph_param": 0x100801EC4, "laf_find_colour": 0x101657DE0,
     "make_text_knob": 0x1000DF3F0, "text_knob_mode": 0x100679C0C, "text_knob_add": 0x100679BC8,
     "text_knob_set": 0x100679A44, "string_from_int": 0x10115DAF8, "mod_item_ctor": 0x1009BBC28,
-    "mod_list_stock": 0x1009BBC64,
+    "mod_list_stock": 0x1009BBC64, "device_tree": 0x100C2B700, "tree_dtor": 0x101214FEC, "tree_get": 0x101216538,
+    "tree_set": 0x101216758, "ident_ctor": 0x1011435F4, "ident_dtor": 0x10113F59C, "var_ctor": 0x101184DE4,
+    "var_dtor": 0x10113F570, "var_is": 0x1011861E8,
 }
 DUMP_DECODE = 0x100BFAA00                  # sub sp, sp, #0x170   (device **, const u8 *dump, flag)
 OSC_GRAPH = 0x1009C8598                    # sub sp, sp, #0x30    (section, osc, Core)
@@ -1059,19 +1067,19 @@ def argon_patches(addr, feats):
     return patches
 
 
-def argon_block(base, feats):
-    """(bytes at base, {name: address}): the features' flags, the trampolines for the two hooked entry
-    points, glue/app_argon.c and the filter layout stubs"""
+def argon_block(base, feats, iron_name):
+    """(bytes at base, {name: address}): the features' flags, the name for a synth running Iron, the
+    trampolines for the two hooked entry points, glue/app_argon.c and the filter layout stubs"""
     arm64_obj, glue = load_app_glue("app_argon")
     flags = sum(v for k, v in ARGON_FLAGS.items() if k in feats)
-    head = bytes([flags]) + bytes(15)
+    head = bytes([flags]) + bytes(15) + iron_name.encode().ljust(NAME_MAX + 16, b"\0")
     a = Asm(base + len(head))                   # the stock first instruction, then the rest of the function
     tramp = {"dump_stock": a.pc}
     a(sub_imm(SP, SP, 0x170)); a.b(DUMP_DECODE + 4)
     tramp["osc_graph_stock"] = a.pc
     a(sub_imm(SP, SP, 0x30)); a.b(OSC_GRAPH + 4)
     head += a.code()
-    externs = dict(ARGON_EXTERNS, argon_flags=base, argon_globals=ARGON_DATA, **tramp)
+    externs = dict(ARGON_EXTERNS, argon_flags=base, iron_name=base + 16, argon_globals=ARGON_DATA, **tramp)
     text, addr = arm64_obj.link_object(glue, base + len(head), externs)
     addr.update(tramp)
     text += bytes(-len(text) % 16)
@@ -1612,13 +1620,13 @@ def mod_pairs(data):
     return bytes(data[off:off + size]) + struct.pack(f"<{MOD_ROW_WORDS}I", *[1] * MOD_ROW_WORDS) * MOD_EXTRA_ROWS
 
 
-def glue_segment(data, base, feats, list_size):
+def glue_segment(data, base, feats, list_size, iron_name):
     """(bytes at base, {name: address}, list data address): the Argon glue, the multi glue, the router
     stub when there is no Param B to hold it, the mod table and room for list_size bytes of name
     list data"""
     blob, addr = b"", {}
     if feats & set(ARGON_FEATURES):
-        block, addr = argon_block(base, feats)
+        block, addr = argon_block(base, feats, iron_name)
         blob += block + bytes(-len(block) % 16)
     if "multi" in feats:
         block, maddr = multi_block(base + len(blob))
@@ -1734,7 +1742,7 @@ def cmd_check(args):
         data = thin_arm64(app, os.path.join(tmp, "MODALapp"))
     print(f"{app}: MODALapp {info['CFBundleShortVersionString']} ({info['CFBundleVersion']}), stock arm64 build")
     groups = {}
-    patches, _ = plan(bytearray(data), {f[0] for f in FEATURES}, "NAME", quiet=True)
+    patches, _ = plan(bytearray(data), {f[0] for f in FEATURES} - {"iron-name"}, "NAME", quiet=True)   # with the name's sites
     patches += [router_patch({"router-nrpn": 0})]                  # used when param-b is off
     for p in patches:
         groups.setdefault(p.name, []).append(p)
@@ -1748,7 +1756,8 @@ def plan(data, feats, device_name=None, quiet=False):
     """(patches, glue segment address or None) for the features: the glue segment, when one is needed, is
     added to data (before __LINKEDIT: nothing below it moves, so the patches' file offsets, VMA -
     0x100000000, still hold) and filled; the patches are left for the caller to apply"""
-    patches = PATCHES + (name_patches(device_name) if device_name is not None else [])
+    named = "iron-name" in feats                # the name goes to the glue, for a synth found to run Iron
+    patches = PATCHES + (name_patches(device_name) if device_name is not None and not named else [])
     cores, filters, param_b = "cobalt-cores" in feats, "cobalt-filters" in feats, "param-b" in feats
     editor = cores or filters or "oscmod" in feats
     argon = feats & set(ARGON_FEATURES)
@@ -1759,7 +1768,7 @@ def plan(data, feats, device_name=None, quiet=False):
             names = filter_list_inits(data)[1] if filters else None
             list_size = len(list_data(TEXT_PAD[0], name_lists(cores, names, param_b, feats))[0])
         seg_vm, seg_off = add_segment(data, GLUE_SEG, GLUE_SEG_SIZE)
-        blob, addr, lists_at = glue_segment(data, seg_vm, feats, list_size)
+        blob, addr, lists_at = glue_segment(data, seg_vm, feats, list_size, device_name or IRON_NAME if named else "")
         data[seg_off:seg_off + len(blob)] = blob
         if not quiet:
             print(f"  glue-segment: {GLUE_SEG} at 0x{seg_vm:X} ({len(blob) + list_size} bytes of glue, stubs and names)")
@@ -1802,6 +1811,8 @@ FEATURES = [
     ("tune-mode", "Carbon editor: an Osc2 Tune Mode menu", ("argon-cores",)),
     ("argon-import", "Carbon Preset Manager: import Argon8 patch files, converted to Iron's format",
      ("cobalt-import", "oscmod", "argon-filters", "spread", "tune-mode")),
+    ("iron-name", "show a synth running Iron as IRON8, IRON8M or IRON8X, found from its patch dumps; any other Carbon-based "
+                  "firmware stays CARBON8", ("dump-layout",)),
 ]
 
 
@@ -1826,7 +1837,7 @@ def cmd_build(args):
     if not name or "/" in name or ":" in name:
         sys.exit("--name: give a non-empty name without '/' or ':'")
     feats = features(args)
-    if "multi" in feats and args.device_name is None and args.set is None:
+    if "multi" in feats and "iron-name" not in feats and args.device_name is None and args.set is None:
         print("note: the Multi panel is for Iron; give its name with --set or --device-name", file=sys.stderr)
     device_name = set_name(args.set) if args.set else args.device_name
     out = args.out or os.path.join(DEFAULT_OUT, name + ".app")
@@ -1890,7 +1901,8 @@ def main():
     b.add_argument("--name", default=DEFAULT_NAME, help=f"app name (default: {DEFAULT_NAME!r})")
     b.add_argument("--force", action="store_true", help="replace an earlier copy made by this tool")
     n = b.add_mutually_exclusive_group()
-    n.add_argument("--device-name", help="name the app shows for a Carbon-based synth (default: CARBON8)")
+    n.add_argument("--device-name", help=f"name the app shows for a synth running Iron, before the unit's M or X (default: {IRON_NAME}); "
+                                         "with --no-iron-name, for every Carbon-based synth")
     n.add_argument("--set", help="take that name from a Carbon-based set's boot screen (boot_screen.py)")
     for feat, what, needs in FEATURES:
         b.add_argument("--no-" + feat, action="store_true",

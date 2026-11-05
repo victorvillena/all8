@@ -2527,8 +2527,8 @@ name (+0x08), short name (+0x10), display name (+0x18), lower-case name (+0x20),
 variant letters (+0x40, `_` = plain) and a bitset (+0x48). ARGON8 and COBALT8 have "_MX", COBALT5 "S", CARBON8 "_". The consumers walk the letters to make one entry
 per model and variant (0x100E12050 also builds the online manual URL from it). A Carbon reply with variant 2
 (8M) completes every step above, but the app never lists the unit. With CARBON8's letters repointed to "_MX"
-(`adrp`/`add` at 0x100C2A394, the string at 0x101AF96C6) it is listed. The code that maps the variant byte to a
-letter wasn't traced: the fix was confirmed on hardware.
+(`adrp`/`add` at 0x100C2A394, the string at 0x101AF96C6) it is listed. The Carbon device's 0x100BF68E0 sees every
+message and, on `01 02` or `01 7D`, sets the device tree's Suffix from the variant byte: 2 "M", 4 "X", else "".
 
 **Display name.** The record's strings are set at 0x100C2A340–0x100C2A35C: +0x08 and +0x18 both point at
 "CARBON8" (0x101AF25D1), +0x10 at "CA8", +0x20 at "carbon8". With +0x10 and +0x18 pointed at marker strings,
@@ -2538,6 +2538,38 @@ manuals menu (0x100E12050) builds its URLs from +0x20. The tool leaves +0x08, +0
 It puts the new name, followed by a copy of "CA8", in the zero padding at the end of __TEXT
 (0x102A6A9B0–0x102A6C000), and rewrites the six instructions from 0x100C2A348:
 `str x9 (+0x08)`, `adrp/add x10, name`, `str x10 (+0x18)`, `add x10, #len+1`, `str x10 (+0x10)`.
+
+**Telling Iron from Carbon** (`iron-name`, 2026-11-05). Checked against the running app with a stand-in synth, **not
+with a synth**. The display name above is a record's, so it names every Carbon-based firmware alike; this names the
+one connected.
+- *What's shown.* Each device has a ValueTree (0x100C2B700, `device` + 0x18), made when its port appears, with Name
+  (the record's display name) and Suffix. The tab's title, `Modal_Tab_Button` 0x100DF9D58, is Name + Suffix, split at
+  the first non-letter into two strings (+0x2E8, +0x2E0). So an 8M says CARBON8M, not CARBON8 as the README had it. Its
+  listener (0x100DFAF68) only rebuilds the title for Suffix (+0x318), so writing Name alone changes nothing on screen.
+  The Device Selection Box (0x100DE38DC) reads Name when it's built. The record lookups don't use the tree's Name: device
+  creation (0x100AB61D0) matches the port name, record +0x08, and the plugin's restore (0x100E993F8) record +0x10.
+- *The signal.* The layout bit, +0x27 bit 4, of a `1D 02`. `ap_state_record` sets it unconditionally in the connect
+  dump, a patch load has it, and none of the 300 Carbon records in the corpus do (their +0x27 is 0-7). So no firmware
+  change: `argon_dump` calls `show_iron`. Order on connecting, all on the message thread: tab built with CARBON8, then
+  `01 02` sets Suffix, then the dump. The editor exists before any of it.
+- *The change.* `show_iron` sets Name to `IRON8`, then Suffix to " " and back to the letter it held: Suffix has to change
+  for the title to be rebuilt, and a dump doesn't change it. So the 8M / 8X letter stays the app's own, from the variant,
+  and a custom name gets it too. The letter is read as "M", "X" or neither, as those are all 0x100BF68E0 sets, and
+  `tree_get`'s reference doesn't outlive the first write. It's skipped when Name is right already. Nothing puts the old name back: dumps
+  without the bit prove nothing (a stored record might lack it), and none is needed, as a port that goes and comes back
+  gets a new tree and tab.
+- *`--device-name` / `--set`* give the name to the glue (at the block's +0x10); only with `iron-name` off do they patch
+  the record.
+
+Checked: a script with virtual CoreMIDI ports called CARBON8 speaks the handshake, the patched app connects to it
+under lldb (a copy with its own bundle identifier and `get-task-allow`), and a breakpoint at 0x100DF9E9C reads the
+title strings. Iron dump on variants 0, 2, 4: `IRON8`, `IRON8M`, `IRON8X`. The same build and script without the bit:
+`CARBON8`, `CARBON8M`. One session, port removed and back, Iron to stock and stock to Iron: the title follows, letter
+included. Also `--device-name "NOVA 8"` (`NOVA 8M`), `--set iron/` (`IRON8X`), `--no-iron-name --device-name NOVA8`
+(`NOVA8M`), and every `--no-*` planned. **Not checked:** the pixels (no screen capture
+here), the Device Selection Box's list, the real connect dump reaching the app (the script sends a Carbon record with
+the bit set), and anything with a synth. The script's patch name needs bank and slot at bytes 6 and 7, or the app
+crashes on its index. Breakpoints on `getProperty` slow the dump's decoding by tens of seconds.
 
 **Carbon editor: Core names, Contour labels, waveform** (`cobalt-cores`, checked on hardware 2026-10-30):
 - A header holds `static const char *[]` lists: 56 Core names, then 56 Contour knob names, then the XCore modes,
