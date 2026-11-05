@@ -15,7 +15,9 @@
  *
  * Parameter A is Carbon's Contour, fed per sample through the algorithm's own modulation input,
  * computed exactly as Carbon's cores do (contour + control mod + audio mod A + depth * audio mod B).
- * Parameter B comes from patch +0x66 (osc 1) / +0x67 (osc 2).
+ * Parameter B comes from patch +0x66 (osc 1) / +0x67 (osc 2). Its modulation (Iron's destinations 61, 62) goes in
+ * the view's slot 0, and the algorithms take it through Cobalt's own flags and routes 3, 4 (NOTES.md, "Param B as
+ * a mod destination").
  * The output is upsampled 2x with a halfband FIR into Carbon's 96 kHz buffer.
  *
  * Spread (oscmod_glue.c) runs a second instance of each oscillator: with co_sub set, the render uses the
@@ -30,6 +32,8 @@
 #define COBALT_STATE_SIZE 0x290
 #define ENTRY      0x44            /* one phase accumulator: 8 per voice, osc 0/1 interleaved */
 #define HB_TAPS    8               /* halfband taps per side */
+#define DEST_PARAM_B 61            /* Iron's mod destination for osc 1's Param B, osc 2's after it (Cobalt: 3, 4) */
+#define ROUTE_PARAM_B 3            /* Cobalt's */
 
 typedef void (*cobalt_alg)(float *out, uint8_t *state, int alg, int osc);
 
@@ -41,7 +45,7 @@ extern volatile float   ca_mod_a[];          /* audio-rate mod buffers [(slot*4 
 extern volatile float   ca_mod_b[];
 extern volatile int16_t ca_route[];          /* mod destination -> slot, Contour 1/2 at [0]/[1] */
 extern volatile uint8_t ca_contour_mod_on[]; /* [0] osc 1, [2] osc 2 */
-extern volatile uint8_t ca_unipolar[];       /* [osc] */
+extern volatile uint8_t ca_unipolar[];       /* [destination] */
 
 /* ---- relocated Cobalt 2.1 slave tables ---- */
 extern const cobalt_alg co_algs[N_ALGS];     /* built by the tool: the 40 relocated algorithms */
@@ -59,9 +63,11 @@ uint8_t cv_patch[128];
 int16_t cv_route[64];
 uint8_t cv_unipolar[8];
 uint8_t cv_mod_on_a1, cv_mod_on_b1, cv_mod_on_a2, cv_mod_on_b2;
+/* Slot 0 is Param B, of the oscillator being rendered: an algorithm only reads its own, so the two can share it.
+   Slot 1 is osc 1's Param A, slot 2 osc 2's, and they stay zero in cv_mod_b and cv_mod_ctrl. */
 float   cv_mod_ctrl[3 * N_VOICES];
-float   cv_mod_a[3 * N_VOICES * BLOCK];      /* slot 0: zero, slot 1: osc 1 Param A, slot 2: osc 2 */
-float   cv_mod_b[3 * N_VOICES * BLOCK];      /* stays zero */
+float   cv_mod_a[3 * N_VOICES * BLOCK];
+float   cv_mod_b[3 * N_VOICES * BLOCK];
 
 static uint8_t  cv_state[N_VOICES][COBALT_STATE_SIZE] __attribute__((aligned(8)));
 static int8_t   cv_alg[2 * N_VOICES][2];     /* [voice + N_VOICES]: the second instances */
@@ -115,6 +121,7 @@ static void init_view(void)
     clear(co_hist2, sizeof co_hist2);
     cv_route[0] = 1;                   /* Param A osc 1 -> slot 1 */
     cv_route[1] = 2;                   /* Param A osc 2 -> slot 2 */
+    cv_route[ROUTE_PARAM_B] = cv_route[ROUTE_PARAM_B + 1] = 0;
     cv_mod_on_a1 = cv_mod_on_a2 = 1;   /* Param A always arrives through the mod input */
     cv_mod_on_b1 = cv_mod_on_b2 = 0;
     for (int v = 0; v < N_VOICES; v++) {
@@ -139,8 +146,9 @@ static void reset_osc(uint8_t *st, int osc)
     }
 }
 
-/* Cobalt 0x416550 with Free Run off: note-on phase reset for one oscillator */
-static void note_reset(uint8_t *st, int osc, int alg, int b)
+/* Cobalt 0x416550 with Free Run off: note-on phase reset for one oscillator. b_mod: Param B is modulated, so
+   an aligned value won't stay aligned */
+static void note_reset(uint8_t *st, int osc, int alg, int b, int b_mod)
 {
     for (int k = osc; k < 8; k += 2) {
         uint8_t *e = st + k * ENTRY;
@@ -154,7 +162,7 @@ static void note_reset(uint8_t *st, int osc, int alg, int b)
         for (int o = 0x14; o <= 0x20; o += 4)
             *(float *)(e + o) = 0.0f;
     }
-    if (co_spread[alg] && !co_b_aligned[b])
+    if (co_spread[alg] && (!co_b_aligned[b] || b_mod))
         for (int k = osc + 2; k < 8; k += 2)
             *(float *)(st + k * ENTRY + 0x08) = (float)(rnd() >> 8) * (1.0f / 16777216.0f) * 0.25f;
 }
@@ -172,6 +180,43 @@ void co_sub_sync(int voice)
         e[i] = h[i];
     cv_alg[voice + N_VOICES][0] = cv_alg[voice][0];
     cv_alg[voice + N_VOICES][1] = cv_alg[voice][1];
+}
+
+/* The buffers that carry Param B's modulation for this oscillator and voice, or -1 when it has none. The slave sets
+   no flag for this destination and route[] goes stale when its last slot goes, so the slots decide. */
+static int param_b_row(int osc, int voice)
+{
+    for (int n = 0; n < 8; n++)
+        if (ca_patch[0x68 + 3 * n] != 0x7F && ca_patch[0x69 + 3 * n] == DEST_PARAM_B + osc) {
+            int route = ca_route[DEST_PARAM_B + osc];
+            return route >= 0 && route < 8 ? route * N_VOICES + voice : -1;
+        }
+    return -1;
+}
+
+/* Cobalt's voice function (0x43A008, 0x43A200) on an algorithm with sub-oscillators and Param B modulated: their
+   ratios, sampled once a block. Below 64 they stay in 0-63 and interpolate; from 64 they stay in 64-127 in steps */
+static void param_b_ratios(float *r, int b, int row, int unipolar)
+{
+    float ctrl = ca_mod_ctrl[row], lfo_a = ca_mod_a[row * BLOCK], lfo_b = ca_mod_b[row * BLOCK];
+    float p = (float)(b < 64 ? b : b - 64) * (1.0f / 63.0f);
+    float depth = clamp01(p + ctrl);
+    if (!unipolar)
+        depth = 1.0f - depth;
+    if (b < 64) {
+        float x = clamp01(ctrl + (p + depth * lfo_b) + lfo_a) * 63.0f;
+        int i = (int)x, i1 = i + 1 < 63 ? i + 1 : 63;
+        float fr = x - (float)i;
+        for (int j = 0; j < 3; j++) {
+            const float *t = co_ratio + j * 128;
+            r[j] = t[i] + fr * (t[i1] - t[i]);
+        }
+    } else {
+        int i = (int)((float)b + (ctrl + depth * lfo_b + lfo_a) * 63.0f);
+        i = i > 127 ? 127 : i < 64 ? 64 : i;
+        for (int j = 0; j < 3; j++)
+            r[j] = co_ratio[j * 128 + i];
+    }
 }
 
 void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
@@ -196,6 +241,22 @@ void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
     st[0x25c + osc] = (uint8_t)alg;
     st[0x264 + osc] = co_spread[alg];
 
+    /* Param B's modulation: this oscillator's, into slot 0 of the view */
+    int row = param_b_row(osc, voice);
+    int b_mod = row >= 0;
+    int unipolar = ca_unipolar[DEST_PARAM_B + osc];
+    *(osc ? &cv_mod_on_b2 : &cv_mod_on_b1) = (uint8_t)b_mod;
+    if (b_mod) {
+        const float *a = (const float *)&ca_mod_a[row * BLOCK], *m = (const float *)&ca_mod_b[row * BLOCK];
+        float *da = &cv_mod_a[voice * BLOCK], *dm = &cv_mod_b[voice * BLOCK];
+        cv_unipolar[ROUTE_PARAM_B + osc] = (uint8_t)unipolar;
+        cv_mod_ctrl[voice] = ca_mod_ctrl[row];
+        for (int i = 0; i < BLOCK; i++) {
+            da[i] = a[i];
+            dm[i] = m[i];
+        }
+    }
+
     if (cur_alg[osc] != alg) {
         reset_osc(st, osc);
         cur_alg[osc] = (int8_t)alg;
@@ -203,13 +264,15 @@ void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
     /* Carbon zeroes the oscillator state on note-on unless Free Run is set (0x410F88); the marker
        written at the end of every call tells us when that happened. */
     if (*(float *)cstate != 0.5f && !ar_free_run)
-        note_reset(st, osc, alg, b);
+        note_reset(st, osc, alg, b, b_mod);
 
     /* phase increments: Carbon's final frequency (Hz, +0x10) times Cobalt's sub-oscillator ratios */
     float f = *(float *)(cstate + 0x10);
+    float ratio[4] = { 1.0f, co_ratio[b], co_ratio[128 + b], co_ratio[256 + b] };
+    if (b_mod && co_spread[alg])
+        param_b_ratios(ratio + 1, b, row, unipolar);
     for (int j = 0; j < 4; j++) {
-        float r = j ? co_ratio[(j - 1) * 128 + b] : 1.0f;
-        float fj = f * r;
+        float fj = f * ratio[j];
         uint8_t *e = st + (osc + 2 * j) * ENTRY;
         *(float *)(e + 0x04) = fj;
         *(float *)(e + 0x0c) = fj < 10000.0f ? fj * (1.0f / 48000.0f) : 0.2083333f;

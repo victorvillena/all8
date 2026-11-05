@@ -2136,6 +2136,70 @@ encoder case (0x42F0E2) goes through the same order tables.
   - The modulation's sound against an Argon8.
   - The app.
 
+## Param B as a mod destination (destinations 61, 62, 2026-11-05)
+
+Status: checked in emulation (unicorn) only, both builds, not on hardware. **The patched MODALapp doesn't have them**: its Dest
+menus don't list 61 / 62 (`setSelectedId` with no such item, so the slot shows blank), and `argon-import` still clears Cobalt's
+B slots. Both are app work, left out here.
+
+Only the Cobalt algorithms take it (user's decision, 2026-11-05). On Argon's types a slot does nothing: a WavMod is a mip
+build (per oscillator, shared by the four voices, in the main loop), so it can't follow a per-voice modulation, and the WavMod
+stays the one +0x66 / +0x67 picks. PWM and the noises don't read Param B but for Square Noise's WavMod, and Carbon's Cores
+don't read it at all.
+
+**Cobalt** (slave 2.1). Destinations 3, 4 ("Osc1 B", "Osc2 B"), all 12 sources allowed (panel rows 3, 4 of 0x443950). Route +6 / +8,
+polarity byte [3] / [4], flags 0x2040AADA / 0x2040AADC. It's used in three places:
+- *34 of the 40 algorithms* read it themselves, per sample, under the flag, with their usual
+  `clamp(ctrl + p + lfoA + depth·lfoB)`. They read their own oscillator's only.
+- *The voice function* (0x439774) on an algorithm with sub-oscillators (+0x264[osc], the six of `co_spread`: VA Sweep, Spread Saw, Spread
+  Sqr, Spread Tri, PWM, PWM Dual, which don't read the flag themselves) recomputes the ratios once a block, first sample of the
+  LFO buffers. B ≤ 63 (0x43A008): `p = B/63`, `depth = clamp01(p + ctrl)` mirrored when the polarity byte is 0,
+  `x = clamp01(ctrl + (p + depth·lfoB) + lfoA)·63`, ratios interpolated between x and min(x + 1, 63). B ≥ 64 (0x43A200): `p = (B − 64)/63`,
+  index `trunc(B + (ctrl + depth·lfoB + lfoA)·63)` clamped to 64–127, no interpolation.
+- *Note-on* (0x4166A4): an algorithm with sub-oscillators randomises their phases on an aligned B too when the flag is on.
+
+**Glue** (`cobalt_glue.c`). Algorithms read `cv_mod_*[route·4 + voice]`, and the view is refilled on every call, so B needs no buffers of
+its own: routes 3, 4 stay at 0, and `cobalt_render` copies the routed slot's LFO buffers and control value into the voice's row of the view's
+slot 0, which nothing else reads (checked: no read of it on any of the 40 with the flags off). So no RAM. Two oscillators can
+share it because an algorithm only reads the one it's rendering. On as for Spread: scan the 8 slots (no mod-active flag, `route[]` goes stale).
+`param_b_ratios` and `note_reset` are the voice function's. Spread's second instances go through the same path.
+
+**Destinations.** As in "How to: add a mod destination", with two moves the notes didn't see coming:
+- Slave route[62] is 0x20402134: not a scalar but a `float[4]`, one per voice (next variable 0x20402144). All 16 bytes move, 13 literals.
+  Polarity [62] is an int16 (3 literals), moved too; the second array's [61], [62] are padding.
+- Master route[62] is 0x204007D8: the **slot status array, 8 bytes**. It has 4 literals to it, and a fifth, 0x204007D7, to the byte
+  *before* it, for a pre-increment walk (`ldrb r6,[r5,#1]!`, 0x43DD90). A search for literals equal to the address misses that one.
+
+`md_ram` (slave): +0 int16 (patch +0x53's depth), +4 int16 (was route[60]'s; the notes called it a float, it's `ldrh`), +8, +12 polarity [60],
++16 polarity [62], +20 the float[4]. `MOD_RAM` (master): +0, +4, +8 the status array; it's full at 16 bytes.
+
+**Panel.** Rows all 1, listed after Osc1 Contour and Osc2 Contour, names "Osc1 Param B", "Osc2 Param B" (Cobalt's are "Osc1 B", "Osc2 B";
+Carbon's say "Osc1 Contour"), ID → destination 0xB4 → 61, 0xB7 → 62, which makes Patch+Contour's mod assign work.
+
+**Checks** (unicorn; scripts in the session scratchpad, kept outside the repo). Both builds unless noted.
+- *Against stock Cobalt, on its own memory layout.* Ratios through its real voice function, 1500 cases of random B, control values, LFOs and
+  polarity: within 1.4e-7 (control: in 1217 the unmodulated ratio differs). All 40 algorithms × 2 oscillators × 4 settings × 3 blocks: stock code from
+  the state Iron hands it, with Param B on another slot: Iron's samples **identical**, 960 of 960 blocks, and on the four that need a wider stimulus
+  to show it (PWM Saw Erase, RM Sqr, RM Tri Sqr, RM Saw Sqr).
+- *Through the link.* The real master's sends (0x44027C) into the slave's CC handler 0x42B800, then the task 0x425F74 under the tick: route[61], [62]
+  and the slots as sent, B1 and B2 change the audio (route and B1 on the `--no-multi` master too); the previous build drops the slot. A slot on the other oscillator changes nothing. Removing it turns the
+  flag off with route[61] stale. Spread on: finite and modulated.
+- *No effect elsewhere.* 9 types (Carbon 0, 20; banks 96, 103, 131; 132–135) × Param B 0, 70, both slots at full depth: audio **bit-identical** to no slot,
+  no rebuild, `ar_mode`, `built` and +0x66 / +0x67 unchanged. Controls: a Contour slot does move a bank, and Param B itself does pick the WavMod.
+- *Unit tests, extended:* boot values, moved variables, setters take 62 and refuse 63, route bookkeeping, compute 0x42530C same as for Warp, MEG slots,
+  status through 0x426130, names, encoder walks, Patch+Contour assign, allowed().
+- *Regression.* Old against new, real factory patches: master patch apply 300 of 300 identical (edit buffer and every send); whole slave task 57 patches,
+  4 voices, bit-identical. Three more (097-Carbonic Acid, 253-5th Avenue, 270-Disty Dancing: Cores 16, 52) couldn't be compared: they fault in the harness, identically on
+  old, new and **stock** 1.1 (a table pointer the partial boot doesn't set), so that's the harness, not the firmware.
+- *Not checked.* Hardware. The panel → master leg with the real link (the master was fed the CC). The sound against a Cobalt8.
+
+**Load** (whole task, emulated instructions, 4 voices on a slave, both oscillators on the algorithm; not cycles). No slot: +0.1%, all 40. Both B
+slots against no slots: the six ratio algorithms +3%, the others +8–10% mean, +7–9% peak (worst PWM Tri Sqr). Most of it's the algorithms' own per-sample
+path, and a slot costs about 3% on any destination, so the fair comparison is two Contour slots: **at most +3%, and 2.5% less on Spread Sqr**. The highest
+at XCore 0 is 600.9k against the 601.3k two Contour slots already take on Spread Sqr, so this is no new load class. Note-on peaks with Phase Mod: 918.6k against
+910.9k, +0.8% on today's worst. Tick model, deadline 1.01 × the patch's two-Contour peak: 1 lost tick on VA Crushed and PWM Tri Sqr, none frozen, none at 1.05 ×.
+The real deadline still isn't known (see "Spread and the block deadline").
+
 ## How to: put a parameter on a Patch+knob combination (panel, 2026-11-04)
 
 Worked examples in `iron.py`: panel step 5 (Patch+Contour1/2 → Param B, case starting with the shift
@@ -2222,16 +2286,16 @@ The Patch layer is still free on 0, 3, 4, 7, 8–10 and 16.
 
 ## How to: add a mod destination (all three processors, 2026-11-04)
 
-Worked examples: Distortion as destination 59 and Spread as 60 (`iron.py` slave step 10, master step 7, panel
-step 5b'; the section "Distortion as a mod destination" above has the addresses). The constants are DEST_DIST,
-DEST_SPREAD, N_DESTS (Carbon's count) and EXTRA_DESTS. The helpers:
+Worked examples: Distortion as destination 59, Spread as 60, Param B as 61, 62 (`iron.py` slave step 10, master step 7,
+panel step 5b'; the sections "Distortion as a mod destination" and "Param B as a mod destination" above have the addresses).
+The constants are DEST_DIST, DEST_SPREAD, DEST_PARAM_B, N_DESTS (Carbon's count) and EXTRA_DESTS. The helpers:
 - `extend_table(img, at, base, size, extra, n_refs, end)` copies a table plus `extra` to free flash. It
   repoints the literals and fails unless the stock image has exactly `n_refs` of them.
 - `bump(img, addr, old, new)` patches a limit after `expect()`ing its stock bytes.
 - `literal_refs(img, value, end)` lists the literals that point at an address.
 
 **Carbon's model.** A slot is (source, destination, depth) at patch +0x68 + 3·n. Destinations 0–57 are
-named, and 58 is "-". Every per-destination table has 59 entries (61 in Iron). The work splits by
+named, and 58 is "-". Every per-destination table has 59 entries (63 in Iron). The work splits by
 processor:
 - The panel lists and names the destinations, checks which sources may go to which, and maps a knob's
   ID to its destination for knob assign.
@@ -2241,7 +2305,7 @@ processor:
   block it fills those buffers: the control value at 0x204109C4 [slot·4 + v], and LFO A / LFO B at
   0x20408964 / 0x2040C964 [(slot·4 + v)·128 + i].
 
-**Every place that knows the count** (Iron's values, the stock `0x3A` is now `0x3C`):
+**Every place that knows the count** (Iron's values, the stock `0x3A` is now `0x3E`):
 
 | Processor | Table / limit | What to add for a new destination |
 |---|---|---|
@@ -2255,7 +2319,7 @@ processor:
 | master | routing array 0x2040075C | a free int16 at route[n] |
 | slave | pairs 0x44B5A8, flags 0x44B444, dest → ID 0x44B530 | an entry each |
 | slave | pass selection 0x44B3CC, 0x44B56C; polarity RAM 0x20410964, 0x20410A44 | an entry each (0 / unused, as for Warp) |
-| slave | limits 0x4250E0, 0x42B562, 0x42B5FC; clear loops 0x42ADB0, 0x42BC24 (`#0x78` = 2·count) | bump |
+| slave | limits 0x4250E0, 0x42B562, 0x42B5FC; clear loops 0x42ADB0, 0x42BC24 (`#0x7E` = 2·count) | bump |
 | slave | routing array 0x204020B8 | a free int16 at route[n], 0x7F at boot |
 
 The entries:
@@ -2274,17 +2338,21 @@ The entries:
   0x421C70 does.
 
 **What sits past the arrays.** Index 59 was padding, and 60 wasn't, but each case is a small variable that can
-move rather than the array around it. That's what Iron does for 60; the boot stubs copy the `.data` values from where
+move rather than the array around it. That's what Iron does for 60–62; the boot stubs copy the `.data` values from where
 they were, so no load address is needed:
-- `route[60]` and `[61]` overlap a word: slave 0x20402130 (a float, 13 literals), master 0x204007D4 (20 literals). Moved.
-- The polarity arrays have variables at [60]: 0x204109A0 and 0x20410A80 (2 literals each, `.bss`). Moved and zeroed. The
+- `route[60]` and `[61]` overlap a word: slave 0x20402130 (an int16 and padding, 13 literals), master 0x204007D4 (20 literals). Moved.
+- `route[62]`: slave 0x20402134 (`float[4]`, 13 literals), master 0x204007D8 (8 status bytes, 4 literals and one to the byte before). Moved whole.
+- The polarity arrays have variables at [60]: 0x204109A0 and 0x20410A80 (2 literals each, `.bss`), and at [62] 0x204109A2 (3). Moved and zeroed. The
   arrays themselves can stay: only 0x424FD4 writes them, by destination, for source 3 (MEG).
 - Bytes [60] of 0x44B3CC and 0x44B56C (slave; 1 there) and 0x452198 (master; a string starts there) aren't free. Each
   table has one literal, used by two instructions, and is copied.
 
-**Destination 61 and up.** route[61] is free now that the word has moved. route[62] is 0x20402134 on the slave (13
-literals) and 0x204007D8 on the master (4), and the polarity arrays have variables at +0x3E (0x204109A2, 3 literals),
-+0x40 (0x204109A4, 16) and 0x20410A84 (2). Past a couple more, relocating the routing array (74 / 79 literals) wins.
+**Before moving a variable,** find out what it is, not just how many literals point at it: look at how it's accessed (an index means an array, so
+the next referenced address is its size) and search for literals at address − 1 and − 4 too (a pre-increment walk starts before the base).
+
+**Destination 63 and up.** route[63] is free, and on the slave up to route[69], in what the `float[4]` left; on the master up to route[65], in
+what the status array left, and `MOD_RAM` is full. Polarity [63] is free; [64] is 0x204109A4 (16 literals) and 0x20410A84 (2). Past one more,
+relocating the routing array (74 / 79 literals) wins.
 
 **Steps.**
 1. Find how the source firmware does it (Argon: destination, route map, mod-active flag, formula).
@@ -2304,7 +2372,7 @@ literals) and 0x204007D8 on the master (4), and the polarity arrays have variabl
    - the consumer: zero mod equals no mod, a mod changes the output, the output stays finite;
    - panel names, the encoder walk and its clamps, and Patch/knob mod assign.
 7. The patched MODALapp has its own destination list, with its own table of allowed sources: see "Carbon editor: Spread
-   and Osc2 Tune Mode". It has destinations 59 and 60.
+   and Osc2 Tune Mode". It has destinations 59 and 60, not 61 and 62.
 
 ## Multi: 2-part multitimbral mode on Carbon (`tools/iron.py`)
 

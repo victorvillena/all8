@@ -27,8 +27,8 @@ Balanced Phase (Cobalt types 0-3). Types 38-45 are Argon's Standard, Standard No
 Notch, Ladder, Ladder Hybrid, Ladder Phaser and Sallen-Key (Argon types 0-7), with Warp as Argon's Morph and
 a new Distortion parameter (patch +0x02, ID 0xC1, Filter menu, Patch+Warp, NRPN 36:17): Argon's drive into
 the ladders and the Sallen-Key, and its Distortion stage after Standard and Classic. Distortion is mod
-destination 59 (after Filter Warp in the Dest list; Carbon's per-destination tables grow to 61 entries
-on all three processors, with Spread's). Free Run, which held
+destination 59 (after Filter Warp in the Dest list; Carbon's per-destination tables grow to 63 entries
+on all three processors, with Spread's and Param B's). Free Run, which held
 +0x02, is bit 6 of XCore's byte +0x65 now (ID 0xC3 as before); a patch with +0x02 = 1 and that bit clear (a
 stock Carbon patch with Free Run on) loads as Free Run on, Distortion 0. Cutoff, Reso, Warp, their mod
 destinations, key tracking, Cutoff Scaling and Vintage drive types 34-45 as on Carbon's types.
@@ -44,6 +44,10 @@ the pitch, averaged with the first per pair, as on Argon. 1-63 detune, 64-127 ar
 Osc2 Tune Mode is Argon's (bit 5 of +0x27, ID 0xBF as Spread has Argon's 0xC2, Osc2 menu after Fine, NRPN 36:19),
 on every oscillator type: Semitones is Carbon's own tuning, and in Ratios Osc2 follows Osc1's pitch at a ratio that
 Tune picks (x0.25-x4, x1 at 64), with Fine on top; Osc2's own pitch modulation has no effect.
+
+Param B is mod destinations 61 "Osc1 Param B" and 62 "Osc2 Param B" (after each Contour in the Dest list), for the
+Cobalt algorithms, which take the modulation as they do on Cobalt. It has no effect on Argon's types: a WavMod is a
+table build, so it stays the one Param B picks. Nor on Carbon's Cores, which have no Param B.
 
 How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
   slave   The Cobalt algorithms (0x416B44-0x439490 of the Cobalt slave) and their tables are copied
@@ -82,6 +86,8 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           Osc2 Tune Mode (same glue): a stub after the last multiply of the pitch setup hands the pitch to om_final,
           which notes osc 1's and in Ratios replaces osc 2's. Argon's ratio table is in the copied data.
           Argon's wave slots 8, 9 moved to the part of Carbon's mip pool it doesn't use, which is the RAM for all this.
+          Param B's modulation (cobalt_glue.c, NOTES.md "Param B as a mod destination"): the view gets the routed slot's
+          mod in its slot 0 on each render, and turns on Cobalt's own Param B mod flags and modulated ratios.
   master  Core clamps raised to 127; ID 0xB4 stores +0x66 (0xB7 already stores +0x67); both are
           readable through the parameter getter; patch loads apply +0x66 like any other byte.
           Filter Type clamp raised to 45. XCore clamp raised to 11. ID 0xC1 stores +0x02, ID 0xC3 bit 6
@@ -208,6 +214,7 @@ ID_DIST = 0xC1                             # Distortion (Argon filters), patch +
 OFF_DIST = 0x02
 # Distortion as mod destination 59. Carbon's destinations are 0-57 and 58 is "-" (no destination: the
 # panel lists it first, the slave's mod engine skips it); its per-destination tables have 59 entries.
+# Spread (60) and Param B (61, 62) follow it.
 DEST_DIST = 0x3B
 N_DESTS = 0x3B                             # Carbon's entries per destination table
 NRPN_DIST = (0x24, 17)                     # (MSB, LSB) on MIDI out and in
@@ -216,7 +223,8 @@ NRPN_DIST = (0x24, 17)                     # (MSB, LSB) on MIDI out and in
 ID_SPREAD = 0xC2                           # Argon's Osc2 Tune Mode; unused by Carbon 1.1
 OFF_SPREAD = 0x63
 DEST_SPREAD = 0x3C                         # mod destination 60 (Argon's 0x1F, "Osc Spread")
-EXTRA_DESTS = 2                            # Distortion, Spread
+DEST_PARAM_B = (0x3D, 0x3E)                # mod destinations 61, 62: osc 1, osc 2 (Cobalt's 3, 4, "Osc1 B" / "Osc2 B")
+EXTRA_DESTS = 4                            # Distortion, Spread, Param B 1 and 2
 NRPN_SPREAD = (0x24, 18)
 SPREAD_INTERVALS = ["Maj 3rd", "4th", "5th", "Oct", "Oct 5th", "5th-", "Oct-", "Oct--"]   # 64-71, ... 120-127
 # Osc2 Tune Mode: Argon's Semitones / Ratios. A bit of +0x27 in records; the panel keeps it in a RAM byte and the
@@ -401,14 +409,16 @@ class CarbonSlave:
     MOD_RAM_AT_59 = (0x20410964, 0x20410A44)   # MEG polarity bytes per destination (0x424FD4 writes them)
     MOD_ROUTE = 0x204020B8                 # int16 per destination: the first slot routed to it (.data)
     MOD_ROUTE59_LITERALS = (0x429C28, 0x42B7C0)   # the int16 after it (patch +0x53's depth, .data 0x7FFF)
-    MOD_ROUTE60_VAR = (0x20402130, 13)     # the float route[60] and [61] overlap (.data), its literals
+    MOD_ROUTE60_VAR = (0x20402130, 13)     # the int16 route[60] overlaps, [61] its padding (.data), its literals
+    MOD_ROUTE62_VAR = (0x20402134, 13, 16)  # the float[4], one per voice, route[62] overlaps: literals, size
     MOD_POLARITY_VARS = ((0x204109A0, 2), (0x20410A80, 2))   # .bss variables at polarity[60] of the two arrays
-    MOD_LIMITS = (                         # destination <= 0x3A -> <= 0x3C
-        (0x4250E0, "3a2d", "3c2d"),        # route add 0x425040: cmp r5,#0x3a
-        (0x42B562, "3a2e", "3c2e"),        # source setter: cmp r6,#0x3a (re-adds the route)
-        (0x42B5FC, "3a29", "3c29"),        # destination setter 0x42B5FC: cmp r1,#0x3a
-        (0x42ADB0, "03f17602", "03f17a02"),   # clear all: route[0..58] = 0x7F -> [0..60] (add.w r2,r3,#0x76)
-        (0x42BC24, "03f17602", "03f17a02"),   # mod init 0x42BC18: the same loop
+    MOD_POLARITY62_VAR = (0x204109A2, 3)   # the int16 at polarity[62] of the first (.bss); the second's is padding
+    MOD_LIMITS = (                         # destination <= 0x3A -> <= 0x3E
+        (0x4250E0, "3a2d", "3e2d"),        # route add 0x425040: cmp r5,#0x3a
+        (0x42B562, "3a2e", "3e2e"),        # source setter: cmp r6,#0x3a (re-adds the route)
+        (0x42B5FC, "3a29", "3e29"),        # destination setter 0x42B5FC: cmp r1,#0x3a
+        (0x42ADB0, "03f17602", "03f17e02"),   # clear all: route[0..58] = 0x7F -> [0..62] (add.w r2,r3,#0x76)
+        (0x42BC24, "03f17602", "03f17e02"),   # mod init 0x42BC18: the same loop
     )
     MAIN_LITERAL, MAIN = 0x410248, 0x42BD15   # reset handler: ldr r3,=main ; blx r3
     # Argon filters as types 38-45 (tools/glue/argon_filter.c): Carbon's filter globals, as its L
@@ -957,8 +967,8 @@ def patch_slave(carbon, cobalt, argon):
     tab_at = stub_at + len(stub)
     check(tab_at <= C.FLASH_END, "slave flash (Free Run stub)")
 
-    # 10. Distortion and Spread as mod destinations 59, 60 (see NOTES.md, "Distortion as a mod destination" and
-    # "Argon Spread on Iron")
+    # 10. Distortion, Spread and Param B as mod destinations 59-62 (see NOTES.md, "Distortion as a mod destination",
+    # "Argon Spread on Iron" and "Param B as a mod destination")
     end = BASE + len(carbon)
     at = (tab_at + 15) & ~15
     n = N_DESTS + EXTRA_DESTS
@@ -968,17 +978,18 @@ def patch_slave(carbon, cobalt, argon):
     at = extend_table(img, at, C.MOD_DEST_IDS, N_DESTS, [0x7F] * EXTRA_DESTS, 2, end, "slave mod dest -> ID")
     for t in C.MOD_PASSES:                                # [59] is padding, but [60] isn't free
         check(img[t + DEST_DIST - BASE] == 0, f"slave mod table {t:#x}[59]")
-        at = extend_table(img, at, t, N_DESTS + 1, [0], 1, end, f"slave mod table {t:#x}")
+        at = extend_table(img, at, t, N_DESTS + 1, [0] * (EXTRA_DESTS - 1), 1, end, f"slave mod table {t:#x}")
     for t in C.MOD_RAM_AT_59:                             # RAM bytes [59]: padding, not referenced
         check(not literal_refs(img, t + DEST_DIST, end) and not literal_refs(img, t + DEST_DIST - 3, end),
               f"slave RAM {t:#x}[59]")
     for a, old, new in C.MOD_LIMITS:
         bump(img, a, old, new, f"slave mod destination limit at {a:#x}")
     # the routing array (int16 per destination) is followed by an int16 that the setter of patch +0x53
-    # writes (.data value 0x7FFF), then a float, and bytes [60] of the two polarity arrays are variables too: all
-    # move to free RAM, so route[59], route[60] and those bytes are what they leave
+    # writes (.data value 0x7FFF), then another int16 and a float per voice, and bytes [60] and [62] of the polarity
+    # arrays are variables too: all move to free RAM, so route[59-62] and those bytes are what they leave
     md_ram = (af_bss + af["sections"][".bss"][2] + 15) & ~15
-    check(md_ram + 16 <= C.ARGON_BSS[0], "slave RAM (mod destinations 59, 60)")
+    md_voice = 20                                         # the float[4]'s offset in md_ram
+    check(md_ram + md_voice + C.MOD_ROUTE62_VAR[2] <= C.ARGON_BSS[0], "slave RAM (mod destinations 59-62)")
     route59 = C.MOD_ROUTE + 2 * DEST_DIST
     route60 = C.MOD_ROUTE + 2 * DEST_SPREAD
     refs = literal_refs(img, route59, end)
@@ -986,9 +997,13 @@ def patch_slave(carbon, cobalt, argon):
     for r in refs:
         struct.pack_into("<I", img, r - BASE, md_ram)
     moved = [(C.MOD_ROUTE60_VAR, md_ram + 4)] + [(v, md_ram + 8 + 4 * i) for i, v in enumerate(C.MOD_POLARITY_VARS)]
+    moved += [(C.MOD_POLARITY62_VAR, md_ram + 16), (C.MOD_ROUTE62_VAR[:2], md_ram + md_voice)]
     check(C.MOD_ROUTE60_VAR[0] == route60, "slave route[60]")
+    check(C.MOD_ROUTE62_VAR[0] == C.MOD_ROUTE + 2 * DEST_PARAM_B[1], "slave route[62]")
     for t, (var, _) in zip(C.MOD_RAM_AT_59, C.MOD_POLARITY_VARS):
         check(var == t + DEST_SPREAD, f"slave polarity[60] of {t:#x}")
+    check(C.MOD_POLARITY62_VAR[0] == C.MOD_RAM_AT_59[0] + DEST_PARAM_B[1], "slave polarity[62]")
+    check(not literal_refs(img, C.MOD_RAM_AT_59[1] + DEST_PARAM_B[1], end), "slave polarity[62] of the second array")
     for (var, count), new in moved:
         refs = literal_refs(img, var, end)
         check(len(refs) == count, f"slave literals to {var:#x}")
@@ -1003,11 +1018,15 @@ def patch_slave(carbon, cobalt, argon):
     s.movs("r1", 0)                                       # the polarity variables were .bss
     s.str("r1", "r0", 8)
     s.str("r1", "r0", 12)
-    s.mov32("r2", route60)                                # the float's .data value is there at boot
+    s.str("r1", "r0", 16)
+    s.mov32("r2", route60)                                # the .data values are there at boot
     s.ldr("r1", "r2")
     s.str("r1", "r0", 4)
+    for i in range(0, C.MOD_ROUTE62_VAR[2], 4):
+        s.ldr("r1", "r2", 4 + i)
+        s.str("r1", "r0", md_voice + i)
     s.movs("r1", 0x7F)
-    s.h(0x8011)                                           # strh r1, [r2]
+    s.h(0x8011, 0x8051, 0x8091)                           # strh r1, [r2] ; [r2, #2] ; [r2, #4]: route[60-62]
     s.mov32("r0", route59)
     s.h(0x8001)
     s.b(C.MAIN & ~1)
@@ -1015,7 +1034,7 @@ def patch_slave(carbon, cobalt, argon):
     put(img, boot, stub)
     struct.pack_into("<I", img, C.MAIN_LITERAL - BASE, boot | 1)
     tab_at = boot + len(stub)
-    check(tab_at <= C.FLASH_END, "slave flash (mod destinations 59, 60)")
+    check(tab_at <= C.FLASH_END, "slave flash (mod destinations 59-62)")
     syms.update(mod_dest_boot=boot, mod_dest_ram=md_ram)
 
     syms["end"] = tab_at
@@ -1079,7 +1098,8 @@ class CarbonMaster:
 
     # multi (tools/glue/multi_master.c)
     MULTI_RAM = 0x20454000                 # glue .bss (free RAM, above the preview scratch)
-    MOD_RAM = MULTI_RAM - 0x10             # moved out of the routing array: route[59]'s int16, route[60]'s word
+    MOD_RAM = MULTI_RAM - 0x10             # moved out of the routing array: route[59]'s int16 (+0), route[60]'s word
+                                           # (+4), route[62]'s slot status array (+8)
     # mod engine (a copy of the slave's on the edit buffer): per-destination tables, 59 entries
     MOD_PAIRS = 0x4521F8                   # allowed (source, destination): word [src + 12 * dst]
     MOD_FLAGS = 0x452070                   # word per destination; bit 0: computed here (FX destinations)
@@ -1088,10 +1108,12 @@ class CarbonMaster:
     MOD_ROUTE = 0x2040075C                 # int16 per destination (.data)
     MOD_ROUTE59_LITERALS = (0x43162C, 0x435CD8, 0x4391F8, 0x439AF8, 0x440664)   # the int16 after it
     MOD_ROUTE60_VAR = (0x204007D4, 20)     # the word route[60] and [61] overlap (.data), its literals
+    MOD_ROUTE62_VAR = (0x204007D8, 4, 8)   # the slot status byte per slot route[62] overlaps: literals, size
+    MOD_STATUS_WALK = 0x204007D7           # one literal to the byte before them: 0x43DD90 ldrb r6,[r5,#1]!
     MOD_LIMITS = (
-        (0x4260FA, "3a29", "3c29"),        # find slot (source, destination) 0x4260F4: cmp r1,#0x3a
-        (0x42DE6C, "3a2f", "3c2f"),        # route add 0x42DDC4: cmp r7,#0x3a
-        (0x43CD5C, "3a29", "3c29"),        # destination setter: cmp r1,#0x3a
+        (0x4260FA, "3a29", "3e29"),        # find slot (source, destination) 0x4260F4: cmp r1,#0x3a
+        (0x42DE6C, "3a2f", "3e2f"),        # route add 0x42DDC4: cmp r7,#0x3a
+        (0x43CD5C, "3a29", "3e29"),        # destination setter: cmp r1,#0x3a
     )
     SEQ_LANE_IDS = 0x44CE7C                # per parameter ID: nonzero = sequencer parameter lanes may record it
     MAIN_LITERAL = 0x410374                # reset handler: ldr r3,=main ; blx r3
@@ -1457,8 +1479,8 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
         syms.update(patch_master_multi(img, (at + 0xFF) & ~0xFF, hooked, asyms["am_convert"]))
         at = syms["multi_end"]
 
-    # 7. Distortion and Spread as mod destinations 59, 60: the master accepts and keeps them (its own mod engine
-    # only computes the FX destinations, flag bit 0)
+    # 7. Distortion, Spread and Param B as mod destinations 59-62: the master accepts and keeps them (its own mod
+    # engine only computes the FX destinations, flag bit 0)
     end = BASE + len(master)
     at = (at + 15) & ~15
     at = extend_table(img, at, M.MOD_PAIRS, 12 * 4 * N_DESTS, struct.pack("<12I", *[1] * 12) * EXTRA_DESTS, 1, end,
@@ -1467,7 +1489,7 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     at = extend_table(img, at, M.MOD_DEST_IDS, N_DESTS, [0x7F] * EXTRA_DESTS, 2, end, "master mod dest -> ID")
     for t in M.MOD_PASSES:
         check(img[t + DEST_DIST - BASE] == 0, f"master mod table {t:#x}[59]")
-        at = extend_table(img, at, t, N_DESTS + 1, [0], 1, end, f"master mod table {t:#x}")
+        at = extend_table(img, at, t, N_DESTS + 1, [0] * (EXTRA_DESTS - 1), 1, end, f"master mod table {t:#x}")
     for a, old, new in M.MOD_LIMITS:
         bump(img, a, old, new, f"master mod destination limit at {a:#x}")
     route59 = M.MOD_ROUTE + 2 * DEST_DIST
@@ -1482,16 +1504,27 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     check(len(refs) == count, f"master literals to {var:#x}")
     for r in refs:
         struct.pack_into("<I", img, r - BASE, M.MOD_RAM + 4)
+    var, count, size = M.MOD_ROUTE62_VAR
+    check(var == M.MOD_ROUTE + 2 * DEST_PARAM_B[1] and M.MOD_STATUS_WALK == var - 1, "master route[62]")
+    check(8 + size <= 0x10, "master RAM (mod destinations 59-62)")
+    refs = literal_refs(img, var, end)
+    check(len(refs) == count, f"master literals to {var:#x}")
+    for r in refs:
+        struct.pack_into("<I", img, r - BASE, M.MOD_RAM + 8)
+    refs = literal_refs(img, M.MOD_STATUS_WALK, end)
+    check(len(refs) == 1, f"master literals to {M.MOD_STATUS_WALK:#x}")
+    struct.pack_into("<I", img, refs[0] - BASE, M.MOD_RAM + 8 - 1)
     boot, main = at, u32(img, M.MAIN_LITERAL)             # main, or the multi's boot stub
     s = Asm(boot)
     s.mov32("r0", M.MOD_RAM)
     s.movw("r1", 0x7FFF)
     s.h(0x8001)                                           # strh r1, [r0]
-    s.mov32("r2", route60)                                # the word's .data value is there at boot
-    s.ldr("r1", "r2")
-    s.str("r1", "r0", 4)
+    s.mov32("r2", route60)                                # the .data values are there at boot
+    for i in range(0, 4 + size, 4):
+        s.ldr("r1", "r2", i)
+        s.str("r1", "r0", 4 + i)
     s.movs("r1", 0x7F)
-    s.h(0x8011)                                           # strh r1, [r2]
+    s.h(0x8011, 0x8051, 0x8091)                           # strh r1, [r2] ; [r2, #2] ; [r2, #4]: route[60-62]
     s.mov32("r0", route59)
     s.h(0x8001)
     s.b(main & ~1)
@@ -1499,7 +1532,7 @@ def patch_master(master, cobalt_master, argon_panel, multi=True):
     put(img, boot, stub)
     struct.pack_into("<I", img, M.MAIN_LITERAL - BASE, boot | 1)
     at = boot + len(stub)
-    check(at <= M.FREE_END, "master free flash (mod destinations 59, 60)")
+    check(at <= M.FREE_END, "master free flash (mod destinations 59-62)")
     syms.update(mod_dest_boot=boot)
 
     img.extend(b"\xff" * ((-len(img)) % PAGE))
@@ -1674,13 +1707,14 @@ class CarbonPanel:
     MOD_POSITION = 0x446490                # destination -> position
     MOD_ORDER_AT = 4                       # Distortion's position: after Filter Cutoff, Reso, Warp
     MOD_ORDER_AFTER = 2                    # Spread's: after Osc XMod, the last oscillator destination
+    MOD_ORDER_PARAM_B = (0, 1)             # Param B's: after Osc1 Contour, Osc2 Contour
     MOD_DEST_OF_ID = 0x444364              # word per parameter ID: its destination (knob mod assign)
     MOD_DEST_NAME = 0x41B420               # (destination, out): push {r4,r5} ; mov r3,r1 ; cmp r0,#0x7f
     MOD_LIMITS = (
-        (0x4161CC, "3a29", "3c29"),        # allowed(source, destination) 0x4161C8: cmp r1,#0x3a
-        (0x42663C, "3a29", "3c29"),        # destination setter: cmp r1,#0x3a (else only 0x7F)
-        (0x435ECE, "3a2e", "3c2e"),        # knob handler, mod assign: cmp r6,#0x3a
-        (0x42D54E, "3a28a8bf3a20", "3c28a8bf3c20"),   # encoder: cmp r0,#0x3a ; it ge ; movge r0,#0x3a
+        (0x4161CC, "3a29", "3e29"),        # allowed(source, destination) 0x4161C8: cmp r1,#0x3a
+        (0x42663C, "3a29", "3e29"),        # destination setter: cmp r1,#0x3a (else only 0x7F)
+        (0x435ECE, "3a2e", "3e2e"),        # knob handler, mod assign: cmp r6,#0x3a
+        (0x42D54E, "3a28a8bf3a20", "3e28a8bf3e20"),   # encoder: cmp r0,#0x3a ; it ge ; movge r0,#0x3a
     )
     WARP_KNOB = 0x43627C                   # Warp case (knob 18): ldr r3,=patch ; movs r0,#0x7f ;
                                            # ldrb.w r9,[r3,#0x17] ; mov.w r10,#0x21 ; b KNOB_SET (no other layer)
@@ -2318,8 +2352,9 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     put(img, a, thumb.enc_b_w(a, stub_at))
     syms["level1_knob"] = stub_at
 
-    # 5b'. Distortion and Spread as mod destinations 59, 60: allowed for every source (as on Argon), listed after
-    # Filter Warp and Osc XMod, named as on Argon; Patch+Warp's and Patch+Level1's mod assign go to them
+    # 5b'. Distortion, Spread and Param B as mod destinations 59-62: allowed for every source (as on Argon and
+    # Cobalt), listed after Filter Warp, Osc XMod and each Contour; Patch+Warp's, Patch+Level1's and Patch+Contour's
+    # mod assign go to them
     end = BASE + len(panel)
     at = (at + 15) & ~15
     at = extend_table(img, at, P.MOD_PAIRS, 12 * 4 * N_DESTS, struct.pack("<12I", *[1] * 12) * EXTRA_DESTS, 2, end,
@@ -2330,31 +2365,33 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
           "panel mod destination order")
     order.insert(P.MOD_ORDER_AT, DEST_DIST)
     order.insert(order.index(P.MOD_ORDER_AFTER) + 1, DEST_SPREAD)
+    for after, dest in zip(P.MOD_ORDER_PARAM_B, DEST_PARAM_B):
+        order.insert(order.index(after) + 1, dest)
     position = [order.index(d) for d in range(N_DESTS + EXTRA_DESTS)]
     at = extend_table(img, at, P.MOD_ORDER, 0, order, 1, end, "panel mod destination order")
     at = extend_table(img, at, P.MOD_POSITION, 0, position, 2, end, "panel mod destination positions")
     for a, old, new in P.MOD_LIMITS:
         bump(img, a, old, new, f"panel mod destination limit at {a:#x}")
-    for pid, dest in ((ID_DIST, DEST_DIST), (ID_SPREAD, DEST_SPREAD)):
+    for pid, dest in ((ID_DIST, DEST_DIST), (ID_SPREAD, DEST_SPREAD), *zip(ID_PARAM_B, DEST_PARAM_B)):
         e = P.MOD_DEST_OF_ID + 4 * pid
         check(img[e - BASE] == 0x7F, f"panel mod destination of ID {pid:#x}")
         img[e - BASE] = dest
     expect(img, P.MOD_DEST_NAME, "30b40b467f28", "panel mod destination names")
     name_at = at
-    put(img, name_at, b"Distortion\0".ljust(16, b"\0") + b"Osc Spread\0".ljust(16, b"\0"))
-    at = name_at + 32
+    names = (DEST_DIST, "Distortion"), (DEST_SPREAD, "Osc Spread"), (DEST_PARAM_B[0], "Osc1 Param B"), \
+            (DEST_PARAM_B[1], "Osc2 Param B")
+    put(img, name_at, b"".join(n.encode().ljust(16, b"\0") for _, n in names))
+    at = name_at + 16 * len(names)
     s = Asm(at)
-    s.cmp("r0", DEST_DIST)
-    s.bcond("eq", "dist")
-    s.cmp("r0", DEST_SPREAD)
-    s.bcond("ne", "stock")
-    s.mov("r0", "r1")
-    s.mov32("r1", name_at + 16)
-    s.b(P.STRCPY & ~1)
-    s.label("dist")
-    s.mov("r0", "r1")
-    s.mov32("r1", name_at)
-    s.b(P.STRCPY & ~1)
+    for dest, name in names:
+        s.cmp("r0", dest)
+        s.bcond("eq", name)
+    s.b("stock")
+    for i, (_, name) in enumerate(names):
+        s.label(name)
+        s.mov("r0", "r1")
+        s.mov32("r1", name_at + 16 * i)
+        s.b(P.STRCPY & ~1)
     s.label("stock")
     s.h(0xB430, 0x460B)                                   # push {r4, r5} ; mov r3, r1
     s.b(P.MOD_DEST_NAME + 4)

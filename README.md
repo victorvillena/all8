@@ -144,7 +144,14 @@ python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
   numbers Carbon 1.1 doesn't use. A connected editor gets it like the other parameters, so the patched app's
   `param-b` knobs follow the panel.
 - Level, XMod, XCore, Drift, the mod matrix and the filters work on Cobalt Cores as on Carbon's. Contour
-  modulation reaches Param A; Param B has no mod destination.
+  modulation reaches Param A.
+- **Param B is a mod destination** (2026-11-05, checked in emulation only), for the Cobalt algorithms: Dest **Osc1 Param
+  B** and **Osc2 Param B** follow Osc1 Contour and Osc2 Contour in the mod slots' Dest list (values 61 and 62), for
+  every source, or Patch+Contour1 / Patch+Contour2 while choosing a destination. It works as on the Cobalt8: most
+  algorithms take it per sample, and those with sub-oscillators (VA Sweep, Spread Saw, Spread Sqr, Spread Tri, PWM,
+  PWM Dual) move their ratios once a block. On Argon's types a slot on it has no effect: the WavMod stays the one Param
+  B picks, as a WavMod is a table build. Carbon's Cores have no Param B, so it does nothing there either. The patched
+  MODALapp doesn't list these two destinations yet, and shows such a slot's Dest blank.
 - The oscillator waveform display uses Cobalt's own preview renderer, with Param A and Param B.
 - Param B can't be recorded into the sequencer's parameter lanes and isn't touched by Randomise Patch.
 - Stock patches load unchanged (they hold 0 in +0x66/+0x67).
@@ -459,8 +466,8 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
     Transform is set to 0. The Modes (Retrig/Free/Sngl) move into Carbon's packed Mode byte;
   - mod matrix: the destinations from Filter Cutoff on move up 3 places (Carbon has the three LFO Transforms
     before them). Osc Mix becomes Osc2 Level, plus Osc1 Level with the opposite depth in a free slot when there
-    is one, so the modulation still shifts the balance. Osc1/Osc2 B slots are cleared: Param B has no mod
-    destination on Iron.
+    is one, so the modulation still shifts the balance. Osc1/Osc2 B slots are cleared: the app doesn't know Iron's
+    Param B destinations yet.
 
   - with `dump-layout`, Cobalt's Free Run goes to bit 6 of XCore's byte, where Iron now keeps it, and
     Distortion is 0.
