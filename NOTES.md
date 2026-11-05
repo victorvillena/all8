@@ -2571,6 +2571,30 @@ here), the Device Selection Box's list, the real connect dump reaching the app (
 the bit set), and anything with a synth. The script's patch name needs bank and slot at bytes 6 and 7, or the app
 crashes on its index. Breakpoints on `getProperty` slow the dump's decoding by tens of seconds.
 
+**Iron's colours** (`iron-colour`, 2026-11-05). Checked against the running app with a stand-in synth, **not with a
+synth**.
+- *Where the colours are.* One holder (getter 0x100251564, global at 0x102BFCFB0) has every LookAndFeel: Argon +0x5D0,
+  Cobalt +0x7C0, Carbon +0x9C8 and +0xBB8 (`CarbonLookAndFeel`, constructor 0x1002656B8, argument 0 and 1), Element
+  +0xDA8. The Carbon sections take one of the two at construction, so all Carbon-based synths share them. The colours
+  are a juce::Array at LookAndFeel +0xE8 of {ID, ARGB}, sorted by ID (`setColour` 0x10169B110). The panels are
+  0xFF888888 (Argon's 0xFF5D7080).
+- *The change.* `swap_colours` rewrites the array's values through a table of grey and rust pairs, one way or back.
+  `sendLookAndFeelChange` (0x101657A70) on the top level (0x1016453EC) repaints. The dark panels (0xFF272727) stay: the
+  mod slots' menus keep the fill they were given at construction, so a warm dark tone left bands of grey in them.
+- *When.* Modal_Tab_Bar has the tab on show at +0x1D0, and each tab its device's tree at +0x470. 0x100E010B4 is called
+  after any change of tab, added or removed tabs included, so `iron_tab_show` wraps it. `show_iron` asks too, for the
+  connect dump. Both read the tab on show's Name, so a dump from a unit in another tab changes nothing.
+- *Contrast.* The labels share the panels' dark tone. Labels on the panel: stock 2.27:1 dark and 3.06:1 light; the
+  first try (0x8E4B2C, 0x55291A) was 1.86:1 dark, so the panel went lighter and the dark tone darker (0x9A5230,
+  0x381A0F): 2.74:1 and 4.99:1.
+
+Checked: rendered in the app (`cacheDisplayInRect:` from an lldb expression; pixels, not breakpoints). Iron dump on
+variants 0, 2, 4: panels 0x9A5230. No bit, variants 0, 2: 0x888888. `--no-iron-colour` with the bit: 0x888888. One session,
+Iron, stock, Iron, nothing: rust, grey, rust, empty window. Two units, `IRON8M` and `CARBON8X`: the colour followed three
+changes of tab (made as the bar's 0x100E05AD8 does: set +0x1D0, call 0x100E010B4). All six lower pages, opened with
+real click events, are rust. **Left grey:** one line in the filter graph (0xFF505050, set at construction). **Not
+checked:** menus that pop up, tooltips, the small-screen layout and anything with a synth.
+
 **Carbon editor: Core names, Contour labels, waveform** (`cobalt-cores`, checked on hardware 2026-10-30):
 - A header holds `static const char *[]` lists: 56 Core names, then 56 Contour knob names, then the XCore modes,
   LFO shapes and so on (first copy at 0x102A7B200). Each of the 258 compile units that include it builds its

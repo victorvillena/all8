@@ -395,6 +395,9 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
   from 2026-11-05 or later; one from 2026-11-04 shows the name from the first patch load, and an older one stays
   `CARBON8`. The tab
   says `CARBON8` for a moment on connecting, as does "Setting up your CARBON8...", until that dump arrives.
+- The Carbon editor is rust instead of grey while the tab on show is a synth running Iron (feature `iron-colour`, needs
+  `iron-name`), so an Iron stands out from a stock Carbon, as the Argon and Cobalt editors do. The colours go with the
+  tab: with an Iron and a stock unit connected, each tab shows its own. `--no-iron-colour` keeps the grey.
 - `--device-name` replaces `IRON8` (printable ASCII, up to 32 characters), and the unit's M or X still follows it.
   `--set` takes that name from what
   [`boot_screen.py`](#toolsboot_screenpy-boot-screen-name) put on the set's panel (`IRON` + `8`); the set must be

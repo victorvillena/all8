@@ -42,6 +42,7 @@
  *
  * Entry points (installed by modalapp_patch_macos.py):
  *   argon_dump            replaces the patch dump decoder 0x100BFAA00 (dump_stock is its stock code)
+ *   iron_tab_show         replaces Modal_Tab_Bar's 0x100E010B4 (tab_show_stock is its stock code)
  *   argon_osc_graph       replaces the oscillator section's waveform update 0x1009C8598 (osc_graph_stock)
  *   argon_osc_listener    called by the Param B listener stub for the other sliders; 1 = handled
  *   argon_osc_attach      called by the Param B constructor stub after the knobs are made
@@ -133,12 +134,16 @@ extern const struct var *tree_get(struct tree *t, struct ident *id);
 extern void tree_set(struct tree *t, struct ident *id, struct var *value, void *undo);
 extern void ident_ctor(struct ident *id, const char *name);
 extern void ident_dtor(struct ident *id);
+extern u8 *laf_holder(void);                /* the app's one holder of the LookAndFeels */
+extern void *top_level(void *component);
+extern void send_laf_change(void *component);
 extern void var_ctor(struct var *v, const char *text);
 extern void var_dtor(struct var *v);
 extern u8 var_is(const struct var *v, const char *text);
 /* the stock code of the two hooked entry points (trampolines placed by the tool) */
 extern u8 dump_stock(void *dev, const u8 *msg, int flag);
 extern void osc_graph_stock(void *section, int osc, int core);
+extern void tab_show_stock(void *bar);
 
 /* ---- placed by the tool ---- */
 extern const u8 argon_flags[];              /* in the glue segment: the features built */
@@ -151,6 +156,7 @@ extern u8 argon_globals[];                  /* zero-filled end of __DATA */
 #define F_SPREAD  8
 #define F_TUNE    16
 #define F_NAME    32
+#define F_COLOUR  64
 
 /* oscillator section (editor + 0x280) */
 #define EDITOR_OSC     0x280
@@ -184,6 +190,13 @@ extern u8 argon_globals[];                  /* zero-filled end of __DATA */
 /* menus (ArgonTextSlider, the Core menus' class) */
 #define MENU_SIZE      0x2B0
 #define MENU_TITLE     0x1C0
+/* the LookAndFeels: every Carbon section uses one of these two, in the holder */
+#define HOLDER_CARBON  0x9C8
+#define HOLDER_CARBON2 0xBB8
+#define LAF_COLOURS    0xE8                 /* juce::Array of {colour ID, ARGB}, sorted by ID */
+/* Modal_Tab_Bar and its tabs */
+#define BAR_TAB        0x1D0                /* the tab on show */
+#define TAB_TREE       0x470                /* its device's tree */
 /* the mod section's destinations: {String name, int value}, value = the firmware's destination + 1 */
 #define MOD_ITEM_SIZE  0x10
 #define MOD_ITEM_VALUE 8
@@ -223,6 +236,8 @@ struct globals {
     void *menu_vt[7];                       /* the same for the WavMod menus' listener */
     struct fext *fx[MAX_SECTIONS];          /* live filter sections, for the renderer stub */
     u8 nrpn_msb, nrpn_lsb;
+    u8 rusty;                               /* the Carbon LookAndFeels have Iron's colours */
+    void *tab_bar;
 };
 
 #define G ((struct globals *)argon_globals)
@@ -267,6 +282,62 @@ static void tree_put(struct tree *t, struct ident *id, const char *text)
     var_dtor(&v);
 }
 
+/* Iron's colours, in place of the Carbon LookAndFeels' greys. Every Carbon-based synth shares those two
+   LookAndFeels, so the colours go with the tab on show. Nothing else in them has these values, and no two
+   pairs share one, so a swap can be undone. The dark panels stay as they are: their menus keep the fill
+   they were built with. The dark tones are darker than the greys' share of the panel would give, so that
+   labels stand out from the rust as much as they do from the grey. */
+static const u32 iron_colours[][2] = {
+    { 0xFF888888, 0xFF9A5230 },             /* the panels */
+    { 0xFF7A7A7A, 0xFF8A4A2B },
+    { 0xFF747474, 0xFF834629 },             /* the tab that's selected */
+    { 0xFF626262, 0xFF6F3B23 },
+    { 0xFF505050, 0xFF381A0F },             /* labels, lines and knob rings */
+    { 0xFF3B3B3B, 0xFF2C140C },
+};
+
+static void swap_colours(u8 *laf, int rusty)
+{
+    struct { u32 id, argb; } *set = AT(laf, LAF_COLOURS);
+    int count = *(int *)(laf + LAF_COLOURS + 12);
+    for (int i = 0; i < count; i++)
+        for (unsigned c = 0; c < sizeof iron_colours / sizeof iron_colours[0]; c++)
+            if (set[i].argb == iron_colours[c][!rusty]) {
+                set[i].argb = iron_colours[c][rusty];
+                break;
+            }
+}
+
+static void show_tab_colours(void)
+{
+    void *bar = G->tab_bar;
+    if (!bar)
+        return;
+    u8 *tab = AT(bar, BAR_TAB);
+    int rusty = 0;
+    if (tab) {
+        struct ident name;
+        ident_ctor(&name, "Name");
+        rusty = var_is(tree_get((struct tree *)(tab + TAB_TREE), &name), iron_name) != 0;
+        ident_dtor(&name);
+    }
+    if (rusty == G->rusty)
+        return;
+    G->rusty = rusty;
+    u8 *holder = laf_holder();
+    swap_colours(holder + HOLDER_CARBON, rusty);
+    swap_colours(holder + HOLDER_CARBON2, rusty);
+    send_laf_change(top_level(bar));
+}
+
+/* replaces Modal_Tab_Bar's 0x100E010B4, which it calls whenever the tab on show or the tabs change */
+void iron_tab_show(void *bar)
+{
+    tab_show_stock(bar);
+    G->tab_bar = bar;
+    show_tab_colours();
+}
+
 /* The layout bit is Iron's alone, so a dump that has it names the synth. The device tree's Name and Suffix
    are what the app shows, and Suffix already holds the unit's letter (M, X or none, from its variant). The
    tab only rebuilds its title when Suffix changes: hence the value in between. */
@@ -286,6 +357,8 @@ static void show_iron(void *dev)
     ident_dtor(&suffix);
     ident_dtor(&name);
     tree_dtor(&t);
+    if (on(F_COLOUR))
+        show_tab_colours();
 }
 
 u8 argon_dump(void **devp, const u8 *msg, int flag)

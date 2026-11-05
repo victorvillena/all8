@@ -22,6 +22,9 @@ Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported
                    is shown as IRON8, or IRON8M / IRON8X on those units (--device-name or --set change the name
                    before the letter). Other Carbon-based firmwares stay CARBON8. The bit is in the dump the synth sends on connecting,
                    from Iron's 2026-11-05 builds; an Iron from 2026-11-04 shows it from the first patch load.
+  iron-colour      (feature iron-colour, needs iron-name) the Carbon editor is rust instead of grey while the tab on
+                   show is a synth running Iron. The colours go with the tab, as all Carbon-based synths share the
+                   editor's LookAndFeels.
   device-name      (with --no-iron-name, and --device-name or --set) the CARBON8 record's display name, which
                    the app shows for any Carbon-based synth and in its menus, points at a new string in the
                    zero padding at the end of __TEXT. The port name the app looks for, the short name and the
@@ -92,6 +95,7 @@ Usage:
                                 [--no-multi] [--no-cobalt-import] [--no-dump-layout]
                                 [--no-argon-cores] [--no-oscmod] [--no-argon-filters]
                                 [--no-spread] [--no-tune-mode] [--no-argon-import] [--no-iron-name]
+                                [--no-iron-colour]
   modalapp_patch_macos.py check [--app SRC.app]
 """
 import argparse
@@ -514,7 +518,7 @@ OSCMOD_NAMES = ["Phase Mod", "Hard Sync", "Wind Sync", "Poly Shaper", "Inverter"
 ARGON_FILTERS = ["Standard", "Standard Notch", "Classic", "Classic Notch", "Ladder", "Ladder Hybrid",
                  "Ladder Phaser", "Sallen-Key"]                # Types 38-45 (Argon's 0-7)
 ARGON_FLAGS = {"argon-cores": 1, "argon-filters": 2, "dump-layout": 4, "spread": 8, "tune-mode": 16,
-               "iron-name": 32}            # app_argon.c F_*
+               "iron-name": 32, "iron-colour": 64}     # app_argon.c F_*
 ARGON_FEATURES = ("dump-layout", "argon-cores", "oscmod", "argon-filters", "spread", "tune-mode")
 ARGON_DATA = 0x102BFF400                   # __DATA after the multi's globals (MULTI_DATA + 0x400)
 ARGON_EXTERNS = {
@@ -536,9 +540,11 @@ ARGON_EXTERNS = {
     "text_knob_set": 0x100679A44, "string_from_int": 0x10115DAF8, "mod_item_ctor": 0x1009BBC28,
     "mod_list_stock": 0x1009BBC64, "device_tree": 0x100C2B700, "tree_dtor": 0x101214FEC, "tree_get": 0x101216538,
     "tree_set": 0x101216758, "ident_ctor": 0x1011435F4, "ident_dtor": 0x10113F59C, "var_ctor": 0x101184DE4,
-    "var_dtor": 0x10113F570, "var_is": 0x1011861E8,
+    "var_dtor": 0x10113F570, "var_is": 0x1011861E8, "laf_holder": 0x100251564, "top_level": 0x1016453EC,
+    "send_laf_change": 0x101657A70,
 }
 DUMP_DECODE = 0x100BFAA00                  # sub sp, sp, #0x170   (device **, const u8 *dump, flag)
+TAB_SHOW = 0x100E010B4                     # sub sp, sp, #0x20    (Modal_Tab_Bar *)
 OSC_GRAPH = 0x1009C8598                    # sub sp, sp, #0x30    (section, osc, Core)
 CORE_RANGE = (0x100AA5C74, 0x100AA6174)    # mov w7, #0x7f: the parameter list's Osc1Core / Osc2Core max
 FILTER_NEW = 0x1009FA284                   # bl operator new (x0 = 0x210)
@@ -1023,6 +1029,10 @@ def argon_patches(addr, feats):
         patches.append(Patch("dump-layout", DUMP_DECODE, word(sub_imm(SP, SP, 0x170)),
                              word(branch(DUMP_DECODE, addr["argon_dump"])),
                              "patch dumps: Distortion, Free Run and the type bits in Iron's layout"))
+    if "iron-colour" in feats:
+        patches.append(Patch("iron-colour", TAB_SHOW, word(sub_imm(SP, SP, 0x20)),
+                             word(branch(TAB_SHOW, addr["iron_tab_show"])),
+                             "tabs: Iron's colours in the Carbon editor while a synth running Iron is on show"))
     if "argon-cores" in feats:
         patches.append(Patch("argon-graph", OSC_GRAPH, word(sub_imm(SP, SP, 0x30)),
                              word(branch(OSC_GRAPH, addr["argon_osc_graph"])),
@@ -1069,7 +1079,7 @@ def argon_patches(addr, feats):
 
 def argon_block(base, feats, iron_name):
     """(bytes at base, {name: address}): the features' flags, the name for a synth running Iron, the
-    trampolines for the two hooked entry points, glue/app_argon.c and the filter layout stubs"""
+    trampolines for the three hooked entry points, glue/app_argon.c and the filter layout stubs"""
     arm64_obj, glue = load_app_glue("app_argon")
     flags = sum(v for k, v in ARGON_FLAGS.items() if k in feats)
     head = bytes([flags]) + bytes(15) + iron_name.encode().ljust(NAME_MAX + 16, b"\0")
@@ -1078,6 +1088,8 @@ def argon_block(base, feats, iron_name):
     a(sub_imm(SP, SP, 0x170)); a.b(DUMP_DECODE + 4)
     tramp["osc_graph_stock"] = a.pc
     a(sub_imm(SP, SP, 0x30)); a.b(OSC_GRAPH + 4)
+    tramp["tab_show_stock"] = a.pc
+    a(sub_imm(SP, SP, 0x20)); a.b(TAB_SHOW + 4)
     head += a.code()
     externs = dict(ARGON_EXTERNS, argon_flags=base, iron_name=base + 16, argon_globals=ARGON_DATA, **tramp)
     text, addr = arm64_obj.link_object(glue, base + len(head), externs)
@@ -1813,6 +1825,7 @@ FEATURES = [
      ("cobalt-import", "oscmod", "argon-filters", "spread", "tune-mode")),
     ("iron-name", "show a synth running Iron as IRON8, IRON8M or IRON8X, found from its patch dumps; any other Carbon-based "
                   "firmware stays CARBON8", ("dump-layout",)),
+    ("iron-colour", "Carbon editor: rust colours in place of the greys while a synth running Iron is on show", ("iron-name",)),
 ]
 
 
