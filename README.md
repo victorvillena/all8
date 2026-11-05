@@ -128,6 +128,8 @@ python3 tools/iron.py cores      # type number of each Cobalt algorithm and Argo
 python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
 ```
 
+- The set boots as `IRON8` (`IRON8M`, `IRON8X` on those units) over `Carbon+Cobalt+Argon v1.1`, and Settings >
+  Version says `IRON8 1.1`. [`boot_screen.py`](#toolsboot_screenpy-boot-screen-name) can change that on the built set.
 - Cores 0–55 are Carbon's own. Cores 56–95 are Cobalt's algorithms in Cobalt's order (56 VA Sweep …
   95 Filt Noise), named as on the Cobalt8.
 - Each oscillator's **Contour** is the algorithm's Param A. When you edit it on a Cobalt Core, the
@@ -339,10 +341,10 @@ models, and writes a copy of the set with only the panel changed.
 # What a set shows now (drawn in the terminal; --png writes a 4x preview image)
 python3 tools/boot_screen.py show out/
 
-# "NOVA" instead of "CARBON8"
+# "NOVA" instead of "IRON8"
 python3 tools/boot_screen.py build out/ renamed/ --name NOVA --suffix ""
 
-# "CARBON8" with "Custom v1.1" underneath
+# "IRON8" with "Custom v1.1" underneath
 python3 tools/boot_screen.py build out/ renamed/ --subtitle Custom
 ```
 

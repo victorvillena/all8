@@ -128,6 +128,9 @@ Multi (replaces the sequencer; leave it out with --no-multi). Details in NOTES.m
           turns the multi on or off and its LED shows it; Record (Shift+Play on the 8M) switches Part
           between A and B; Shift+Play does nothing elsewhere. A connected editor gets and sets the multi settings as NRPN 37:0-37:9 (link IDs 0xD0-0xD9, value in CC 38).
 
+The panel boots as IRON8 (8M, 8X on those units) over "Carbon+Cobalt+Argon v1.1", through boot_screen.py, which can
+change that on the built set.
+
 Usage:
   iron.py build [--no-multi] <Carbon8 1.1 syx dir> <Cobalt8 2.1 syx dir> <Argon8 3.2 syx dir> <out dir>
   iron.py cores
@@ -142,6 +145,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import boot_screen  # noqa: E402
 import modal_fw  # noqa: E402
 import thumb  # noqa: E402
 from thumb import Asm  # noqa: E402
@@ -163,6 +167,7 @@ SHA256 = {
 }
 FILES = {"carbon": "Carbon8_{}_1-1.syx", "cobalt": "Cobalt8_{}_2-1.syx", "argon": "Argon8_{}_3-2.syx"}
 TARGET = {"panel": 0, "master": 1, "slave": 2}
+BOOT_NAME, BOOT_SUBTITLE = "IRON", "Carbon+Cobalt+Argon"
 
 N_CARBON_CORES = 56
 COBALT_NAMES = [
@@ -2716,6 +2721,7 @@ def main():
     slave, _ = patch_slave(carbon["slave"], cobalt["slave"], argon["slave"])
     master, _ = patch_master(carbon["master"], cobalt["master"], argon["panel"], multi=not a.no_multi)
     panel, _ = patch_panel(carbon["panel"], cobalt["panel"], argon["panel"], multi=not a.no_multi)
+    panel = boot_screen.patch(panel, boot_screen.identify(panel), BOOT_NAME, subtitle=BOOT_SUBTITLE)
     out = {"slave": slave, "master": master, "panel": panel}
     os.makedirs(a.out_dir, exist_ok=True)
     for role, image in out.items():
