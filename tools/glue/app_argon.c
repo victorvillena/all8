@@ -10,7 +10,9 @@
  * = XCore alone, then sends the rest to the same listeners as NRPNs, the way Iron sends them live:
  * Distortion 36:17, and for a type above 127 36:15 / 36:16 (CC 6 = 1, CC 38 = bits 0-6) after the Core's
  * low bits. A record with +0x27 bit 4 keeps Cutoff Scaling in bit 3 of that byte: the copy has it back
- * at +0x63, with the LFO Syncs alone at +0x27.
+ * at +0x63, with the LFO Syncs alone at +0x27. Such a record also holds Spread at +0x63 and Osc2 Tune Mode
+ * in bit 5 of +0x27, sent as 36:18 and 36:19. Any other record has neither (stock patches, and the panel's
+ * answer to the editor's state request), and they go out as 0.
  *
  * Types 96-135 (argon-cores). The Core menus list them (the name list stubs). A Core above 127 can't be
  * CC 62 / 63: argon_osc_listener sends it as NRPN 36:15 / 36:16 instead; argon_midi takes them from the
@@ -32,6 +34,12 @@
  * LookAndFeel's colour 0x21070013, which the Carbon editor's LookAndFeel doesn't set (black): its paint's
  * lookup of it goes through argon_graph_colour, which gives our graphs the Carbon graph's curve colour.
  *
+ * Spread and Osc2 Tune Mode (spread, tune-mode). argon_osc_attach adds them to the oscillator section: an
+ * ArgonRotaryTextSlider, the Argon editor's own Spread knob, with a number up to 63 and the interval names
+ * from 64, and a menu of the Core menus' class. Both go out and come in as NRPN 36:18 / 36:19.
+ * argon_mod_dests adds Iron's two to the mod slots' destinations, where the panel has them: Distortion
+ * (argon-filters) after Warp, Osc Spread (spread) after Osc XMod.
+ *
  * Entry points (installed by modalapp_patch_macos.py):
  *   argon_dump            replaces the patch dump decoder 0x100BFAA00 (dump_stock is its stock code)
  *   argon_osc_graph       replaces the oscillator section's waveform update 0x1009C8598 (osc_graph_stock)
@@ -41,6 +49,7 @@
  *   argon_osc_cells       called by the Param B layout stubs: the WavMod menus' cells
  *   argon_wavmod          called by the Param B stubs when a Param B knob moves
  *   argon_midi            called by the router stub with each CC 99/98/6/38 the Carbon editor gets
+ *   argon_mod_dests       replaces the mod section's build of its destination list (0x1009BBC64)
  *   argon_filter_new      replaces the filter section's operator new(0x210)
  *   argon_filter_make     replaces its constructor call (0x100981284), then adds the knob and graph
  *   argon_filter_dtor     replaces the destructor's body call (0x1009812C8)
@@ -61,6 +70,7 @@ struct pair { u64 a, b; };                  /* the grid layout's bounds argument
 struct string { void *text; };              /* juce::String */
 struct midimsg { u8 raw[24]; };             /* juce::MidiMessage, returned through x8 */
 struct ret24 { void *p[3]; };               /* a unique_ptr returned through x8 (declared > 16 bytes) */
+struct init_list { void **items; u64 count; };   /* std::initializer_list<item *> */
 
 /* ---- app functions (addresses in modalapp_patch_macos.py, ARGON_EXTERNS) ---- */
 extern void *op_new(size_t n);
@@ -107,6 +117,13 @@ extern void *menu_ctor(void *m);
 extern void menu_add_item(void *m, int index, struct string *s);
 extern void graph_param(void *widget, double value, int notify, int slot);
 extern u32 laf_find_colour(void *laf, int id);
+extern struct ret24 make_text_knob(void);           /* ArgonRotaryTextSlider, the Argon editor's Spread knob */
+extern void text_knob_mode(void *s, int mode);
+extern void text_knob_add(void *s, int value, struct string *text);
+extern void text_knob_set(void *s, int notify, double value);
+extern void string_from_int(struct string *s, int value);
+extern void mod_item_ctor(void *item, struct string *name, int value);
+extern void mod_list_stock(void *array, struct init_list *items);
 /* the stock code of the two hooked entry points (trampolines placed by the tool) */
 extern u8 dump_stock(void *dev, const u8 *msg, int flag);
 extern void osc_graph_stock(void *section, int osc, int core);
@@ -118,6 +135,8 @@ extern u8 argon_globals[];                  /* zero-filled end of __DATA */
 #define F_CORES   1
 #define F_FILTERS 2
 #define F_DUMPS   4
+#define F_SPREAD  8
+#define F_TUNE    16
 
 /* oscillator section (editor + 0x280) */
 #define EDITOR_OSC     0x280
@@ -151,11 +170,16 @@ extern u8 argon_globals[];                  /* zero-filled end of __DATA */
 /* menus (ArgonTextSlider, the Core menus' class) */
 #define MENU_SIZE      0x2B0
 #define MENU_TITLE     0x1C0
+/* the mod section's destinations: {String name, int value}, value = the firmware's destination + 1 */
+#define MOD_ITEM_SIZE  0x10
+#define MOD_ITEM_VALUE 8
 
 enum { FIRST_ARGON = 96, FIRST_X2 = 132, LAST_TYPE = 135, GRAPH_ARGON = 0, GRAPH_PWM = 3 };
 enum { FIRST_ARGON_FILTER = 38, N_ARGON_FILTERS = 8 };
-enum { NRPN_MSB = 36, NRPN_TYPE1 = 15, NRPN_DIST = 17 };
+enum { NRPN_MSB = 36, NRPN_TYPE1 = 15, NRPN_DIST = 17, NRPN_SPREAD = 18, NRPN_TUNE = 19 };
 enum { MAX_SECTIONS = 4, N_WAVMODS = 33 };
+enum { SPREAD_MAX = 127, SPREAD_FIRST_INTERVAL = 64, SPREAD_STEP = 8, N_SPREAD_INTERVALS = 8 };
+enum { N_MOD_DESTS = 59, MOD_ITEM_XMOD = 3, MOD_ITEM_WARP = 22, MOD_ITEM_DIST = 60, MOD_ITEM_SPREAD = 61 };
 
 static const char wavmod_names[N_WAVMODS][13] = {     /* Argon's, as Iron's panel shows them */
     "Off", "Derez 1", "Derez 2", "Derez 3", "Crush 1", "Crush 2", "Resample 1", "Resample 2", "Resample 3",
@@ -164,10 +188,15 @@ static const char wavmod_names[N_WAVMODS][13] = {     /* Argon's, as Iron's pane
     "HalfRectInv", "Shaped RM", "Symm Signs", "Mirror", "Half Rev", "Digital Wrap", "Sign Sub",
 };
 
+static const char spread_intervals[N_SPREAD_INTERVALS][8] = {   /* as Iron's panel shows them */
+    "Maj 3rd", "4th", "5th", "Oct", "Oct 5th", "5th-", "Oct-", "Oct--",
+};
+
 struct oext {
     void *listener;                         /* juce::Slider::Listener: its vtable pointer (first) */
     void *section;
     void *menu[2];
+    void *spread, *tune_mode;
 };
 
 struct fext {
@@ -230,10 +259,15 @@ u8 argon_dump(void **devp, const u8 *msg, int flag)
         copy[8 + 0x27] = r[0x27] & 0x07;
         copy[8 + 0x63] = r[0x27] >> 3 & 1;     /* the stock table's ID there is Cutoff Scaling */
     }
+    int layout = r[0x27] & 0x10;
     u8 ret = dump_stock(devp, copy, flag);
     void *dev = *devp;
     if (on(F_FILTERS))
         dev_nrpn(dev, NRPN_DIST, 0, r[0x02]);
+    if (on(F_SPREAD))
+        dev_nrpn(dev, NRPN_SPREAD, 0, layout ? r[0x63] : 0);
+    if (on(F_TUNE))
+        dev_nrpn(dev, NRPN_TUNE, 0, layout ? r[0x27] >> 5 & 1 : 0);
     if (on(F_CORES))
         for (int osc = 0; osc < 2; osc++)
             if (r[0x65] & 0x10 << osc)
@@ -327,10 +361,16 @@ void argon_wavmod(void *section, int osc, int value)
         menu_set(x->menu[osc], 0, (double)wavmod(value));
 }
 
-/* a WavMod menu changed: Param B = the lowest value that picks that WavMod (Iron: value * 33 >> 7) */
-static void wavmod_changed(void *listener, void *slider)
+/* Spread or Tune Mode changed, or a WavMod menu: Param B = the lowest value that picks that WavMod (Iron:
+ * value * 33 >> 7) */
+static void osc_control_changed(void *listener, void *slider)
 {
     struct oext *x = listener;
+    if (slider == x->spread || slider == x->tune_mode) {
+        send_nrpn_value(AT(x->section, OSC_SENDER), slider == x->spread ? NRPN_SPREAD : NRPN_TUNE, 0,
+                        (int)slider_value(slider));
+        return;
+    }
     for (int osc = 0; osc < 2; osc++) {
         if (slider != x->menu[osc])
             continue;
@@ -376,13 +416,64 @@ static void set_title(void *label, const char *text)
     string_dtor(&s);
 }
 
+static void text_knob_name(void *knob, int value, const char *name)
+{
+    struct string s;
+    string_ctor(&s, name);
+    text_knob_add(knob, value, &s);
+    string_dtor(&s);
+}
+
+/* the Argon editor's Spread knob, set up as that editor does (0x1006E9F74) */
+static void *make_spread(void *section, struct oext *x)
+{
+    void *k = make_text_knob().p[0];
+    if (!k)
+        return 0;
+    add_and_make_visible(section, k, -1);
+    set_title(AT(k, MENU_TITLE), "Spread");
+    slider_set_range(k, 0.0, (double)SPREAD_MAX, 1.0);
+    text_knob_mode(k, 1);
+    for (int v = 0; v < SPREAD_FIRST_INTERVAL; v++) {
+        struct string s;
+        string_from_int(&s, v);
+        text_knob_add(k, v, &s);
+        string_dtor(&s);
+    }
+    for (int v = SPREAD_FIRST_INTERVAL; v <= SPREAD_MAX; v++)
+        text_knob_name(k, v, spread_intervals[(v - SPREAD_FIRST_INTERVAL) / SPREAD_STEP]);
+    slider_add_listener(k, &x->listener);
+    text_knob_set(k, 0, 0.0);
+    return k;
+}
+
+static void *make_tune_mode(void *section, struct oext *x)
+{
+    static const char names[2][10] = { "Semitones", "Ratios" };
+    void *m = menu_ctor(op_new(MENU_SIZE));
+    set_title(AT(m, MENU_TITLE), "Tune Mode");
+    for (int i = 0; i < 2; i++) {
+        struct string s;
+        string_ctor(&s, names[i]);
+        menu_add_item(m, i, &s);
+        string_dtor(&s);
+    }
+    slider_set_range(m, 0.0, 1.0, 1.0);
+    add_and_make_visible(section, m, -1);
+    slider_add_listener(m, &x->listener);
+    menu_set(m, 0, 0.0);
+    return m;
+}
+
 void argon_osc_attach(void *section)
 {
     if (!on(F_CORES))
         return;
     struct oext *x = op_new(sizeof *x);
-    x->listener = make_listener_vt(G->menu_vt, (void *)wavmod_changed);
+    x->listener = make_listener_vt(G->menu_vt, (void *)osc_control_changed);
     x->section = section;
+    x->spread = on(F_SPREAD) ? make_spread(section, x) : 0;
+    x->tune_mode = on(F_TUNE) ? make_tune_mode(section, x) : 0;
     for (int osc = 0; osc < 2; osc++) {
         void *m = menu_ctor(op_new(MENU_SIZE));
         x->menu[osc] = m;
@@ -408,11 +499,17 @@ void argon_osc_detach(void *section)
     for (int osc = 0; osc < 2; osc++)
         if (x->menu[osc])
             ((void (*)(void *))VT(x->menu[osc])[VT_DELETE])(x->menu[osc]);
+    if (x->spread)
+        ((void (*)(void *))VT(x->spread)[VT_DELETE])(x->spread);
+    if (x->tune_mode)
+        ((void (*)(void *))VT(x->tune_mode)[VT_DELETE])(x->tune_mode);
     op_delete(x);
     AT(section, OSC_EXT) = 0;
 }
 
-/* in the Param B knobs' place (desktop: the Core menus' height, centred on the knob) */
+/* WavMod menus: in the Param B knobs' place (desktop: the Core menus' height, centred on the knob). Spread:
+ * above XMod, where the tool moves the Free button from on the desktop. Tune Mode: on Osc2's side, above its
+ * Param B knob on the desktop and below it on small screens. Grids as for the filter section's, below */
 void argon_osc_cells(void *grid, void *section, int desktop)
 {
     struct oext *x = AT(section, OSC_EXT);
@@ -426,6 +523,47 @@ void argon_osc_cells(void *grid, void *section, int desktop)
         else
             grid_add(grid, x->menu[osc], 9.0, osc ? 18.0 : 8.0, 4.0, 6.0);
     }
+    if (x->spread) {
+        if (desktop)
+            grid_add(grid, x->spread, 1.0, 16.0, 8.0, 17.0);
+        else
+            grid_add(grid, x->spread, 7.0, 13.0, 4.0, 6.0);
+    }
+    if (x->tune_mode) {
+        if (desktop)
+            grid_add(grid, x->tune_mode, 2.0, 32.0, 8.0, 12.0);
+        else
+            grid_add(grid, x->tune_mode, 15.0, 18.0, 4.0, 4.0);
+    }
+}
+
+/* ---- mod destinations ---- */
+
+/* the list owns its items, so ours are new ones like them */
+static void *mod_item(const char *name, int value)
+{
+    struct string s;
+    string_ctor(&s, name);
+    void *item = op_new(MOD_ITEM_SIZE);
+    mod_item_ctor(item, &s, value);
+    string_dtor(&s);
+    return item;
+}
+
+/* the stock list with Distortion after Warp and Osc Spread after Osc XMod */
+void argon_mod_dests(void *array, struct init_list *in)
+{
+    void *items[N_MOD_DESTS + 2];
+    struct init_list out = { items, 0 };
+    for (u64 i = 0; i < in->count && i < N_MOD_DESTS; i++) {
+        int value = *(int *)((u8 *)in->items[i] + MOD_ITEM_VALUE);
+        items[out.count++] = in->items[i];
+        if (on(F_FILTERS) && value == MOD_ITEM_WARP)
+            items[out.count++] = mod_item("Distortion", MOD_ITEM_DIST);
+        if (on(F_SPREAD) && value == MOD_ITEM_XMOD)
+            items[out.count++] = mod_item("Osc Spread", MOD_ITEM_SPREAD);
+    }
+    mod_list_stock(array, &out);
 }
 
 /* ---- filter section: Distortion knob and Argon filter graph ---- */
@@ -622,5 +760,12 @@ void argon_midi(void *editor, void *message)
         struct fext *x = s ? AT(s, FILTER_EXT) : 0;
         if (x && x->knob)
             knob_set(x->knob, value);
+    } else if (lsb == NRPN_SPREAD || lsb == NRPN_TUNE) {
+        void *s = AT(editor, EDITOR_OSC);
+        struct oext *x = s ? AT(s, OSC_EXT) : 0;
+        if (x && lsb == NRPN_SPREAD && x->spread)
+            text_knob_set(x->spread, 0, (double)value);
+        else if (x && lsb == NRPN_TUNE && x->tune_mode)
+            menu_set(x->tune_mode, 0, value ? 1.0 : 0.0);
     }
 }

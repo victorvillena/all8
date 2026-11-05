@@ -233,7 +233,7 @@ python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
   destination for a source, turn Warp with **Patch** held. It is applied the way the Argon8 applies it
   (and Carbon applies Reso and Warp mod): the control-rate sources add to Distortion, LFOs add their
   wave, and on Standard and Classic the modulated drive skips the 450 Hz reduction, as on the Argon8.
-  The patched MODALapp doesn't know destination 59 yet.
+  The patched MODALapp has it too (feature `argon-filters`).
 - **Free Run** moved from +0x02 to bit 6 of XCore's byte (+0x65) to make room. It works as before (Osc
   menu, Patch+XMod, MIDI). A stock Carbon patch with Free Run on (+0x02 = 1, that bit clear) loads as
   Free Run on and Distortion 0; the one patch this misreads is an Iron patch saved before Cutoff Scaling
@@ -250,14 +250,14 @@ python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
   have it, of five or six notes two do, the newest on each slave, and seven or eight notes play without it. In Multi,
   each part has it on up to two notes, on one of three, and not on four. A voice losing it fades out over a block and
   sounds a little louder, and the note that took it starts up to a block (2.7 ms) late, which keeps the slave within its
-  time. The patched MODALapp doesn't show it yet.
+  time. The patched MODALapp has a Spread knob and the Osc Spread destination (feature `spread`).
 - **Osc2 Tune Mode** (2026-11-04, checked in emulation only): Argon's, on every oscillator type and every XCore. The new
   **Tune Mode** entry follows Fine in the Osc2 menu. **Semitones** is Carbon's own tuning. In **Ratios**, Osc2 follows
   Osc1's pitch at a ratio that Tune2 picks: a just-intonation scale from ×1/4 (Tune 0) through ×1 (64) to ×4 (127), for
   example ×3/2 at 81 and ×2 at 93–96. Osc1's Tune, Fine, pitch modulation and Drift carry over to Osc2, and Fine2 still
   applies on top; Osc2's own pitch modulation and Drift do nothing, as on the Argon8. Tune2 still shows a number, as on
   the Argon8. Saved in the patch (bit 5 of +0x27; stock and older patches load as Semitones), NRPN 36:19 (value in
-  CC 38). The patched MODALapp doesn't show it yet.
+  CC 38). The patched MODALapp has a Tune Mode menu (feature `tune-mode`).
 - **Cutoff Scaling** moved from +0x63 to bit 3 of the LFO Syncs' byte (+0x27), leaving +0x63 for Spread.
   It works as before (Filter menu, MIDI). Bit 4 of that byte marks a patch as saved in this layout, and any
   other patch, stock or from an older Iron, is converted when it loads. Patches saved now lose Cutoff Scaling
@@ -479,13 +479,23 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
   and Sync RM. XCore was already sent and received whole, so nothing else changes.
 - `argon-filters` (needs `cobalt-filters` and `dump-layout`) adds filter Types 38–45 (Standard, Standard
   Notch, Classic, Classic Notch, Ladder, Ladder Hybrid, Ladder Phaser, Sallen-Key) and a **Distortion** knob
-  beside Cutoff (NRPN 36:17 both ways, also set from patch dumps). For Types 38–45 the filter graph is the
+  beside Cutoff (NRPN 36:17 both ways, also set from patch dumps). **Distortion** also joins the mod slots'
+  Dest menus after Warp, for every source. For Types 38–45 the filter graph is the
   one from the app's Argon editor, laid over the Carbon graph and drawn with Cutoff, Resonance and Warp
   (Argon's Morph), in the Carbon graph's line colour. It follows the Cutoff, Resonance and Warp knobs; clicks on it go to the Carbon graph
   beneath, as on the other Types. To make room, the Type and Cutoff
   Scaling menus share the row under the graph.
+- `spread` (needs `argon-cores`) adds a **Spread** knob above XMod (NRPN 36:18 both ways, also set from patch
+  dumps): the Argon editor's own knob, showing a number up to 63 and then the interval names, as on the panel.
+  **Osc Spread** joins the mod slots' Dest menus after Osc XMod, for every source. On the desktop layout the
+  Free button moves to the corner under the section's title to make room.
+- `tune-mode` (needs `argon-cores`) adds an Osc2 **Tune Mode** menu, Semitones or Ratios, on Osc2's side
+  (NRPN 36:19 both ways, also set from patch dumps).
 
-  The glue for these four features is `tools/glue/app_argon.c` (compiled as `app_argon.json`), in the
+  Both show a patch's value once the synth loads a patch or you change them. On connecting they show 0 and
+  Semitones whatever the synth has, as the panel's answer to the app doesn't include them.
+
+  The glue for these features is `tools/glue/app_argon.c` (compiled as `app_argon.json`), in the
   added segment. Checked offline only (2026-11-04): the copy builds and is signed, and in an emulator, with
   the app functions it calls stubbed, the new code sends and decodes the NRPNs above, decodes a patch dump
   in Iron's layout, builds the name lists (136 types, 12 XCores, 46 filter Types), picks the waveform modes

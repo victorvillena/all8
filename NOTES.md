@@ -1375,7 +1375,8 @@ instruction Phase Mod on Square Noise may already be near it. A late block there
 - With Spread on, silent voices stop their phases and Drift, so Free Run's oscillators don't run on between notes
   (inaudible in one voice; the voices' relation to each other differs from Spread 0).
 - Param B and Spread aren't randomised by Randomise Patch. The sequencer's lanes can't record it.
-- The waveform display shows the first instance. The patched MODALapp doesn't know Spread or destination 60 yet.
+- The waveform display shows the first instance. The patched MODALapp has Spread and destination 60 (`spread`), but
+  shows 0 on connecting: see "Carbon editor: Spread and Osc2 Tune Mode".
 
 **Found on the way, not Spread's, both fixed.**
 - **Going from an Argon type to a Carbon Core without a note-on could crash the slave.** Argon banks, Sine Noise and
@@ -1472,8 +1473,8 @@ has to be tested through `0x42B800` with the bytes the master actually sends.
   aren't cycles.
 
 **Limits.** Going back to an older Iron or stock Carbon, a patch in Ratios plays as Semitones: its Tune2 then means
-semitones. The patched MODALapp doesn't know it: `argon_dump` masks +0x27 to the Syncs. Argon patches aren't imported, so
-nothing maps Argon's +0x62 yet.
+semitones. The patched MODALapp has it (`tune-mode`), but shows Semitones on connecting: see "Carbon editor: Spread and
+Osc2 Tune Mode". Argon patches aren't imported, so nothing maps Argon's +0x62 yet.
 
 ### Freeing +0x63 (2026-11-04)
 
@@ -2031,8 +2032,8 @@ and name stubs now cover 34–45.
 
 ## Distortion as a mod destination (destination 59, 2026-11-04)
 
-Status: checked in emulation (unicorn) only, both builds, not on hardware. The patched MODALapp doesn't
-know destination 59 yet.
+Status: checked in emulation (unicorn) only, both builds, not on hardware. The patched MODALapp has it
+(`argon-filters`): see "Carbon editor: Spread and Osc2 Tune Mode".
 
 **Carbon's destinations.** 0–57 are named (0 Osc1 Contour … 19–21 Filter Cutoff / Reso / Warp … 57 FX3 F).
 58 (0x3A) is "-": the panel's encoder lists it first (position 0), the slave's per-block compute skips
@@ -2302,7 +2303,8 @@ literals) and 0x204007D8 on the master (4), and the polarity arrays have variabl
      destination with the same flags;
    - the consumer: zero mod equals no mod, a mod changes the output, the output stays finite;
    - panel names, the encoder walk and its clamps, and Patch/knob mod assign.
-7. The patched MODALapp has its own destination list; it doesn't know Iron's destinations 59 and 60 yet.
+7. The patched MODALapp has its own destination list, with its own table of allowed sources: see "Carbon editor: Spread
+   and Osc2 Tune Mode". It has destinations 59 and 60.
 
 ## Multi: 2-part multitimbral mode on Carbon (`tools/iron.py`)
 
@@ -2790,6 +2792,63 @@ WavMod value names on the Param B knob; greying out Distortion on Types 0–37.
   WavMod → Param B (33 values onto 0–127), Mix → the two Levels (as for Cobalt).
 - Filter: Type + 38, Morph → Warp, Distortion stays at +0x02 (Iron applies Argon's scaling).
 - Not mapped yet: Argon has two LFOs and its own mod destination list.
+
+### Carbon editor: Spread and Osc2 Tune Mode (`spread`, `tune-mode`, checked offline only, 2026-11-05)
+
+**What reaches the app.** There are two kinds of `1D 02`:
+- *Patch load:* the master sends its edit buffer, packed by 0x42F878 (a byte copy, `& 0x7F`), and the panel forwards it
+  to USB raw (0x430EBC, 0x425254 with flag 1) while an editor is connected. It has the layout bit, Spread at +0x63, Tune
+  Mode in bit 5 of +0x27 and the types' bit 7 in +0x65.
+- *Connecting:* the panel answers `64 01 03` (0x4304AE) with 0x426370(0, 0, 0, 1), which sends **the panel's own copy**,
+  `& 0x7F`. That copy has no layout bit, Cutoff Scaling at +0x63, the Syncs alone at +0x27, and neither Spread nor Tune
+  Mode, which are RAM bytes (SPREAD_RAM, TUNE_MODE_RAM). No NRPN follows for them. The types' bit 7 is lost the same way
+  (+0x31 / +0x32 are masked and the panel's +0x65 keeps only XCore and Free Run), so on connecting a type above 127 shows
+  as its low 7 bits, despite `dump-layout`.
+
+So `argon_dump` reads Spread and Tune Mode from layout records and sends 0 for any other, which keeps the controls from
+holding the last patch's values. **On connecting they show 0 and Semitones whatever the synth has.** The master has no
+request that sends the edit buffer without side effects: of its `1D` commands, those read all apply or re-init a patch
+(not all of the ~60 were read). The fix would be in the panel: 0x426370 is called with a null record only from the state
+request (literal 0x430708), so a hook could pass it a record built in the saved layout from the panel's copy and the two
+RAM bytes. `argon_dump` would need no change, and types above 127 would be right too.
+
+**Spread knob.** The Argon editor's own (setup at 0x1006E9F74): ArgonRotaryTextSlider, 0x250 bytes, make_unique 0x1000DF3F0,
+a juce::Slider at +0, title Label +0x1C0, value Label +0x1C8, value texts in a map at +0x220 (0x100679BC8(slider, value,
+String&)), 0x100679C0C(slider, 1) sets +0x240, setValue 0x100679A44(d0, slider, notification), `String(int)` 0x10115DAF8.
+Its paint (0x100678FBC) asks for the same colours as ArgonRotarySlider's (0x100674418), 0x21070010–16 in the same order,
+so it should look like the Param B knobs. It isn't the class of Carbon's own Tune knobs (constructor 0x100658DB0).
+`add_mouse` is left out: the section's only MouseListener override (0x1009C7870) does nothing.
+
+**Tune Mode menu.** The WavMod menus' class, two items, range 0–1. Both controls live in `struct oext`, so the features
+need `argon-cores`, and share its listener (`osc_control_changed`).
+
+**Mod destinations** (the mod section, constructor 0x1009B6CA4). Sources and destinations are items `{String, int}` of
+0x10 bytes (constructor 0x1009BBC28), in display order, in OwnedArrays at +0x348 and +0x330, each filled from an init list
+by 0x1009BBC64. The int is the firmware's number + 1 (`-` is 59 and 128). The slot menus are rebuilt by 0x1009BF8D0: with
+a source it walks the first 59 items (`subs w8, w8, #0x3b` at 0x1009BFAC0, the only count in the section) and reads the
+table 0x101B67AE4 at [value − 1][source − 1], 12 words a row: 1 add, 2 add disabled, 0 leave out. 0x1009C06E4 reads
+the same table. Rows 59 onwards are other data (strings), so the table is copied to the glue segment with rows 59 and
+60 all 1, as in the firmware's, and both references are repointed. A destination from the synth is set with
+setSelectedId(value + 1), with no clamp. `argon_mod_dests` replaces the destinations' fill (0x1009B863C) and inserts
+Iron's items where the panel has them, which the OwnedArray then owns: Distortion (value 60, `argon-filters`) after Warp
+(value 22), Osc Spread (value 61, `spread`) after Osc XMod (value 3). The walk's count is 59 plus the items added, because
+the getter has no item past the end of the list; the table keeps both rows either way, since Osc Spread alone reads row 60.
+
+**Layout.** Oscillator section cells (row, column, width, height), with Param B's moves. Desktop, 72 × 40: title (0, 0, 4,
+6), Core menus (5, 8 / 24, 8, 12), graphs (12, 8 / 24, 8, 24), Param B (14, 0 / 32, 8, 18), Free (2, 18, 4, 18) → (5, 2, 4, 9),
+XMod (18, 16, 8, 18), XCore (37.5, 16, 8, 14), Amount 1, Level 1, Amount 2, Level 2 (33, 0 / 8 / 24 / 32, 8, 18), Tune 1, Fine 1,
+Drift, Tune 2, Fine 2 (54, 0 / 8 / 16 / 24 / 32, 8, 18). The centre column is full, and only 14 rows are free above Param
+B 2, so Free moves into the empty corner under the title and Spread takes its place: (1, 16, 8, 17). Tune Mode is (2, 32, 8, 12).
+Small screens, 36 × 30: Spread (7, 13, 4, 6), between Free and XMod; Tune Mode (15, 18, 4, 4), below Param B 2.
+
+**Checked (2026-11-05).** In unicorn, the patched binary mapped and the app functions stubbed, script kept outside the
+repo: `argon_dump` on layout and other records, with both controls and either alone; the knob and menu made, with all 128
+value texts; sending; receiving in the firmware's order, CC 38 before CC 6; cells against the stock ones; the destination
+list; the table's rows and references. The bytes the glue sends, through Iron's real NRPN decoder 0x4248F8: ID 0xC2 value
+100, ID 0xBF value 1. Every `--no-*` plans and applies and the copy builds and signs. Before Distortion joined the list, the copy started and
+ran for 8 seconds with no crash report, with no synth connected; the build with Distortion hasn't been started. **Not
+checked:** the real knob and menu classes in the Carbon editor (it's only built once a synth connects), the Dest menus
+with the new items, how they look, and anything with the synth.
 
 **Findings** (stock 3.0 (51) arm64; what the glue relies on):
 

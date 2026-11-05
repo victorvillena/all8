@@ -55,6 +55,14 @@ Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported
   argon-filter-*   (feature argon-filters, needs cobalt-filters and dump-layout) filter Types 38-45, Argon's
                    filters, drawn by the app's Argon filter graph over the Carbon one, and a Distortion knob
                    (NRPN 36:17) beside Cutoff; Type and Cutoff Scaling move to one row.
+  mod-dests, mod-pairs  (features argon-filters, spread) Iron's mod destinations in the mod slots' Dest menus,
+                   where the panel has them: Distortion (argon-filters) after Warp, Osc Spread (spread) after
+                   Osc XMod, each for every source.
+  spread-*         (feature spread, needs argon-cores) a Spread knob above XMod, the Argon editor's own, showing
+                   a number up to 63 and the interval names from 64 (the Free button moves to make room on the
+                   desktop), NRPN 36:18 both ways and read from patch dumps.
+  tune-mode        (feature tune-mode, needs argon-cores) an Osc2 Tune Mode menu, Semitones / Ratios, on Osc2's
+                   side, NRPN 36:19 both ways, read from patch dumps.
 
 Every feature is built in unless it's turned off with --no-<feature>. Turning one off also turns off
 the features that need it. The features are for Iron; a firmware without Cores 56-95, filter Types
@@ -71,6 +79,7 @@ Usage:
                                 [--no-cobalt-cores] [--no-cobalt-filters] [--no-param-b]
                                 [--no-multi] [--no-cobalt-import] [--no-dump-layout]
                                 [--no-argon-cores] [--no-oscmod] [--no-argon-filters]
+                                [--no-spread] [--no-tune-mode]
   modalapp_patch_macos.py check [--app SRC.app]
 """
 import argparse
@@ -149,6 +158,7 @@ def stp(rt, rt2, imm): return 0xA9000000 | (imm // 8) << 15 | rt2 << 10 | SP << 
 def ldp(rt, rt2, imm): return 0xA9400000 | (imm // 8) << 15 | rt2 << 10 | SP << 5 | rt
 def movz_x(rd, imm16, shift=0): return 0xD2800000 | shift // 16 << 21 | imm16 << 5 | rd
 def movk_x(rd, imm16, shift): return 0xF2800000 | shift // 16 << 21 | imm16 << 5 | rd
+def subs_imm_w(rd, rn, imm12): return 0x71000000 | imm12 << 10 | rn << 5 | rd
 def movz_w(rd, imm16): return 0x52800000 | imm16 << 5 | rd
 def movn_w(rd, imm16): return 0x12800000 | imm16 << 5 | rd
 def mov_w(rd, rm): return 0x2A0003E0 | rm << 16 | rd
@@ -161,6 +171,7 @@ def cmp_reg_w(rn, rm): return 0x6B00001F | rm << 16 | rn << 5
 def lsr_w(rd, rn, shift): return 0x53007C00 | shift << 16 | rn << 5 | rd
 def and_w_7f(rd, rn): return 0x12001800 | rn << 5 | rd
 def fmov_d_x(dd, xn): return 0x9E670000 | xn << 5 | dd
+def fmov_d_d(dd, dn): return 0x1E604000 | dn << 5 | dd
 def fcvtzs_w(wd, dn): return 0x1E780000 | dn << 5 | wd
 def scvtf_d(dd, wn): return 0x1E620000 | wn << 5 | dd
 def blr(rn): return 0xD63F0000 | rn << 5
@@ -463,6 +474,20 @@ LAYOUT_MOVES = {                           # fmov d<n>, #old -> #new before a gr
 #                  0x1009FA284, constructor call 0x1009FA2D0 with x1 = the editor, destructor body call
 #                  0x1009813BC) is allocated 0x10 bytes larger and keeps the glue's state at +0x210. The
 #                  Type and Cutoff Scaling menus move to one row under the graph to make room.
+#   spread         the oscillator section gets the Argon editor's Spread knob, an ArgonRotaryTextSlider
+#                  (0x250 bytes, make_unique 0x1000DF3F0, a juce::Slider at +0, title Label at +0x1C0, value
+#                  texts by 0x100679BC8), and NRPN 36:18 both ways. In the mod slots' destination menus, each
+#                  destination is an item {String, firmware number + 1} in the mod section's OwnedArray
+#                  (+0x330, filled by the call at 0x1009B863C), and each rebuild (0x1009BF8D0) walks the
+#                  first 59 and looks up whether the slot's source allows them in the table 0x101B67AE4, one
+#                  row of 12 words per firmware number. Past row 58 that table runs into other data, so a copy
+#                  with rows 59 and 60 goes in the glue segment and the rebuild and 0x1009C06E4 read that.
+#                  Iron allows every source on both rows. The Free button moves from above XMod to the
+#                  corner under the section's title, for the knob, on the desktop only.
+#   tune-mode      a menu of the Core menus' class, NRPN 36:19 both ways.
+#                  Both are read from patch dumps. Only the master's records hold them: the panel's answer to
+#                  the editor's state request (0x426370) sends the panel's own copy, which has neither, so
+#                  on connecting they show 0 until a patch is loaded or they're changed.
 ARGON_BANKS = [                            # types 96-131, Argon's banks 0-35 (Iron's names)
     "VA", "002 1", "002 2", "002 3", "002 4", "Retro", "Math", "Formant", "Terrain", "Peaks", "Complex 1",
     "Complex 2", "Harmonic 1", "Harmonic 2", "Jumble", "Perc", "Reso 1", "Reso 2", "Sweep", "Fold 1", "Fold 2",
@@ -475,8 +500,8 @@ ARGON_CORES = [(n, "Wave", "WavMod") for n in ARGON_BANKS] + \
 OSCMOD_NAMES = ["Phase Mod", "Hard Sync", "Wind Sync", "Poly Shaper", "Inverter", "Sync RM"]   # XCore 6-11
 ARGON_FILTERS = ["Standard", "Standard Notch", "Classic", "Classic Notch", "Ladder", "Ladder Hybrid",
                  "Ladder Phaser", "Sallen-Key"]                # Types 38-45 (Argon's 0-7)
-ARGON_FLAGS = {"argon-cores": 1, "argon-filters": 2, "dump-layout": 4}   # app_argon.c F_*
-ARGON_FEATURES = ("dump-layout", "argon-cores", "oscmod", "argon-filters")
+ARGON_FLAGS = {"argon-cores": 1, "argon-filters": 2, "dump-layout": 4, "spread": 8, "tune-mode": 16}   # app_argon.c F_*
+ARGON_FEATURES = ("dump-layout", "argon-cores", "oscmod", "argon-filters", "spread", "tune-mode")
 ARGON_DATA = 0x102BFF400                   # __DATA after the multi's globals (MULTI_DATA + 0x400)
 ARGON_EXTERNS = {
     "op_new": OPERATOR_NEW, "op_delete": 0x1019D5CF8, "add_and_make_visible": 0x10165495C,
@@ -493,6 +518,9 @@ ARGON_EXTERNS = {
     "afg_attach_cutoff": 0x1006647B0, "afg_attach_reso": 0x100664818, "afg_attach_morph": 0x100664880,
     "slider_remove_listener": 0x1016EB058, "set_intercepts_mouse": 0x101646F38, "menu_ctor": 0x10067C46C,
     "menu_add_item": 0x10067D544, "graph_param": 0x100801EC4, "laf_find_colour": 0x101657DE0,
+    "make_text_knob": 0x1000DF3F0, "text_knob_mode": 0x100679C0C, "text_knob_add": 0x100679BC8,
+    "text_knob_set": 0x100679A44, "string_from_int": 0x10115DAF8, "mod_item_ctor": 0x1009BBC28,
+    "mod_list_stock": 0x1009BBC64,
 }
 DUMP_DECODE = 0x100BFAA00                  # sub sp, sp, #0x170   (device **, const u8 *dump, flag)
 OSC_GRAPH = 0x1009C8598                    # sub sp, sp, #0x30    (section, osc, Core)
@@ -508,6 +536,13 @@ FILTER_LAYOUT = {0x1009817A8: 0, 0x100981BB4: 1}   # bl grid_layout: small scree
 FILTER_THIS = -0x40                        # [x29, #-0x40] in the filter section's resized: this
 AFG_CURVE_COLOUR = 0x100661654             # ArgonFilterGraph::paint: bl LookAndFeel::findColour(0x21070013)
 AFG_PAINT_THIS = -0x70                     # [x29, #-0x70] in that paint: this
+MOD_DESTS_INIT = 0x1009B863C               # bl 0x1009BBC64 (x0 = the destinations' OwnedArray, x1 = &{items, 59})
+MOD_DESTS_LOOP = 0x1009BFAC0               # subs w8, w8, #59: the rebuild's walk over the destinations
+MOD_PAIRS = 0x101B67AE4                    # source allowed: [firmware destination][source], 12 words a row
+MOD_PAIRS_REFS = {0x1009BFB08: 10, 0x1009C0728: 8}   # adrp/add of it: register
+N_MOD_DESTS, MOD_ROW_WORDS, MOD_EXTRA_ROWS = 59, 12, 2   # the extra rows: firmware's 59 Distortion, 60 Osc Spread
+MOD_DEST_FEATURES = {"argon-filters", "spread"}   # each adds one of them to the list (app_argon.c argon_mod_dests)
+FREE_CELL = (0x1009C776C, 0x1009C7770, 0x1009C7774)   # desktop: fmov d0, #2 ; fmov d3, #18 ; fmov d1, d3 (row, height, column)
 
 EDITOR_AT = TEXT_PAD[0] + 0x40             # after the device name
 
@@ -997,6 +1032,22 @@ def argon_patches(addr, feats):
         patches.append(Patch("argon-filter-colour", AFG_CURVE_COLOUR, bl(AFG_CURVE_COLOUR, ARGON_EXTERNS["laf_find_colour"]),
                              bl(AFG_CURVE_COLOUR, addr["graph-colour"]),
                              "Argon graph: the Carbon graph's curve colour (the Carbon LookAndFeel has no Argon one)"))
+    new_dests = len(feats & MOD_DEST_FEATURES)
+    if new_dests:
+        patches += [
+            Patch("mod-dests", MOD_DESTS_INIT, bl(MOD_DESTS_INIT, ARGON_EXTERNS["mod_list_stock"]),
+                  bl(MOD_DESTS_INIT, addr["argon_mod_dests"]), "mod slots: Iron's destinations"),
+            Patch("mod-dests", MOD_DESTS_LOOP, word(subs_imm_w(8, 8, N_MOD_DESTS)),
+                  word(subs_imm_w(8, 8, N_MOD_DESTS + new_dests)), "mod slots: Iron's destinations"),
+        ]
+        for site, reg in MOD_PAIRS_REFS.items():
+            patches.append(Patch("mod-pairs", site, load_string(site, reg, MOD_PAIRS), load_string(site, reg, addr["mod-pairs"]),
+                                 "mod slots: the table of allowed sources, with Iron's destinations"))
+    if "spread" in feats:
+        row, height, column = FREE_CELL
+        patches += [Patch("spread-free", site, word(old), word(new), "layout: the Free button under the title, for the Spread knob")
+                    for site, old, new in ((row, fmov_d(0, 2.0), fmov_d(0, 5.0)), (height, fmov_d(3, 18.0), fmov_d(3, 9.0)),
+                                           (column, fmov_d_d(1, 3), fmov_d(1, 2.0)))]
     return patches
 
 
@@ -1292,9 +1343,17 @@ def multi_block(base):
     return text, addr
 
 
-def glue_segment(base, feats, list_size):
+def mod_pairs(data):
+    """The table of allowed sources with Iron's destinations, which take every source"""
+    size = 4 * MOD_ROW_WORDS * N_MOD_DESTS
+    off = MOD_PAIRS - TEXT_VMADDR
+    return bytes(data[off:off + size]) + struct.pack(f"<{MOD_ROW_WORDS}I", *[1] * MOD_ROW_WORDS) * MOD_EXTRA_ROWS
+
+
+def glue_segment(data, base, feats, list_size):
     """(bytes at base, {name: address}, list data address): the Argon glue, the multi glue, the router
-    stub when there is no Param B to hold it, and room for list_size bytes of name list data"""
+    stub when there is no Param B to hold it, the mod table and room for list_size bytes of name
+    list data"""
     blob, addr = b"", {}
     if feats & set(ARGON_FEATURES):
         block, addr = argon_block(base, feats)
@@ -1308,6 +1367,9 @@ def glue_segment(base, feats, list_size):
         a = Asm(base + len(blob))
         router_stub(a, addr, False, calls)
         blob += a.code() + bytes(-len(a.code()) % 16)
+    if feats & MOD_DEST_FEATURES:
+        addr["mod-pairs"] = base + len(blob)
+        blob += mod_pairs(data)
     lists_at = base + len(blob) if list_size else None
     if len(blob) + list_size > GLUE_SEG_SIZE:
         sys.exit("the glue doesn't fit in its segment")
@@ -1432,7 +1494,7 @@ def plan(data, feats, device_name=None, quiet=False):
             names = filter_list_inits(data)[1] if filters else None
             list_size = len(list_data(TEXT_PAD[0], name_lists(cores, names, param_b, feats))[0])
         seg_vm, seg_off = add_segment(data, GLUE_SEG, GLUE_SEG_SIZE)
-        blob, addr, lists_at = glue_segment(seg_vm, feats, list_size)
+        blob, addr, lists_at = glue_segment(data, seg_vm, feats, list_size)
         data[seg_off:seg_off + len(blob)] = blob
         if not quiet:
             print(f"  glue-segment: {GLUE_SEG} at 0x{seg_vm:X} ({len(blob) + list_size} bytes of glue, stubs and names)")
@@ -1470,7 +1532,9 @@ FEATURES = [
      ("cobalt-cores", "param-b", "dump-layout")),
     ("oscmod", "Carbon editor: XCore 6-11 are Argon's OscMod modes", ()),
     ("argon-filters", "Carbon editor: filter Types 38-45 are Argon's filters, drawn by the Argon filter "
-                      "graph, and a Distortion knob", ("cobalt-filters", "dump-layout")),
+                      "graph, a Distortion knob and the Distortion mod destination", ("cobalt-filters", "dump-layout")),
+    ("spread", "Carbon editor: a Spread knob and the Osc Spread mod destination", ("argon-cores",)),
+    ("tune-mode", "Carbon editor: an Osc2 Tune Mode menu", ("argon-cores",)),
 ]
 
 
