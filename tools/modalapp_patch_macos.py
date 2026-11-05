@@ -48,7 +48,8 @@ Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported
                    files, converted by the glue (glue/app_import.c): the model byte becomes Carbon's, the
                    Algs become Cores 56-95, Param B moves to Iron's +0x66/+0x67, Mix becomes the two
                    oscillator Levels (a centred Mix gives both full Level), and the filter Type, Cutoff
-                   Scaling, LFO Shapes and Modes (Transform 0) and mod destinations are renumbered. With
+                   Scaling, LFO Shapes and Modes (Transform 0) and mod destinations are renumbered. Slots on
+                   Param B go to Iron's destinations with param-b-mod, and are cleared without it. With
                    dump-layout every file ends up in Iron's layout (Free Run in bit 6 of +0x65, Cutoff
                    Scaling and the layout bit in +0x27): Carbon files get what the synth would do to them
                    on loading, and files already in that layout are left alone.
@@ -70,9 +71,10 @@ Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported
   argon-filter-*   (feature argon-filters, needs cobalt-filters and dump-layout) filter Types 38-45, Argon's
                    filters, drawn by the app's Argon filter graph over the Carbon one, and a Distortion knob
                    (NRPN 36:17) beside Cutoff; Type and Cutoff Scaling move to one row.
-  mod-dests, mod-pairs  (features argon-filters, spread) Iron's mod destinations in the mod slots' Dest menus,
-                   where the panel has them: Distortion (argon-filters) after Warp, Osc Spread (spread) after
-                   Osc XMod, each for every source.
+  mod-dests, mod-pairs  (features argon-filters, spread, param-b-mod) Iron's mod destinations in the mod slots'
+                   Dest menus, where the panel has them: Distortion (argon-filters) after Warp, Osc Spread
+                   (spread) after Osc XMod, Osc1 / Osc2 Param B (param-b-mod, needs param-b) after Osc1 / Osc2
+                   Contour, each for every source.
   spread-*         (feature spread, needs argon-cores) a Spread knob above XMod, the Argon editor's own, showing
                    a number up to 63 and the interval names from 64 (the Free button moves to make room on the
                    desktop), NRPN 36:18 both ways and read from patch dumps.
@@ -82,7 +84,8 @@ Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported
 Every feature is built in unless it's turned off with --no-<feature>. Turning one off also turns off
 the features that need it. The features are for Iron; a firmware without Cores 56-95, filter Types
 34-37, Param B or the multi over NRPN gets editor controls the synth doesn't have. Build an Iron from
-before 2026-11-04 (or stock Carbon) with --no-dump-layout --no-oscmod: it keeps Free Run at +0x02.
+before 2026-11-04 (or stock Carbon) with --no-dump-layout --no-oscmod: it keeps Free Run at +0x02. Build
+an Iron without destinations 61 and 62 with --no-param-b-mod.
 
 The copy gets its own bundle identifier and name, so it doesn't share preferences, its sandbox
 container or App Store updates with the stock app. It is signed ad hoc, without the App Store's
@@ -91,7 +94,7 @@ team entitlements.
 Usage:
   modalapp_patch_macos.py build [--app SRC.app] [--out DEST.app] [--name NAME]
                                 [--device-name TEXT | --set SET_DIR]
-                                [--no-cobalt-cores] [--no-cobalt-filters] [--no-param-b]
+                                [--no-cobalt-cores] [--no-cobalt-filters] [--no-param-b] [--no-param-b-mod]
                                 [--no-multi] [--no-cobalt-import] [--no-dump-layout]
                                 [--no-argon-cores] [--no-oscmod] [--no-argon-filters]
                                 [--no-spread] [--no-tune-mode] [--no-argon-import] [--no-iron-name]
@@ -498,8 +501,8 @@ LAYOUT_MOVES = {                           # fmov d<n>, #old -> #new before a gr
 #                  (+0x330, filled by the call at 0x1009B863C), and each rebuild (0x1009BF8D0) walks the
 #                  first 59 and looks up whether the slot's source allows them in the table 0x101B67AE4, one
 #                  row of 12 words per firmware number. Past row 58 that table runs into other data, so a copy
-#                  with rows 59 and 60 goes in the glue segment and the rebuild and 0x1009C06E4 read that.
-#                  Iron allows every source on both rows. The Free button moves from above XMod to the
+#                  with rows 59 to 62 goes in the glue segment and the rebuild and 0x1009C06E4 read that.
+#                  Iron allows every source on those rows. The Free button moves from above XMod to the
 #                  corner under the section's title, for the knob, on the desktop only.
 #   tune-mode      a menu of the Core menus' class, NRPN 36:19 both ways.
 #                  Both are read from patch dumps. An Iron from before 2026-11-05 leaves them out of its answer
@@ -518,8 +521,8 @@ OSCMOD_NAMES = ["Phase Mod", "Hard Sync", "Wind Sync", "Poly Shaper", "Inverter"
 ARGON_FILTERS = ["Standard", "Standard Notch", "Classic", "Classic Notch", "Ladder", "Ladder Hybrid",
                  "Ladder Phaser", "Sallen-Key"]                # Types 38-45 (Argon's 0-7)
 ARGON_FLAGS = {"argon-cores": 1, "argon-filters": 2, "dump-layout": 4, "spread": 8, "tune-mode": 16,
-               "iron-name": 32, "iron-colour": 64}     # app_argon.c F_*
-ARGON_FEATURES = ("dump-layout", "argon-cores", "oscmod", "argon-filters", "spread", "tune-mode")
+               "iron-name": 32, "iron-colour": 64, "param-b-mod": 128}     # app_argon.c F_*
+ARGON_FEATURES = ("dump-layout", "argon-cores", "oscmod", "argon-filters", "spread", "tune-mode", "param-b-mod")
 ARGON_DATA = 0x102BFF400                   # __DATA after the multi's globals (MULTI_DATA + 0x400)
 ARGON_EXTERNS = {
     "op_new": OPERATOR_NEW, "op_delete": 0x1019D5CF8, "add_and_make_visible": 0x10165495C,
@@ -562,8 +565,9 @@ MOD_DESTS_INIT = 0x1009B863C               # bl 0x1009BBC64 (x0 = the destinatio
 MOD_DESTS_LOOP = 0x1009BFAC0               # subs w8, w8, #59: the rebuild's walk over the destinations
 MOD_PAIRS = 0x101B67AE4                    # source allowed: [firmware destination][source], 12 words a row
 MOD_PAIRS_REFS = {0x1009BFB08: 10, 0x1009C0728: 8}   # adrp/add of it: register
-N_MOD_DESTS, MOD_ROW_WORDS, MOD_EXTRA_ROWS = 59, 12, 2   # the extra rows: firmware's 59 Distortion, 60 Osc Spread
-MOD_DEST_FEATURES = {"argon-filters", "spread"}   # each adds one of them to the list (app_argon.c argon_mod_dests)
+N_MOD_DESTS, MOD_ROW_WORDS, MOD_EXTRA_ROWS = 59, 12, 4   # the extra rows: firmware's 59 Distortion, 60 Osc Spread, 61, 62 Param B
+MOD_ROWS = N_MOD_DESTS + MOD_EXTRA_ROWS    # app_import.c N_DESTS
+MOD_DEST_FEATURES = {"argon-filters": 1, "spread": 1, "param-b-mod": 2}   # what each adds to the list (app_argon.c argon_mod_dests)
 FREE_CELL = (0x1009C776C, 0x1009C7770, 0x1009C7774)   # desktop: fmov d0, #2 ; fmov d3, #18 ; fmov d1, d3 (row, height, column)
 
 EDITOR_AT = TEXT_PAD[0] + 0x40             # after the device name
@@ -1058,7 +1062,7 @@ def argon_patches(addr, feats):
         patches.append(Patch("argon-filter-colour", AFG_CURVE_COLOUR, bl(AFG_CURVE_COLOUR, ARGON_EXTERNS["laf_find_colour"]),
                              bl(AFG_CURVE_COLOUR, addr["graph-colour"]),
                              "Argon graph: the Carbon graph's curve colour (the Carbon LookAndFeel has no Argon one)"))
-    new_dests = len(feats & MOD_DEST_FEATURES)
+    new_dests = sum(n for feat, n in MOD_DEST_FEATURES.items() if feat in feats)
     if new_dests:
         patches += [
             Patch("mod-dests", MOD_DESTS_INIT, bl(MOD_DESTS_INIT, ARGON_EXTERNS["mod_list_stock"]),
@@ -1134,7 +1138,7 @@ def argon_block(base, feats, iron_name):
 #     render the same waveform at Transform 0. Mode: Cobalt's three bytes (+0x2A, +0x2B, +0x28) ->
 #     Carbon's packed +0x28; Transform (+0x2A, +0x2B, +0x64 on Carbon) 63, which is 0.
 #   - Mod matrix: destinations 16-54 move up 3 (Carbon has LFO1-3 Transform at 16-18); Mix -> Osc2
-#     Level, plus Osc1 Level with the opposite depth in a free slot; Param B slots are cleared.
+#     Level, plus Osc1 Level with the opposite depth in a free slot; Osc1/2 B -> Iron's 61 / 62 (param-b-mod).
 #   - With dump-layout (Iron's 2026-11-04 layout), Free Run (Cobalt's +0x02) goes to bit 6 of +0x65 and
 #     +0x02 (Distortion on Iron) is 0, and Cutoff Scaling goes to +0x27 with the layout bit. Without it,
 #     Free Run stays at +0x02 and Cutoff Scaling at +0x63.
@@ -1185,7 +1189,7 @@ def mix_levels():
 
 
 # Argon
-FLAG_LAYOUT, FLAG_ARGON = 1, 2             # import_tab.flags
+FLAG_LAYOUT, FLAG_ARGON, FLAG_PARAM_B = 1, 2, 4   # import_tab.flags
 FIRST_BANK_TYPE, TYPE_PWM, TYPE_CLOCKED = 96, 132, 133
 XCORES = [6, 0, 0, 7, 8, 9, 10, 11]        # for each Argon Osc Mode (Phase Mod ... Sync RM)
 ARGON_OSC2_PITCH, ARGON_OSC_MOD, ARGON_OSC1_PITCH = 4, 5, 33
@@ -1276,10 +1280,10 @@ def tune_of(semis):
 
 
 def import_pairs(data):
-    """Each destination's allowed sources as two bytes, from the app's table, with Iron's two destinations, which
+    """Each destination's allowed sources as two bytes, from the app's table, with Iron's destinations, which
     take every source (see mod_pairs)"""
     out = []
-    for row in range(N_MOD_DESTS + MOD_EXTRA_ROWS):
+    for row in range(MOD_ROWS):
         words = struct.unpack_from(f"<{MOD_ROW_WORDS}I", data, MOD_PAIRS - TEXT_VMADDR + 4 * MOD_ROW_WORDS * row) \
             if row < N_MOD_DESTS else [1] * MOD_ROW_WORDS
         bits = sum(1 << source for source, w in enumerate(words) if w)
@@ -1287,7 +1291,7 @@ def import_pairs(data):
     return out
 
 
-def import_tables(data, iron_layout=True, argon=True):
+def import_tables(data, iron_layout=True, argon=True, param_b=True):
     """struct import_tab of glue/app_import.c, field by field: [(name, values)]"""
     levels, argon_levels = mix_levels(), argon_mix_levels()
     xmod, xmod_amp = argon_oscmod()
@@ -1295,7 +1299,7 @@ def import_tables(data, iron_layout=True, argon=True):
     shapes = [next(e for e in reversed(ARGON_LFO_SHAPES) if e[0] <= v) for v in range(128)]
     cents = [1200 * math.log2(just_ratio(s)) - 100 * s for s in TUNE_SEMIS]
     return [
-        ("flags", [(FLAG_LAYOUT if iron_layout else 0) | (FLAG_ARGON if argon else 0)]),
+        ("flags", [(FLAG_LAYOUT if iron_layout else 0) | (FLAG_ARGON if argon else 0) | (FLAG_PARAM_B if param_b else 0)]),
         ("level", [l1 for l1, _ in levels] + [l2 for _, l2 in levels]),
         ("argon_level", [l1 for l1, _ in argon_levels] + [l2 for _, l2 in argon_levels]),
         ("pairs", import_pairs(data)),
@@ -1335,7 +1339,7 @@ def add_mix_slots(slots, mix, dest):
 
 
 def pair_allowed(t, source, dest):
-    return dest < 61 and source < 12 and t["pairs"][2 * dest + (source >> 3)] >> (source & 7) & 1
+    return dest < MOD_ROWS and source < 12 and t["pairs"][2 * dest + (source >> 3)] >> (source & 7) & 1
 
 
 def convert_cobalt(rec, t):
@@ -1366,7 +1370,9 @@ def convert_cobalt(rec, t):
         if s[1] == 2:                           # Osc Mix -> Osc2 Level (+ Osc1 Level below)
             s[1] = 4
             mix.append(s)
-        elif s[1] in (3, 4) or s[1] > 54:       # Osc1/2 B: no destination on Iron
+        elif s[1] in (3, 4) and t["flags"][0] & FLAG_PARAM_B:   # Osc1/2 B -> Iron's 61, 62
+            s[1] += 58
+        elif s[1] in (3, 4) or s[1] > 54:
             s[:] = EMPTY_SLOT
         elif s[1] > 15:
             s[1] += 3
@@ -1473,12 +1479,12 @@ def convert_patch(dump, tables):
     return d
 
 
-def import_block(base, data, iron_layout=True, argon=True):
+def import_block(base, data, iron_layout=True, argon=True, param_b=True):
     """(bytes at base, stub address): the tables, the glue, then the stub. The stub is called in place of the load
     at IMPORT_SITE, with the caller's x29. The glue may use the caller-saved registers: none is live after the
     read's blr."""
     arm64_obj, glue = load_app_glue("app_import")
-    tables = bytes(b for _, values in import_tables(data, iron_layout, argon) for b in values)
+    tables = bytes(b for _, values in import_tables(data, iron_layout, argon, param_b) for b in values)
     tables += bytes(-len(tables) % 16)
     text, addr = arm64_obj.link_object(glue, base + len(tables), {"import_tab": base})
     text += bytes(-len(text) % 4)
@@ -1649,11 +1655,12 @@ def glue_segment(data, base, feats, list_size, iron_name):
         a = Asm(base + len(blob))
         router_stub(a, addr, False, calls)
         blob += a.code() + bytes(-len(a.code()) % 16)
-    if feats & MOD_DEST_FEATURES:
+    if feats & MOD_DEST_FEATURES.keys():
         addr["mod-pairs"] = base + len(blob)
         blob += mod_pairs(data)
     if "cobalt-import" in feats:
-        block, addr["import-stub"] = import_block(base + len(blob), data, "dump-layout" in feats, "argon-import" in feats)
+        block, addr["import-stub"] = import_block(base + len(blob), data, "dump-layout" in feats, "argon-import" in feats,
+                                                  "param-b-mod" in feats)
         blob += block + bytes(-len(block) % 16)
     lists_at = base + len(blob) if list_size else None
     if len(blob) + list_size > GLUE_SEG_SIZE:
@@ -1808,6 +1815,8 @@ FEATURES = [
     ("cobalt-cores", "Carbon editor: Cores 56-95 are the Cobalt oscillators", ()),
     ("cobalt-filters", "Carbon editor: filter Types 34-37 are the Cobalt filters", ()),
     ("param-b", "Carbon editor: a Param B knob per oscillator (Iron with Param B over NRPN)", ("cobalt-cores",)),
+    ("param-b-mod", "Carbon editor: Osc1 and Osc2 Param B in the mod slots' Dest menus, and Cobalt8 files keep their "
+                    "slots on Param B (Iron with mod destinations 61, 62)", ("param-b",)),
     ("multi", "Carbon editor: the Sequencer panel becomes Iron's Multi panel (Iron with the multi "
               "over NRPN)", ()),
     ("cobalt-import", "Carbon Preset Manager: import Cobalt8 patch files, converted to Iron's format, and "

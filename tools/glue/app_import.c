@@ -15,12 +15,14 @@
 
 typedef uint8_t u8;
 
+enum { N_DESTS = 63 };                 /* Iron's mod destinations, "-" included (MOD_ROWS in the tool) */
+
 /* Built by modalapp_patch_macos.py (import_tables), in this order */
 struct import_tab {
 	u8 flags;                          /* FLAG_*, below */
 	u8 level[2][128];                  /* Cobalt's Mix -> Level 1, Level 2 */
 	u8 argon_level[2][128];            /* Argon's Mix -> the Level of its Osc1, of its Osc2 */
-	u8 pairs[61][2];                   /* Iron's destination -> the sources it allows, a bit each */
+	u8 pairs[N_DESTS][2];              /* Iron's destination -> the sources it allows, a bit each */
 	u8 xmod[128];                      /* Argon's OscMod amount -> XMod */
 	u8 xmod_amp[128];                  /* the same in Amp Mod */
 	u8 rate[2][128];                   /* Argon's LFO1 / LFO2 Rate, Sync off -> Iron's */
@@ -39,6 +41,7 @@ enum {
 	ARGON = 0x18, COBALT = 0x19, CARBON = 0x1D,
 	FLAG_LAYOUT = 1,                   /* Iron's 2026-11-04 layout (Distortion, Free Run, the layout bit) */
 	FLAG_ARGON = 2,                    /* convert Argon files */
+	FLAG_PARAM_B = 4,                  /* Iron's Param B mod destinations */
 	N_CARBON_CORES = 56, N_COBALT_ALGS = 40,
 	MOD_SLOTS = 0x68, N_SLOTS = 8, EMPTY = 0x7F, DEPTH_ZERO = 63,
 	TRANSFORM_ZERO = 63,               /* Carbon LFO Transform: 63 shows as 0, the plain waveform */
@@ -53,7 +56,7 @@ enum {
 
 /* Mod destinations: Carbon's numbers for Cobalt's */
 enum {
-	DEST_OSC1_LEVEL = 3, DEST_OSC2_LEVEL = 4, DEST_OSC1_PITCH = 5,
+	DEST_OSC1_LEVEL = 3, DEST_OSC2_LEVEL = 4, DEST_OSC1_PITCH = 5, DEST_PARAM_B = 61,
 	COBALT_MIX = 2, COBALT_OSC1_B = 3, COBALT_OSC2_B = 4,
 	COBALT_LFO_LAST = 15,              /* 5-15: pitches and LFO Rate/Shape/Depth, the same on both */
 	COBALT_LAST = 54,                  /* 16-54: Filter Cutoff ... FX3 F, 3 later on Carbon */
@@ -132,7 +135,7 @@ static int slot_empty(const u8 *slot)
 /* The panel can't show or edit a pair its table doesn't allow */
 static int pair_allowed(u8 source, u8 dest)
 {
-	return dest < 61 && source < 12 && import_tab.pairs[dest][source >> 3] >> (source & 7) & 1;
+	return dest < N_DESTS && source < 12 && import_tab.pairs[dest][source >> 3] >> (source & 7) & 1;
 }
 
 /* The second half of a Mix slot: the same source on the other oscillator's Level, with the opposite depth, in
@@ -155,8 +158,8 @@ static void add_mix_slots(u8 *r, const int *mix, int n_mix, u8 dest)
 }
 
 /* The mod matrix: 8 slots of Source, Dest, Depth. Sources are the same on both models. Mix becomes
- * Osc2 Level, plus Osc1 Level with the opposite depth. Param B has no destination on Iron: those slots are
- * cleared. */
+ * Osc2 Level, plus Osc1 Level with the opposite depth where a slot is free. Param B goes to Iron's own
+ * destinations, or is cleared on a build without them. */
 static void cobalt_mod_matrix(u8 *r)
 {
 	int mix[N_SLOTS], n_mix = 0;
@@ -168,6 +171,8 @@ static void cobalt_mod_matrix(u8 *r)
 		if (d == COBALT_MIX) {
 			slot[1] = DEST_OSC2_LEVEL;
 			mix[n_mix++] = i;
+		} else if ((d == COBALT_OSC1_B || d == COBALT_OSC2_B) && import_tab.flags & FLAG_PARAM_B) {
+			slot[1] = DEST_PARAM_B + d - COBALT_OSC1_B;
 		} else if (d == COBALT_OSC1_B || d == COBALT_OSC2_B || d > COBALT_LAST) {
 			clear_slot(slot);
 		} else if (d > COBALT_LFO_LAST) {

@@ -2138,9 +2138,8 @@ encoder case (0x42F0E2) goes through the same order tables.
 
 ## Param B as a mod destination (destinations 61, 62, 2026-11-05)
 
-Status: checked in emulation (unicorn) only, both builds, not on hardware. **The patched MODALapp doesn't have them**: its Dest
-menus don't list 61 / 62 (`setSelectedId` with no such item, so the slot shows blank), and `argon-import` still clears Cobalt's
-B slots. Both are app work, left out here.
+Status: checked in emulation (unicorn) only, both builds, not on hardware. The patched MODALapp has them, and the Cobalt import keeps
+its slots on Param B: see "Param B in the mod slots".
 
 Only the Cobalt algorithms take it (user's decision, 2026-11-05). On Argon's types a slot does nothing: a WavMod is a mip
 build (per oscillator, shared by the four voices, in the main loop), so it can't follow a per-voice modulation, and the WavMod
@@ -2372,7 +2371,7 @@ relocating the routing array (74 / 79 literals) wins.
    - the consumer: zero mod equals no mod, a mod changes the output, the output stays finite;
    - panel names, the encoder walk and its clamps, and Patch/knob mod assign.
 7. The patched MODALapp has its own destination list, with its own table of allowed sources: see "Carbon editor: Spread
-   and Osc2 Tune Mode". It has destinations 59 and 60, not 61 and 62.
+   and Osc2 Tune Mode". It has destinations 59 to 62: see also "Param B in the mod slots".
 
 ## Multi: 2-part multitimbral mode on Carbon (`tools/iron.py`)
 
@@ -2817,8 +2816,8 @@ checked:** menus that pop up, tooltips, the small-screen layout and anything wit
   the same; Carbon inserts LFO1–3 Transform at 16–18, so Cobalt 16–54 (Filter Cutoff, Reso, Morph, FEG/AEG/MEG
   ADSR + Amount, Voice Glide, Global Pitch, FX Amount, FX1–3 A–F) are Carbon 19–57. Cobalt 2 Osc Mix, 3/4 Osc1/2
   B have no Carbon equivalent (Carbon 2–4 are XMod, Osc1/2 Level). Depth is 63 = 0 on both. The converter:
-  Mix → Osc2 Level, plus (same source, Osc1 Level, 126 − depth) in the first free slot; Param B slots cleared
-  to (7F, 7F, 3F).
+  Mix → Osc2 Level, plus (same source, Osc1 Level, 126 − depth) in the first free slot; Param B slots → Iron's 61 / 62
+  (`param-b-mod`; cleared to (7F, 7F, 3F) without it).
 - Not converted: LFO Shape modulation steps through 7 waveforms on Cobalt and 15 on Carbon, so a mod slot on a
   Shape destination sweeps different shapes. The S&H waveforms are matched by kind only. Mix modulation needs
   a free slot to keep both directions. Allowed source/destination pairs (Argon has a table) weren't compared.
@@ -2982,6 +2981,46 @@ list; the table's rows and references. The bytes the glue sends, through Iron's 
 ran for 8 seconds with no crash report, with no synth connected; the build with Distortion hasn't been started. **Not
 checked:** the real knob and menu classes in the Carbon editor (it's only built once a synth connects), the Dest menus
 with the new items, how they look, and anything with the synth.
+
+### Param B in the mod slots (`param-b-mod`, 2026-11-05)
+
+Status: the Dest menus checked in the running app with a stand-in synth, the import in the patched binary and Iron's firmware in
+emulation. **Not with a synth**, and the Preset Manager's import wasn't run in the app.
+
+**Dest menus.** `argon_mod_dests` adds Osc1 Param B (value 62) after Osc1 Contour (value 1) and Osc2 Param B (63) after Osc2 Contour (2), as
+on the panel. It's a feature of its own because it needs an Iron from 2026-11-05: a master without 61 / 62 refuses them. `param-b-mod` is in
+`ARGON_FEATURES`, so it brings the glue in by itself. `MOD_DEST_FEATURES` counts what each feature adds for the walk at 0x1009BFAC0.
+The table now has rows 59–62, all 1, and `import_tab.pairs` the same 63 rows.
+
+**Import.** Cobalt's 3 / 4 → 61 / 62, in the same slot, with the same source and depth, and `FLAG_PARAM_B` says the build has them. Nothing else
+is needed:
+- Cobalt's slave treats 3 / 4 as Iron treats 61 / 62: flags 2 and passes 0 (Cobalt's flags are at 0x44DD90, its IDs at 0x44DE70), all 12 sources.
+- Two slots on one Param B work as on any destination: `route[]` holds the first, and both go into its buffers. 50 Cobalt patches do this.
+
+**The price: Mix's second half.** A Mix slot takes two of Iron's slots. Clearing Param B used to leave room for the second one, and 474 of the 924
+patches use all 8 slots. In 463 Mix slots, 280 got their second half before and 149 do now, so 266 patches rather than 152 have a Mix that only
+moves Osc2 Level. Param B wins: a dropped slot loses that modulation altogether, and a Mix without its second half still moves Osc2.
+Reusing zero-depth slots (depth 63) would only win back 20 halves, so it isn't done. The corpus has 357 patches with Param B slots, 531 slots.
+
+**Checked** (scratchpad, kept outside the repo).
+- *Running app, stand-in synth, a real imported patch.* Rendered: slots read `Osc1 Param B` and `Osc2 Param B`, with source and depth. The menu, opened with real
+  click events, has them after each Contour, with the tick on the slot's destination. Picks: `B0 6D 3D` Osc1 Param B, `B0 6D 3E` Osc2 Param B, and 01, 03, 04, 05
+  for the items around them. Control, `--no-param-b-mod`: neither in the menu.
+- *Patched binaries, through the hook, 924 Cobalt, 1,213 Argon, 300 Carbon:* the glue equals `convert_patch`, with and without the feature. Without it, every
+  record equals the last commit's build. With it, Argon and Carbon equal it too, and on Cobalt all 531 slots land in place and nothing else differs
+  but where a Mix half goes.
+- *Iron's firmware.* All 924 through master apply 0x440980: every slot survives (it packs them to the front, which is stock) and route[61], [62] are on one of them. Patch
+  receive 0x42B8A8 sets the slave's route. Buffers for 61 and 62 equal Contour's, bit for bit, 5 sources × 4 depths (control: depth changes them), two slots on Param B equal two
+  on Contour (control: they differ from one), and polarity equals Contour's for 12 sources × 2 depths (control: it varies).
+- *Audio, 40 imported patches, with their slots against without.* Moved on 17. On 18 the buffers stay idle in the 0.3 s run (slow LFOs, or aftertouch and joystick at rest), 4 are too
+  quiet to tell, and 1 has Param B at 127, so positive modulation clamps (it changes by 5.7e-6). No faults.
+- *Load.* Whole task, 4 voices held, 36 blocks after 12, 32 imported patches (the 16 with the most slots and Param B slots, 16 at random), this conversion against the last commit's:
+  median +4.7%, worst +11.3% (mean and peak alike; Cores 63 / 77, 8 slots, 4 on Param B). Two patches get cheaper. The highest peak is 616.9k, against 617.5k before, on the same patch, so nothing
+  leaves the range imports already reach. Note-on peaks weren't measured here.
+- *Builds.* `check` passes, and 136 feature sets plan and apply, the feature alone among them.
+
+**Not checked.** A Cobalt patch rendered on stock Cobalt against the imported one on Iron (the parts were compared: tables, and the algorithms in "Param B as a mod destination"),
+the import through the Preset Manager in the running app, and anything with a synth.
 
 ### Argon patch import (`argon-import`, and every file into Iron's layout, 2026-11-05)
 

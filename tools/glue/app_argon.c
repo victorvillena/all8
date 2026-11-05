@@ -37,8 +37,9 @@
  * Spread and Osc2 Tune Mode (spread, tune-mode). argon_osc_attach adds them to the oscillator section: an
  * ArgonRotaryTextSlider, the Argon editor's own Spread knob, with a number up to 63 and the interval names
  * from 64, and a menu of the Core menus' class. Both go out and come in as NRPN 36:18 / 36:19.
- * argon_mod_dests adds Iron's two to the mod slots' destinations, where the panel has them: Distortion
- * (argon-filters) after Warp, Osc Spread (spread) after Osc XMod.
+ * argon_mod_dests adds Iron's to the mod slots' destinations, where the panel has them: Distortion
+ * (argon-filters) after Warp, Osc Spread (spread) after Osc XMod, Osc1 / Osc2 Param B (param-b-mod) after
+ * Osc1 / Osc2 Contour.
  *
  * Entry points (installed by modalapp_patch_macos.py):
  *   argon_dump            replaces the patch dump decoder 0x100BFAA00 (dump_stock is its stock code)
@@ -154,6 +155,7 @@ extern u8 argon_globals[];                  /* zero-filled end of __DATA */
 #define F_FILTERS 2
 #define F_DUMPS   4
 #define F_SPREAD  8
+#define F_PARAM_B 128
 #define F_TUNE    16
 #define F_NAME    32
 #define F_COLOUR  64
@@ -206,7 +208,8 @@ enum { FIRST_ARGON_FILTER = 38, N_ARGON_FILTERS = 8 };
 enum { NRPN_MSB = 36, NRPN_TYPE1 = 15, NRPN_DIST = 17, NRPN_SPREAD = 18, NRPN_TUNE = 19 };
 enum { MAX_SECTIONS = 4, N_WAVMODS = 33 };
 enum { SPREAD_MAX = 127, SPREAD_FIRST_INTERVAL = 64, SPREAD_STEP = 8, N_SPREAD_INTERVALS = 8 };
-enum { N_MOD_DESTS = 59, MOD_ITEM_XMOD = 3, MOD_ITEM_WARP = 22, MOD_ITEM_DIST = 60, MOD_ITEM_SPREAD = 61 };
+enum { N_MOD_DESTS = 59, MOD_ITEM_CONTOUR1 = 1, MOD_ITEM_CONTOUR2 = 2, MOD_ITEM_XMOD = 3, MOD_ITEM_WARP = 22,
+       MOD_ITEM_DIST = 60, MOD_ITEM_SPREAD = 61, MOD_ITEM_PARAM_B1 = 62, MOD_ITEM_PARAM_B2 = 63 };
 
 static const char wavmod_names[N_WAVMODS][13] = {     /* Argon's, as Iron's panel shows them */
     "Off", "Derez 1", "Derez 2", "Derez 3", "Crush 1", "Crush 2", "Resample 1", "Resample 2", "Resample 3",
@@ -668,10 +671,10 @@ static void *mod_item(const char *name, int value)
     return item;
 }
 
-/* the stock list with Distortion after Warp and Osc Spread after Osc XMod */
+/* the stock list with Distortion after Warp, Osc Spread after Osc XMod and Param B after each Contour */
 void argon_mod_dests(void *array, struct init_list *in)
 {
-    void *items[N_MOD_DESTS + 2];
+    void *items[N_MOD_DESTS + 4];
     struct init_list out = { items, 0 };
     for (u64 i = 0; i < in->count && i < N_MOD_DESTS; i++) {
         int value = *(int *)((u8 *)in->items[i] + MOD_ITEM_VALUE);
@@ -680,6 +683,10 @@ void argon_mod_dests(void *array, struct init_list *in)
             items[out.count++] = mod_item("Distortion", MOD_ITEM_DIST);
         if (on(F_SPREAD) && value == MOD_ITEM_XMOD)
             items[out.count++] = mod_item("Osc Spread", MOD_ITEM_SPREAD);
+        if (on(F_PARAM_B) && value == MOD_ITEM_CONTOUR1)
+            items[out.count++] = mod_item("Osc1 Param B", MOD_ITEM_PARAM_B1);
+        if (on(F_PARAM_B) && value == MOD_ITEM_CONTOUR2)
+            items[out.count++] = mod_item("Osc2 Param B", MOD_ITEM_PARAM_B2);
     }
     mod_list_stock(array, &out);
 }

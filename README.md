@@ -151,7 +151,7 @@ python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
   algorithms take it per sample, and those with sub-oscillators (VA Sweep, Spread Saw, Spread Sqr, Spread Tri, PWM,
   PWM Dual) move their ratios once a block. On Argon's types a slot on it has no effect: the WavMod stays the one Param
   B picks, as a WavMod is a table build. Carbon's Cores have no Param B, so it does nothing there either. The patched
-  MODALapp doesn't list these two destinations yet, and shows such a slot's Dest blank.
+  MODALapp lists both (`param-b-mod`).
 - The oscillator waveform display uses Cobalt's own preview renderer, with Param A and Param B.
 - Param B can't be recorded into the sequencer's parameter lanes and isn't touched by Randomise Patch.
 - Stock patches load unchanged (they hold 0 in +0x66/+0x67).
@@ -429,6 +429,9 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
   move inwards to make room, so the section is a bit tighter. It needs an Iron build with Param B over
   NRPN (`carbon_cobalt.py`, now `iron.py`, from 2026-10-30); with an older one the knobs neither send nor follow anything.
   Checked on hardware (2026-10-30).
+- `param-b-mod` (needs `param-b`) adds **Osc1 Param B** and **Osc2 Param B** to the mod slots' Dest menus, after Osc1
+  Contour and Osc2 Contour, for every source, and makes `cobalt-import` keep Cobalt's slots on Param B. It needs an
+  Iron with destinations 61 and 62 (2026-11-05 or later); with an older one, build with `--no-param-b-mod`.
 - `multi` turns the Carbon editor's Sequencer panel into a Multi panel for Iron's multi mode: one menu
   each for Multi (Off/On), Part, Patch A, Patch B (000–499), Mode, Split Note, Split Velo and FX, as on the
   synth's Multi menu. The menus send NRPN 37:0–37:9 and follow the synth's values (panel edits, multi loads,
@@ -465,9 +468,10 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
     Transform 0 (Sine-Saw, Tri Vari, Sqr Leaky, Ramp> Shaped, Ramp< Shaped, S+H Ramped, S+H Slewed), and every
     Transform is set to 0. The Modes (Retrig/Free/Sngl) move into Carbon's packed Mode byte;
   - mod matrix: the destinations from Filter Cutoff on move up 3 places (Carbon has the three LFO Transforms
-    before them). Osc Mix becomes Osc2 Level, plus Osc1 Level with the opposite depth in a free slot when there
-    is one, so the modulation still shifts the balance. Osc1/Osc2 B slots are cleared: the app doesn't know Iron's
-    Param B destinations yet.
+    before them). Osc1/Osc2 B become Iron's Osc1/Osc2 Param B, in the same slot with the same source and depth
+    (cleared with `--no-param-b-mod`). Osc Mix becomes Osc2 Level, plus Osc1 Level with the opposite depth in a free
+    slot when there is one, so the modulation still shifts the balance. Patches with all eight slots in use have no
+    free slot, and then only Osc2 Level moves.
 
   - with `dump-layout`, Cobalt's Free Run goes to bit 6 of XCore's byte, where Iron now keeps it, and
     Distortion is 0.
