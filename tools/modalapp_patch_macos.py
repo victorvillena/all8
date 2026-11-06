@@ -113,6 +113,8 @@ import subprocess
 import sys
 import tempfile
 
+import cutoff_laws
+
 STOCK_ID = "com.modalelectronics-wt.modalapp"
 STOCK_VERSION = ("3.0", "51")
 STOCK_ARM64_SHA256 = "2914db37bb69ed675150c331b76539fd0e7511ab0de67a7c20d3bca8723cb94c"
@@ -1133,7 +1135,9 @@ def argon_block(base, feats, iron_name):
 #     so a centred Mix gives both full Level. XMod (+0x08 on Carbon) and XCore (+0x65) are set to 0,
 #     a plain sum.
 #   - Filter Type (+0x33) renumbered: Cobalt 0-3 -> 34-37, 4-5 -> 0-1, 6-30 -> 8-32. Morph and Warp are
-#     the same byte (+0x17). Cutoff Scaling (+0x63) Legacy/Relative/Bipolar -> Relative/Bipolar.
+#     the same byte (+0x17). Cutoff Scaling (+0x63) Relative/Bipolar stay as they are. Iron has no Legacy, so a
+#     Legacy patch has its Cutoff, FEG Amount, Note>Cutoff, AftT>Cutoff and cutoff mod depths refitted to Iron's
+#     straight-line Cutoff over the keys its Octave plays (legacy_cutoff; NOTES.md, "Legacy Cutoff Scaling").
 #   - LFOs: Rate and Sync are the same on both. Shape: Cobalt's 7 waveforms -> the Carbon Shapes that
 #     render the same waveform at Transform 0. Mode: Cobalt's three bytes (+0x2A, +0x2B, +0x28) ->
 #     Carbon's packed +0x28; Transform (+0x2A, +0x2B, +0x64 on Carbon) 63, which is 0.
@@ -1148,7 +1152,7 @@ def argon_block(base, feats, iron_name):
 #   - Banks -> types 96-131 (bit 7 in +0x65); Osc2's 123-126 -> 132-135; Wave -> Contour; WavMod -> Param B.
 #   - Osc Mode (+0x0B >> 4) -> XCore 6, 0, 0, 7, 8, 9, 10, 11; OscMod amount -> XMod (Amp Mod's is about
 #     half: table). Mix -> the two Levels, at the crossfade's own gains. Spread +0x0A -> +0x63.
-#   - Filter Type + 38, Cutoff Scaling as for Cobalt, Free Run, Vintage, Voice Width and Linked Sequence
+#   - Filter Type + 38, Cutoff Scaling as for Cobalt (with Argon's own Legacy laws), Free Run, Vintage, Voice Width and Linked Sequence
 #     to Carbon's places. AEG Amount (+0x1C) is bipolar on Argon, and only positive on Carbon.
 #   - LFOs: Rate is on another curve, and LFO2's first half covers all of it. Shape morphs sine, a fatter sine,
 #     falling ramp, square, S&H: the Carbon Shape and Transform closest to each value. LFO3 is off.
@@ -1312,7 +1316,7 @@ def import_tables(data, iron_layout=True, argon=True, param_b=True):
         ("tune", [tune_of(s) for s in range(-24, 25)]),
         ("ratio_inverse", [tune_of(-s) for s in TUNE_SEMIS]),
         ("ratio_fine", [round(c / FINE_CENTS) + FINE_BIAS for c in cents]),
-    ]
+    ] + law_tables()
 
 
 def carbon_to_iron(rec):
@@ -1342,6 +1346,169 @@ def pair_allowed(t, source, dest):
     return dest < MOD_ROWS and source < 12 and t["pairs"][2 * dest + (source >> 3)] >> (source & 7) & 1
 
 
+# Legacy Cutoff Scaling (NOTES.md, "Legacy Cutoff Scaling in imported patches"). Iron's Cutoff is a straight line in
+# semitones, Cobalt's and Argon's Legacy a curve whose key tracking adds up in the filter coefficient. y is the source's
+# cutoff before its law, 16.16; pitches are semitones above MIDI note 0, 8 bits of fraction. All integer, as the glue.
+LAW_RESO, LAW_SVF, LAW_LADDER, LAW_CLASSIC, LAW_STANDARD = range(5)
+N_LAWS = 5
+LAW_RATE = (48000.0, 96000.0, 88200.0, 44100.0, None)
+KEY_RATE = (48000.0, 96000.0, 44100.0, 44100.0, None)   # Argon's key term is at 44.1 kHz on every engine
+STANDARD_LAW_HZ = 22000.0                  # Standard: f = this * y * y, fitted to its renders, up to 20 kHz
+LAW_TOP_HZ = 20000.0
+NOTE0_HZ = 440.0 * 2.0 ** (-69 / 12)
+CUTOFF_SEMIS = 135.504                     # Iron's Cutoff 0-1 in semitones (the firmwares' constant)
+CUTOFF_TOP = round(CUTOFF_SEMIS * 256)
+BIPOLAR_NOTE_Q8 = round(67.181 * 256)      # the note Bipolar leaves alone
+KEYS, KEY_STEP, LOW_KEY = 7, 6, 36         # 37 keys, sampled every 6; the lowest key's note at Octave 0
+N_SLOTS, DEPTH_ZERO, DEST_CUTOFF = 8, 63, 19
+LFO_DEPTHS = {0: 0x1B, 1: 0x24, 2: 0x0B}   # source -> the LFO's Depth byte
+OCTAVE_ZERO = 3                            # Octave byte >> 4
+Q24, Q16, Q8 = 1 << 24, 1 << 16, 1 << 8
+
+
+def note_hz(n): return 440.0 * 2.0 ** ((n - 69) / 12)
+
+
+def law_tables():
+    """The fields of struct import_tab for Legacy: every law's coefficient over y, coefficient at each semitone,
+    each note's coefficient term (g_key) or y term (y_key), and Cutoff -> y"""
+    def u32(values): return [b for v in values for b in struct.pack("<I", v)]
+    standard_g = [min(STANDARD_LAW_HZ * (i / 128) ** 2, LAW_TOP_HZ) for i in range(129)]
+    g_of_y = [cutoff_laws.RESO_G, cutoff_laws.SVF_G, cutoff_laws.LADDER_G, cutoff_laws.CLASSIC_G,
+              [round(v * Q8) for v in standard_g]]
+    semi_g, g_key, y_key, knob = [], [], [], []
+    for law in range(N_LAWS):
+        rate = LAW_RATE[law]
+        def coefficient(hz): return round(hz * Q8) if rate is None else round(math.tan(math.pi * hz / rate) * Q24)
+        semi_g.append([coefficient(min(NOTE0_HZ * 2.0 ** (s / 12), 0.49 * (rate or 60000.0))) for s in range(137)])
+        g_key.append([0 if rate is None else round(math.tan(math.pi * min(note_hz(n), 0.49 * KEY_RATE[law])
+                                                            / KEY_RATE[law]) * Q24) for n in range(128)])
+        y_key.append([v * 2 * 63 // 64 for v in cutoff_laws.STANDARD_KEY] if rate is None else [0] * 128)
+        if law == LAW_STANDARD:
+            knob.append([v * 2 for v in cutoff_laws.STANDARD_KNOB])
+        elif law in (LAW_LADDER, LAW_CLASSIC):
+            knob.append([Q16 if c >= 127 else (c << 8) ** 2 * Q16 // 32767 ** 2 for c in range(128)])
+        else:
+            knob.append([c * Q16 // 127 for c in range(128)])
+    flat = lambda rows: u32(v for row in rows for v in row)
+    return [("law_g", flat(g_of_y)), ("law_semi", flat(semi_g)), ("law_g_key", flat(g_key)),
+            ("law_y_key", flat(y_key)), ("law_knob", flat(knob))]
+
+
+_law_data = {}
+
+
+def law_field(name, law, n, i):
+    if not _law_data:
+        for field, values in law_tables():
+            _law_data[field] = struct.unpack(f"<{len(values) // 4}I", bytes(values))
+    return _law_data[name][law * n + i]
+
+
+def tdiv(a, b):
+    """a / b as C divides, b > 0"""
+    return a // b if a >= 0 else -(-a // b)
+
+
+def div_round(a, b):
+    """a / b to the nearest, halves away from zero, b > 0"""
+    return tdiv(a + b // 2 if a >= 0 else a - b // 2, b)
+
+
+def law_pitch(law, y, key, note):
+    """The source's pitch in Q8 semitones at y, Note>Cutoff key (-63..63) and note. Past either end of Iron's range
+    it stops there, which is as far as the Cutoff can go."""
+    y = max(0, min(y + tdiv(key * law_field("law_y_key", law, 128, note), 63), Q16))
+    i = min(y >> 9, 127)
+    a, b = law_field("law_g", law, 129, i), law_field("law_g", law, 129, i + 1)
+    g = a + (b - a) * (y - (i << 9)) // 512 + tdiv(key * law_field("law_g_key", law, 128, note), 63)
+    if g <= law_field("law_semi", law, 137, 0):
+        return 0
+    lo, hi = 0, 136
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if law_field("law_semi", law, 137, mid) <= g:
+            lo = mid
+        else:
+            hi = mid
+    a, b = law_field("law_semi", law, 137, lo), law_field("law_semi", law, 137, hi)
+    return hi * Q8 if g >= b else lo * Q8 + (g - a) * Q8 // (b - a)
+
+
+def law_mean(law, y, key, low):
+    """law_pitch's mean over the keys"""
+    return sum(law_pitch(law, y, key, min(low + KEY_STEP * j, 127)) for j in range(KEYS)) // KEYS
+
+
+def lfo_amount(depth):
+    """An LFO's reach at its Depth byte, Q16, signed: measured on the slave (0 and 127 are full, 64 nothing)"""
+    if depth >= 127 or depth == 0:
+        return Q16 if depth else -Q16
+    d = depth - 64
+    return tdiv(d * abs(d) * Q16, 4096)
+
+
+def legacy_cutoff(rec, law):
+    """rec: a converted record whose source had Legacy Cutoff Scaling, still holding the source's Cutoff, FEG Amount,
+    FEG Sustain, Note>Cutoff, AftT>Cutoff and mod depths. Refits them to Iron's line; True if that wants Bipolar."""
+    low = min(max(LOW_KEY + 12 * ((rec[0x1E] >> 4) - OCTAVE_ZERO), 0), 127)
+    nk, feg, sustain = rec[0x58], rec[0x16], rec[0x0E] * Q16 // 127
+    key = nk - 64 if nk > 63 else nk - 63
+    amount = feg - 64 if feg > 63 else feg - 63
+    y0 = law_field("law_knob", law, 128, rec[0x18])
+    swing = tdiv(amount * Q16 * 4, 255)
+    op = y0 + (swing * sustain >> 16)          # where the note rests
+
+    # Note>Cutoff: the slope of the source's pitch over the keys, at rest, in Note>Cutoff's steps
+    slope = 0
+    if key:
+        moment = sum((j - 3) * law_pitch(law, op, key, min(low + KEY_STEP * j, 127)) for j in range(KEYS))
+        slope = max(-63, min(div_round(moment * 63, 28 * KEY_STEP * Q8), 63))
+
+    # Cutoff and FEG Amount: the best line through the envelope's sustain (weight 2), peak (1) and start. A note
+    # hardly stays at the start unless the sustain is near the peak, and then the start is all there is to go on,
+    # so its weight is sustain squared
+    start, rest = law_mean(law, y0, key, low), law_mean(law, op, key, low)
+    beta, alpha = 0, start
+    if amount:
+        peak = law_mean(law, y0 + swing, key, low)
+        w = sustain * sustain >> 16
+        sum_w, sum_e, sum_ee = w + 3 * Q16, 2 * sustain + Q16, (2 * sustain * sustain >> 16) + Q16
+        sum_t, sum_et = (w * start >> 16) + 2 * rest + peak, (2 * sustain * rest >> 16) + peak
+        beta = div_round(((sum_w * sum_et >> 16) - (sum_e * sum_t >> 16)) << 16,
+                         (sum_w * sum_ee >> 16) - (sum_e * sum_e >> 16))
+        alpha = div_round((sum_t << 16) - beta * sum_e, sum_w)
+
+    # back to bytes. Bipolar leaves its note alone, and Iron's line goes through the keys' mean there
+    top = CUTOFF_TOP
+    shift = tdiv(slope * ((low + KEY_STEP * (KEYS - 1) // 2) * Q8 - BIPOLAR_NOTE_Q8), 63)
+    rec[0x18] = max(0, min(div_round((alpha - shift) * 127, top), 127))
+    if key:
+        rec[0x58] = 63 + slope if slope < 0 else 64 + slope
+    if amount:
+        d = max(-63, min(div_round(beta * 255, top * 4), 63))
+        rec[0x16] = 64 + d if d >= 0 else 63 + d
+
+    # AftT>Cutoff and the mod slots: as far from the note's rest as they reach on the source
+    def reach(m):
+        return div_round((law_mean(law, op + m, key, low) - rest) * Q16, top)
+    at = rec[0x5A]
+    if at < 63 or at > 64:
+        rec[0x5A] = max(0, min(div_round((reach(tdiv((2 * at - 127) * Q16, 127)) + Q16) * 127, 2 * Q16), 127))
+    for i in range(N_SLOTS):
+        off = MOD_SLOTS + 3 * i
+        if rec[off] == 0x7F or rec[off + 1] != DEST_CUTOFF or rec[off + 2] == DEPTH_ZERO:
+            continue
+        d = rec[off + 2] - DEPTH_ZERO
+        source = lfo_amount(rec[LFO_DEPTHS[rec[off]]]) if rec[off] in LFO_DEPTHS else Q16
+        if source == 0:
+            continue
+        new = div_round(reach(tdiv(d * source, 63)) * 63, abs(source))
+        new = new if source > 0 else -new
+        rec[off + 2] = max(0, min(DEPTH_ZERO + (new or (1 if d > 0 else -1)), 126))
+    return slope != 0
+
+
 def convert_cobalt(rec, t):
     iron_layout = t["flags"][0] & FLAG_LAYOUT
     for off in (0x31, 0x32):
@@ -1355,6 +1522,7 @@ def convert_cobalt(rec, t):
         rec[0x02] = 0
     f = min(rec[0x33], 30)
     rec[0x33] = 34 + f if f < 4 else f - 4 if f < 6 else f + 2
+    legacy = rec[0x63] == 0
     rec[0x63] = 1 if rec[0x63] >= 2 else 0
     def mode(v): return 0 if v < 42 else 1 if v < 84 else 2
     rec[0x28] = mode(rec[0x2A]) | mode(rec[0x2B]) << 2 | mode(rec[0x28]) << 4
@@ -1380,6 +1548,8 @@ def convert_cobalt(rec, t):
             s[:] = EMPTY_SLOT
     add_mix_slots(slots, mix, 3)
     rec[MOD_SLOTS:MOD_SLOTS + 24] = bytes(b for s in slots for b in s)
+    if legacy and legacy_cutoff(rec, LAW_RESO if f < 4 else LAW_SVF):
+        rec[0x63] = 1
     if iron_layout:
         iron_layout_bytes(rec)
 
@@ -1429,7 +1599,8 @@ def convert_argon(rec, t):
     rec[0x2A], rec[0x2B] = t["transform"][a[0x1D]], t["transform"][a[0x26]]
     def mode_of(v): return 0 if v < 42 else 1 if v < 84 else 2
     rec[0x28] = mode_of(a[0x2A]) | mode_of(a[0x2B]) << 2
-    rec[0x27] = int(sync1) | int(sync2) << 1 | (8 if a[0x65] >= 2 else 0) | 0x10 | (0x20 if ratios else 0)
+    bipolar = a[0x65] >= 2
+    rec[0x27] = int(sync1) | int(sync2) << 1 | 0x10 | (0x20 if ratios else 0)
     rec[0x0B], rec[0x60], rec[0x61], rec[0x64] = 127, 30, 0, TRANSFORM_ZERO
     rec[0x5E], rec[0x5F], rec[0x62] = a[0x60], a[0x61], a[0x64]
 
@@ -1457,6 +1628,11 @@ def convert_argon(rec, t):
             s[:] = EMPTY_SLOT
     add_mix_slots(slots, mix, 4)
     rec[MOD_SLOTS:MOD_SLOTS + 24] = bytes(b for s in slots for b in s)
+    if a[0x65] == 0:
+        filt = min(a[0x33], 7)
+        bipolar = legacy_cutoff(rec, LAW_STANDARD if filt < 2 else LAW_CLASSIC if filt < 4 else LAW_LADDER)
+    if bipolar:
+        rec[0x27] |= 8
 
 
 def convert_patch(dump, tables):
@@ -1522,7 +1698,7 @@ def import_patches(addr):
 #     and receives the sequencer's data there, not the multis, and a received sequence would replace
 #     the multi in its slot.
 GLUE_SEG = "__IRON"                        # the glue segment: the multi's, the Argon features' and the import's glue
-GLUE_SEG_SIZE = 0x8000
+GLUE_SEG_SIZE = 0xC000
 MULTI_DATA = 0x102BFF000                   # __DATA after __common (0x102BFE4A8), up to 0x102C00000
 MULTI_GLOBALS = {"multi_vtables": MULTI_DATA, "multi_cache": MULTI_DATA + 0x200}
 MULTI_EXTERNS = {

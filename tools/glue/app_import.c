@@ -14,8 +14,9 @@
 #include <stdint.h>
 
 typedef uint8_t u8;
+typedef int64_t i64;
 
-enum { N_DESTS = 63 };                 /* Iron's mod destinations, "-" included (MOD_ROWS in the tool) */
+enum { N_DESTS = 63, N_LAWS = 5, LAW_YS = 129, LAW_SEMIS = 137 };                 /* Iron's mod destinations, "-" included (MOD_ROWS in the tool) */
 
 /* Built by modalapp_patch_macos.py (import_tables), in this order */
 struct import_tab {
@@ -34,6 +35,12 @@ struct import_tab {
 	u8 tune[49];                       /* semitones + 24 -> Tune */
 	u8 ratio_inverse[128];             /* Tune in Ratios -> the Tune of the inverse ratio */
 	u8 ratio_fine[128];                /* Tune in Ratios -> Fine steps from the semitones + FINE_BIAS */
+	/* Legacy Cutoff Scaling, little-endian words (see legacy_cutoff) */
+	u8 law_g[N_LAWS][LAW_YS][4];       /* each law's filter coefficient at y = i / 128 */
+	u8 law_semi[N_LAWS][LAW_SEMIS][4]; /* the coefficient at each semitone above MIDI note 0 */
+	u8 law_g_key[N_LAWS][128][4];      /* each note's term at full Note>Cutoff, in the coefficient */
+	u8 law_y_key[N_LAWS][128][4];      /* or in y, 16.16 */
+	u8 law_knob[N_LAWS][128][4];       /* Cutoff -> y, 16.16 */
 };
 extern const struct import_tab import_tab;
 
@@ -109,7 +116,8 @@ static u8 filter_type(u8 v)
 	return v < 4 ? 34 + v : v < 6 ? v - 4 : v + 2;
 }
 
-/* Cutoff Scaling: Cobalt and Argon's Legacy, Relative, Bipolar -> Carbon's Relative, Bipolar */
+/* Cutoff Scaling: Cobalt and Argon's Legacy, Relative, Bipolar -> Carbon's Relative, Bipolar. Iron has no Legacy:
+ * legacy_cutoff refits such a patch, and says if it wants Bipolar. */
 static u8 cutoff_scaling(u8 v)
 {
 	return v >= 2 ? 1 : 0;
@@ -118,6 +126,167 @@ static u8 cutoff_scaling(u8 v)
 static u8 clamp7(int v)
 {
 	return v < 0 ? 0 : v > 127 ? 127 : (u8)v;
+}
+
+/* Legacy Cutoff Scaling (NOTES.md, "Legacy Cutoff Scaling in imported patches"). Iron's Cutoff is a straight line in
+ * semitones. Cobalt's and Argon's Legacy is a curve, with key tracking that adds up in the filter coefficient. y is
+ * the source's cutoff before its law, 16.16; pitches are semitones above MIDI note 0, 8 bits of fraction. Integers
+ * only, so that modalapp_patch_macos.py (legacy_cutoff) gets the same bytes. */
+enum {
+	LAW_RESO, LAW_SVF, LAW_LADDER, LAW_CLASSIC, LAW_STANDARD,
+	Q16 = 1 << 16, Q8 = 1 << 8,
+	KEYS = 7, KEY_STEP = 6, LOW_KEY = 36,   /* 37 keys, sampled every 6; the lowest key's note at Octave 0 */
+	OCTAVE_ZERO = 3,                        /* Octave byte >> 4 */
+	CUTOFF_TOP = 34689,                     /* 135.504 semitones, Iron's Cutoff 0-1 */
+	BIPOLAR_NOTE = 17198,                   /* note 67.181: Bipolar leaves it alone */
+	DEST_CUTOFF = 19,
+};
+
+static i64 word(const u8 *p)
+{
+	return p[0] | p[1] << 8 | p[2] << 16 | (i64)p[3] << 24;
+}
+
+static i64 clamp64(i64 v, i64 lo, i64 hi)
+{
+	return v < lo ? lo : v > hi ? hi : v;
+}
+
+/* a / b to the nearest, halves away from zero; b > 0 */
+static i64 div_round(i64 a, i64 b)
+{
+	return (a >= 0 ? a + b / 2 : a - b / 2) / b;
+}
+
+/* The source's pitch at y, Note>Cutoff key (-63..63) and note. Past either end of Iron's range it stops there,
+ * which is as far as the Cutoff can go. */
+static i64 law_pitch(int law, i64 y, int key, int note)
+{
+	const struct import_tab *t = &import_tab;
+	y = clamp64(y + key * word(t->law_y_key[law][note]) / 63, 0, Q16);
+	int i = (int)(y >> 9);
+	if (i > 127)
+		i = 127;
+	i64 a = word(t->law_g[law][i]), b = word(t->law_g[law][i + 1]);
+	i64 g = a + (b - a) * (y - ((i64)i << 9)) / 512 + key * word(t->law_g_key[law][note]) / 63;
+	if (g <= word(t->law_semi[law][0]))
+		return 0;
+	int lo = 0, hi = LAW_SEMIS - 1;
+	while (hi - lo > 1) {
+		int mid = (lo + hi) / 2;
+		if (word(t->law_semi[law][mid]) <= g)
+			lo = mid;
+		else
+			hi = mid;
+	}
+	a = word(t->law_semi[law][lo]);
+	b = word(t->law_semi[law][hi]);
+	return g >= b ? (i64)hi * Q8 : (i64)lo * Q8 + (g - a) * Q8 / (b - a);
+}
+
+static int key_note(int low, int j)
+{
+	int n = low + KEY_STEP * j;
+	return n > 127 ? 127 : n;
+}
+
+/* law_pitch's mean over the keys */
+static i64 law_mean(int law, i64 y, int key, int low)
+{
+	i64 sum = 0;
+	for (int j = 0; j < KEYS; j++)
+		sum += law_pitch(law, y, key, key_note(low, j));
+	return sum / KEYS;
+}
+
+/* An LFO's reach at its Depth byte, 16.16, signed: measured on the slave (0 and 127 are full, 64 nothing) */
+static i64 lfo_amount(int depth)
+{
+	if (depth >= 127)
+		return Q16;
+	if (depth == 0)
+		return -Q16;
+	int d = depth - 64;
+	return (i64)d * (d < 0 ? -d : d) * Q16 / 4096;
+}
+
+/* Iron's distance, 16.16, for the source's m away from where the note rests */
+static i64 law_reach(int law, i64 op, i64 rest, i64 m, int key, int low)
+{
+	return div_round((law_mean(law, op + m, key, low) - rest) * Q16, CUTOFF_TOP);
+}
+
+/* r: a converted record whose source had Legacy Cutoff Scaling, still holding the source's Cutoff, FEG Amount, FEG
+ * Sustain, Note>Cutoff, AftT>Cutoff and mod depths. Refits them to Iron's line over the keys of a 37-key keyboard at
+ * the patch's Octave. Returns nonzero if that wants Bipolar. */
+static int legacy_cutoff(u8 *r, int law)
+{
+	static const u8 lfo_depths[3] = {0x1B, 0x24, 0x0B};
+	i64 low = clamp64(LOW_KEY + 12 * ((r[0x1E] >> 4) - OCTAVE_ZERO), 0, 127);
+	i64 sustain = (i64)r[0x0E] * Q16 / 127;
+	int key = r[0x58] > 63 ? r[0x58] - 64 : r[0x58] - 63;
+	int amount = r[0x16] > 63 ? r[0x16] - 64 : r[0x16] - 63;
+	i64 y0 = word(import_tab.law_knob[law][r[0x18]]);
+	i64 swing = (i64)amount * Q16 * 4 / 255;
+	i64 op = y0 + (swing * sustain >> 16);          /* where the note rests */
+
+	/* Note>Cutoff: the slope of the source's pitch over the keys, at rest, in Note>Cutoff's steps */
+	i64 slope = 0;
+	if (key) {
+		i64 moment = 0;
+		for (int j = 0; j < KEYS; j++)
+			moment += (j - 3) * law_pitch(law, op, key, key_note((int)low, j));
+		slope = clamp64(div_round(moment * 63, 28 * KEY_STEP * Q8), -63, 63);
+	}
+
+	/* Cutoff and FEG Amount: the best line through the envelope's sustain (weight 2), peak (1) and start. A note
+	 * hardly stays at the start unless the sustain is near the peak, and then the start is all there is to go
+	 * on, so its weight is sustain squared */
+	i64 start = law_mean(law, y0, key, (int)low), rest = law_mean(law, op, key, (int)low);
+	i64 beta = 0, alpha = start;
+	if (amount) {
+		i64 peak = law_mean(law, y0 + swing, key, (int)low);
+		i64 w = sustain * sustain >> 16;
+		i64 sum_w = w + 3 * Q16, sum_e = 2 * sustain + Q16, sum_ee = (2 * sustain * sustain >> 16) + Q16;
+		i64 sum_t = (w * start >> 16) + 2 * rest + peak, sum_et = (2 * sustain * rest >> 16) + peak;
+		beta = div_round(((sum_w * sum_et >> 16) - (sum_e * sum_t >> 16)) * Q16,
+		                 (sum_w * sum_ee >> 16) - (sum_e * sum_e >> 16));
+		alpha = div_round(sum_t * Q16 - beta * sum_e, sum_w);
+	}
+
+	/* back to bytes. Bipolar leaves its note alone, and Iron's line goes through the keys' mean there */
+	i64 shift = slope * ((low + KEY_STEP * (KEYS - 1) / 2) * Q8 - BIPOLAR_NOTE) / 63;
+	r[0x18] = (u8)clamp64(div_round((alpha - shift) * 127, CUTOFF_TOP), 0, 127);
+	if (key)
+		r[0x58] = (u8)(slope < 0 ? 63 + slope : 64 + slope);
+	if (amount) {
+		i64 d = clamp64(div_round(beta * 255, CUTOFF_TOP * 4), -63, 63);
+		r[0x16] = (u8)(d >= 0 ? 64 + d : 63 + d);
+	}
+
+	/* AftT>Cutoff and the mod slots: as far from the note's rest as they reach on the source */
+	int at = r[0x5A];
+	if (at < 63 || at > 64) {
+		i64 reach = law_reach(law, op, rest, (i64)(2 * at - 127) * Q16 / 127, key, (int)low);
+		r[0x5A] = (u8)clamp64(div_round((reach + Q16) * 127, 2 * Q16), 0, 127);
+	}
+	for (int i = 0; i < N_SLOTS; i++) {
+		u8 *slot = r + MOD_SLOTS + 3 * i;
+		if (slot[0] == EMPTY || slot[1] != DEST_CUTOFF || slot[2] == DEPTH_ZERO)
+			continue;
+		int d = slot[2] - DEPTH_ZERO;
+		i64 source = slot[0] < 3 ? lfo_amount(r[lfo_depths[slot[0]]]) : Q16;
+		if (source == 0)
+			continue;
+		i64 reach = law_reach(law, op, rest, d * source / 63, key, (int)low);
+		i64 to = div_round(reach * 63, source < 0 ? -source : source);
+		if (source < 0)
+			to = -to;
+		if (to == 0)
+			to = d > 0 ? 1 : -1;
+		slot[2] = (u8)clamp64(DEPTH_ZERO + to, 0, 126);
+	}
+	return slope != 0;
 }
 
 static void clear_slot(u8 *slot)
@@ -224,6 +393,7 @@ static void cobalt_import(u8 *r)
 	}
 
 	/* filter: Type renumbered, Morph is Warp (+0x17, unchanged) */
+	int law = r[0x33] < 4 ? LAW_RESO : LAW_SVF, legacy = r[0x63] == 0;
 	r[0x33] = filter_type(r[0x33]);
 	r[0x63] = cutoff_scaling(r[0x63]);
 
@@ -240,6 +410,8 @@ static void cobalt_import(u8 *r)
 	r[0x61] = lfo_shape(r[0x61]);
 
 	cobalt_mod_matrix(r);
+	if (legacy && legacy_cutoff(r, law))
+		r[0x63] = 1;
 	if (import_tab.flags & FLAG_LAYOUT)
 		iron_layout(r);
 }
@@ -361,8 +533,7 @@ static void argon_import(u8 *r)
 	r[0x2A] = t->transform[a[0x1D]];
 	r[0x2B] = t->transform[a[0x26]];
 	r[0x28] = lfo_mode(a[0x2A]) | lfo_mode(a[0x2B]) << 2;
-	r[0x27] = (u8)(sync1 | sync2 << 1 | (cutoff_scaling(a[0x65]) ? SCALING_BIT : 0) | LAYOUT_BIT
-	               | (ratios ? TUNE_MODE_BIT : 0));
+	r[0x27] = (u8)(sync1 | sync2 << 1 | LAYOUT_BIT | (ratios ? TUNE_MODE_BIT : 0));
 	r[0x0B] = LFO3_DEPTH;
 	r[0x60] = LFO3_RATE;
 	r[0x61] = 0;
@@ -374,6 +545,15 @@ static void argon_import(u8 *r)
 	r[0x62] = a[0x64];                 /* Vintage */
 
 	argon_mod_matrix(r, ratios);
+
+	/* Cutoff Scaling */
+	int bipolar = cutoff_scaling(a[0x65]);
+	if (a[0x65] == 0) {
+		int filter = a[0x33] > ARGON_LAST_FILTER ? ARGON_LAST_FILTER : a[0x33];
+		bipolar = legacy_cutoff(r, filter < 2 ? LAW_STANDARD : filter < 4 ? LAW_CLASSIC : LAW_LADDER);
+	}
+	if (bipolar)
+		r[0x27] |= SCALING_BIT;
 }
 
 void patch_import(u8 *d)

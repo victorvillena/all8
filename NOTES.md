@@ -2785,7 +2785,8 @@ checked:** menus that pop up, tooltips, the small-screen layout and anything wit
 - **Filter** (Cobalt record 15, Carbon 16): Cobalt 0–3 Reso LP, Balanced LP/HP/Phase → Iron 34–37; 4–5
   SVF LP/BP/HP, SVF LP/Notch/HP → 0–1; 6–30 the 25 L modes → 8–32 (same names, same order). Morph and Warp are
   ID 0x21 at +0x17 on both. **Cutoff Scaling**: Cobalt 0 Legacy, 1 Relative, 2 Bipolar; Carbon 0 Relative,
-  1 Bipolar → 0, 0, 1 (see also "Cobalt filters on Carbon": Carbon s behaves like Cobalt s + 1).
+  1 Bipolar → Legacy refitted (see "Legacy Cutoff Scaling in imported patches"), 0, 1 (see also "Cobalt filters on
+  Carbon": Carbon s behaves like Cobalt s + 1).
 - **LFO patch bytes** (offset → ID tables, Cobalt master 0x453FEC, Carbon 0x452EE8; they differ only at +0x64
   /+0x65): Rate +0x1A / +0x23 / +0x60, Depth +0x1B / +0x24 / +0x0B, Shape +0x1D / +0x26 / +0x61 (IDs 0x27,
   0x32, 0x15), Sync bits 0/1/2 of +0x27 (both). Cobalt Mode: LFO1 +0x2A (ID 0x38), LFO2 +0x2B (0x39), LFO3
@@ -3175,6 +3176,85 @@ OscMod together on the block deadline weren't measured per patch.
   sends with the editor's NRPN sender instead.
 - Room: __TEXT padding is nearly used; the Mach-O header has room for one more segment only, so the new glue
   shares the multi's segment (now `__IRON`, created when either is on).
+
+## Legacy Cutoff Scaling in imported patches (`legacy_cutoff`, `tools/cutoff_laws.py`, 2026-11-06)
+
+Iron has no Legacy, by choice (user, 2026-11-06): adding it needs a per-sample detour in Carbon's four engines, and
+the slave has no flash to copy them (10.8 KB against 10.4 KB free). The import refits Legacy patches to Iron's Cutoff
+instead, so no firmware changes. Legacy is value 0 on 820 of 924 Cobalt and 1211 of 1213 Argon records, and the
+import used to read it as Relative.
+
+**What Legacy is.** Not only key tracking: a different cutoff law. Relative and Bipolar are `135.504·x` semitones
+above MIDI note 0 on every model, within 0.13, at every engine rate.
+
+| source | y (before the law) | law | key term at Note>Cutoff k |
+|---|---|---|---|
+| Cobalt 0–3 | Cutoff/127 + mods | 0x44A90C, `20 kHz·y³`, at 48 kHz | `k·tan(πf/48000)` added to the coefficient |
+| Cobalt 4–30 | same | .data 0x20400184 at 96 kHz (SVF and L read the same table) | `k·tan(πf/96000)`, same |
+| Argon 4–7 | (Cutoff/127)² + mods | 0x46F9B8 at 88.2 kHz | `k·tan(πf/44100)`, same: at k = 1 the cutoff is about 2f |
+| Argon 2–3 | (Cutoff/127)² + mods | 0x486718 at 44.1 kHz | same term: about f |
+| Argon 0–1 | 0x45D518[Cutoff] + mods + key | about `22 kHz·y²` (fitted to renders) | in y: `k·(63/64)·0x486514[note]/32768` (√f per note) |
+
+The coefficient term is fixed at note-on (sign × float per voice: Cobalt 0x20400170 × 0x2040AB50, Argon 0x20400370 ×
+0x2040032C), so it has no glide. Cobalt picks 48 or 96 kHz for it by filter type at note-on. Carbon's note-on still
+fills the same two globals, at 96 kHz, and nothing reads them.
+
+**Modulation** adds to y before the law on all of them, in the same units on every model: FEG Amount reaches
+`(v − 64)/63.75` at full envelope; a mod slot `(d − 63)/63` of its source (linear, measured through the note path; a
+control source's 0x7FFF is 1, so Expr 6783 read 0.207); LFOs swing one way, 0 to m, and their Depth byte scales them by
+`((v − 64)/64)²` (64 nothing, 0 and 127 full, under 64 inverted). AftT>Cutoff is `2(a − 0.5)` at full pressure. So the
+bytes mean the same distance in y and only the law differs. No Legacy record in the corpus routes MEG, Note or AftT to
+Cutoff; Y+, Y−, LFO1–3 and Velo are the ones in use. The slave doesn't read +0x50–+0x57.
+
+**Keys.** The panel works out the keyboard (0x427548): `note = key + 36 + 12·((Octave >> 4) − 3)`, Octave being +0x1E,
+which it steps by 16 and the master only stores. 24 instead of 36 on an X unit (variant 4). So a 37-key unit plays 36–72
+at Octave 48–63. The fit assumes those 37 keys, as the user asked.
+
+**The fit** (`legacy_cutoff`, the same integers in Python and `app_import.c`). The source's pitch is taken at 7 keys,
+every 6 semitones. Note>Cutoff is the slope of those where the note rests (the sustain's level). Cutoff and FEG Amount
+are the weighted line through the envelope's sustain (2), peak (1) and start (sustain²): a note hardly stays at the
+start unless the sustain is near the peak. Bipolar goes on when there's a slope, as Iron's line then has to pass through
+the keys' mean, usually below what Relative can reach. AftT>Cutoff and each cutoff slot go as far from the rest as they
+do on the source, so a slot past the top of the law shrinks. Of 2437 records, the 406 that aren't Legacy convert
+as before, and in the others only +0x16, +0x18, +0x27 bit 3, +0x58, +0x5A and slot depths differ.
+
+**Checked** (2026-11-06).
+- *Against the source*: real corpus patches, each rendered by the source's own engine in Legacy and by the same engine
+  in Relative or Bipolar with the converted bytes, resonance peak compared at the lowest, middle and top key and each
+  envelope position. The control is the old conversion. Semitones, median (p90):
+
+| | at rest | peak | envelope start | full mod slot |
+|---|---|---|---|---|
+| Cobalt 0–3, 36 patches: converted | 0.38 (2.4) | 0.63 (9.6) | 4.1 (21) | 0.81 (2.9) |
+| control | 24 (34) | 12.5 (34) | 27 (32) | 20 (78) |
+| Argon Standard, 4 patches: converted | 0.77 (5.0) | 1.3 (2.7) | 7.3 (7.8) | |
+| control | 5.0 (8.1) | 4.3 (5.2) | 2.6 (4.0) | |
+| Argon Classic, 4: converted | 2.7 (4.0) | 0.83 (2.2) | 25 (25) | |
+| control | 7.0 (22) | 5.0 (32) | 7.5 (7.5) | |
+| Argon Ladder, 4: converted | 0.59 (2.5) | 0.33 (1.8) | 17 (17) | |
+| control | 9.8 (11) | 4.0 (6.1) | 12 (12) | |
+
+- *Cobalt SVF and L*: their engines rendered at 3 knobs, within 3% of the law. Key tracking agrees once the test's term
+  is at 96 kHz, by arithmetic; it wasn't rendered again at that rate. No converted SVF or L patches were rendered.
+- *Code*: `app_import.c` built for the host, and the real linked `patch_import` from a built app run in an arm64
+  emulator, both give the Python's bytes on all 2437 records. The tool builds and signs (`__IRON` is 48 KB now, 38 KB used).
+
+**Not checked.** By ear, on hardware, or in the running app. "Converted" above is the source's engine in Relative or
+Bipolar, not Iron's slave: that relies on Iron's ports matching them. Argon's FEG was injected as a control mod at
+Cobalt's scale, not through its envelope, and its slots and AftT>Cutoff weren't rendered. 12 Argon patches is a small sample.
+
+**Limits.**
+- One line can't follow a curve. Legacy's tracking flattens where the cutoff is high, so a strong Note>Cutoff with a
+  big envelope is right at the keys' mean and off at the ends (19 semitones at a peak on the lowest key, the worst seen).
+- The envelope's start is sacrificed: on Argon it's worse than the old conversion. It's heard in slow attacks, and in the
+  release of a patch with Sustain above 0, where the cutoff falls further on the source than on Iron.
+- The shape between those points differs: y is linear in time, so a Legacy sweep spends longer high up. Envelope
+  times aren't changed.
+- Velo is treated like the others, from 0 to full, rather than around a typical velocity.
+- FEG Types other than ADSR are fitted as ADSR. Vintage isn't compensated.
+- At Cutoff 127 Argon's Standard reaches 20 kHz on Legacy; Iron's stops at about 15 kHz, as Argon's Relative does.
+- An edit on Iron behaves as Iron does: the patch sounds right, but the knobs don't move as Legacy's did.
+- Patches already imported keep their bytes: import them again to get this.
 
 ## Feature differences (first pass: panel UI strings unique to each model)
 
