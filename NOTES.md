@@ -2384,8 +2384,26 @@ the polychain partner's.
 - Voice mode 0x20403384 (0 Mono, 1 Poly, 2–4 Unison 2/4/8, 5–6 Stack 2/4) is set by 0x42C654(Voice Mode
   value; value/16 picks the mode). Stack count 0x20403385, polyphony 0x2040337C (8; 16 with polychain).
 - Note on 0x4367BC(note, vel, source, voice, x): voice > 0x10 means allocate (oldest free voice, else the
-  oldest, stepping by the stack count). Note off 0x42B480 (same arguments) releases the oldest voice that
-  plays the note.
+  oldest, stepping by the stack count). Note off 0x42B480 (same arguments) releases the newest voice that
+  plays the note; voice 0x10 releases nothing and only passes the note to MIDI out.
+- Mono and Unison don't use that allocation. They keep one stack of held notes (32 × note, vel, source at
+  0x20445A94, top index 0x20403380, index per note 0x204032FC) and play the top on voice 0 up, with a note
+  on and no note off, so the slave treats it as legato. With Glide Off (0x3F) note on sends the note off
+  first, which makes it retrigger. Releasing the top note goes back to the one under it, without a retrigger;
+  with Glide Off it resends the top even when that hasn't changed.
+- Channels for a note: Mono 0 (flags 1); Unison 2 0 and 4 (flags 1, 2); Unison 4 0xD, Unison 8 0xF (flags 3);
+  Poly the voice's channel (flags 3); Stack 2 the channels of voices v, v + 1 (flags 1, 2); Stack 4 0xD or
+  0xE (flags 3). On a slave 0xD is voices 0–1, 0xE 2–3, 0xF all four: the same per-voice code unrolled, for
+  note on, note off and pressure. 0x42AC84(on, ch, note, vel, flags) sends these. With a stack count over 1,
+  0x426910 can turn on its queue, flushed at the block tick by 0x42ACEC, so the slaves start together.
+- Each slave has its own Voice Mode and Glide: patch receive runs the setter for every byte, and ID 9 sets
+  0x2040332C (1 for Poly and Stack, 0 for Mono and Unison) and 0x2040332D (stack count, used only by the
+  chord tracking). It alone decides glide and envelope per voice: on a held voice it glides and leaves the
+  envelope alone; on a free voice Legato n (< 0x3F) snaps and Auto n (> 0x3F) glides, and both gate. In
+  Poly and Stack only Auto glides.
+- Sustain: 0x437890(value). Key ups go to a list (0x4378BC); pedal up calls note off for each in Poly and
+  Stack, and release all in Mono and Unison. The master's mix centres Mono (Voice Width counts as 0), and
+  0x4280B4's Patch Gain curve depends on the mode. 0x204213D4, added to Mono's notes, is never written.
 - Link senders (router 0x42AAC8(cin, msg, flags); flags bit 0 slave 1, bit 1 slave 2, bit 2 panel): note on
   0x42AC34(ch, note, vel, flags), note off 0x42AC5C(ch, note, flags), parameter 0x42AF48(ch, id, val, flags)
   (status 0xB0 + ch), pressure 0x42B084, pitch bend 0x42B1E4, realtime 0x42D918, SysEx 0x42D940(msg, len,
@@ -2533,8 +2551,43 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   0x20000208 = 1 and 2, button 20 + Play, Patch+Play, Record (with 0x20000208 = 1 and 2, and with Shift,
   Patch or button 20 held) and Shift+Play switching Part (2026-10-31), encoder, value text, value from the master, the
   Play LED through the stock refresh and stock LED writes). **Not yet tried on hardware.**
-- Limits: each part plays 4-voice poly, and the patches' Voice Mode (and polychain voices 8–15) are ignored
-  while a multi is active. Master-level settings other than the FX and Patch Gain (arp, Voice Width, …) follow the edit
+- Voice modes: each part keeps its patch's Voice Mode, within the 4 voices of its slave. The master's mode
+  stays Poly (multi_voice_mode), because too much stock code reads it: release all, release by source,
+  sustain and pressure then walk the voice table, which the glue keeps true in every mode. A Poly part
+  takes the stock path as before
+  (same bytes as the previous build). The others send from the glue with 0x42AC84, only to the part's slave
+  and only messages stock sends in that slave's mode, so a note starts on its voices together:
+
+  | Voice Mode | Voices per note | Notes at once | Channels on the part's slave |
+  |---|---|---|---|
+  | Mono | 1 | 1, with a stack of held notes | 0 (B: 4) |
+  | Unison 2 | 2 | 1, with the stack | 0xD |
+  | Unison 4, Unison 8 | 4 | 1, with the stack | 0xF |
+  | Stack 2 | 2 | 2 | 0xD or 0xE |
+  | Stack 4 | 4 | 1 | 0xD and 0xE |
+
+  Each part has its own 32-note stack, which does what stock's does; Glide Off is read from the part's own
+  patch (the edit buffer for the edited part, its part_buf otherwise). Glide and Legato need nothing else,
+  since the slave has the part's patch. Stock's release all empties the voice table under a stack, so a stack
+  whose voices are free counts as empty; otherwise a key up after a panic would bring a note back. Changing a
+  part's Voice Mode, by editing it or by a patch with another one, releases that part only, as the slave
+  resets its voices then. Switching Part changes nothing. A note off goes to both parts in Stack, otherwise to
+  the part of the newest voice with the note, or the one holding it silently in its stack.
+- Checked in emulation (2026-11-06), the real patched master with its link bytes captured: the same key
+  sequences as stock's own modes at Glide Off, Legato and Auto give the same notes on the same number of
+  voices on either part (294 runs, 0 differences; the previous build differs in 192). Random playing on all
+  49 pairs of modes in the 4 multi modes (23,520 events) keeps the voice table equal to what the slaves were
+  told, with no stuck notes (previous build: 192 of 196 fail, all but Poly/Poly). Voice Mode edit, Part
+  switch, patch change, panic, sustain, MIDI out, MPE, leaving the multi, patch load; Poly/Poly byte for byte
+  the previous build in all 4 multi modes. Those bytes fed to two Iron slaves, with Carbon and Cobalt patches:
+  the voices compared render bit for bit what stock's mode renders on them, in Mono, Unison 2/4/8 and Stack
+  2/4, with the expected voices on the part's slave and the other silent. On the slave, Glide Off restarts
+  the envelope; Legato and Auto set its glide flag and don't restart it. Pitch itself wasn't measured (the
+  partial boot leaves the table empty). **Not yet tried on hardware.**
+- Limits: Unison 8 plays 4 voices, Stack 4 one note at a time, and polychain voices 8–15 stay unused. A Mono
+  part isn't centred as stock Mono is: like any part it sits on its slave's side as far as Voice Width says.
+  Patch Gain keeps Poly's curve. Both are single settings on the mix. Multi mode Stack sends two copies of a
+  note to MIDI out, as before. Master-level settings other than the FX and Patch Gain (arp, Voice Width, …) follow the edit
   buffer, so they come from the part chosen by Part. The sequencer engine is still there without a menu; at boot it is initialised instead of loaded.
   Part edits live in RAM until saved with Save Patch.
 

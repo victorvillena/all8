@@ -292,7 +292,9 @@ python3 tools/iron.py build --no-multi firmwares/carbon firmwares/cobalt firmwar
 > **Status:** checked in emulation only (2026-10-29), not yet on hardware.
 
 - A multi plays two patches at once: **Patch A** on voices 1–4 (the first DSP) and **Patch B** on voices 5–8
-  (the second DSP). Each part plays 4-voice poly.
+  (the second DSP). Each part has that slave's 4 voices and keeps its patch's Voice Mode: Mono, Poly, Unison 2,
+  Unison 4 and Stack 2 and 4 as on one patch (so Stack 2 plays 2 notes at a time, and Stack 4 one), with its
+  Glide and Legato. Unison 8 plays as Unison 4.
 - **Mode** decides which part plays a note: **Stack** (both), **Key Split** (notes below **Split Note** play
   A, the rest B), **Vel Split** (velocities below **Split Velo** play A, the rest B), **Alternate** (A and B
   take turns).

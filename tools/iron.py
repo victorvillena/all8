@@ -124,7 +124,8 @@ Multi (replaces the sequencer; leave it out with --no-multi). Details in NOTES.m
   Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX). "Multi" (also Play) turns the multi
   on or off; loading a multi turns it on and loading a patch turns it off. "Part" picks which part the
   edit buffer and the panel's edits address; "FX" picks the part whose FX (one chain on the master,
-  after the mix) are heard.
+  after the mix) are heard. Each part keeps its patch's Voice Mode and Glide on its 4 voices (Unison 8 as
+  Unison 4), while the master itself stays in Poly.
   master  tools/glue/multi_master.c: hooks on note on/off, the voice mode setter, the parameter
           send to the slaves, the parameter receive from the panel and the patch apply; the
           sequence load, save, init, boot load and linked-sequence calls and the save-patch pack
@@ -1145,6 +1146,9 @@ class CarbonMaster:
         "ma_seq_flash": 0x49C000, "ma_edit": 0x2043B9E4, "ma_setter": 0x43014D, "ma_fx_reset": 0x426B25,
         "ma_mod_reset": 0x43BFFD, "ma_mod_add": 0x42DDC5, "ma_arp_param": 0x437E6D, "ma_offset_ids": 0x452EE8,
         "ma_apply_mask": 0x4531E8, "ma_apply_masked": 0x20417C60,
+        "ma_note_send": 0x42AC85, "ma_mpe_on": 0x42B20D, "ma_mpe_off": 0x426A4D, "ma_sustain": 0x20420689,
+        "ma_mpe": 0x204168AA, "ma_lfo": 0x204460F8, "ma_ms": 0x2040A368, "ma_ticks_us": 0x2040E61C,
+        "ma_midi_mode": 0x204049BC, "ma_midi_local": 0x2040E628, "ma_midi_ch": 0x2043CF0C,
     }
     MOD_IDS = (*range(0x58, 0x60), *range(0x64, 0x74), 0xB1, 0xB2)   # mod slot depth/source/dest, status, clear
     DEFAULT_NAME = 0x44D5F0                # "User Seq ": name prefix of a sequence saved without a name
