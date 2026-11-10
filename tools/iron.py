@@ -400,6 +400,9 @@ class CarbonSlave:
     COMBINE_READ = 0x41F492                # combine: ldrb.w r1,[r2,#0x65] (XCore)
     XCORE_LP, XCORE_LPF = 0x204066F4, 0x2040217C   # XCore 2: filter per voice, coefficient table
     AMP_ENV = 0x20403ED8                   # float[4][128]: the VCA's gain of this block, before the block function
+    VOICES = 0x20413508                    # 4 x 0x18: +0 note (0xFF free), +0x11 set to 1 by a note off, 0 by a note on
+    AMP_EG = 0x2042F930                    # amp envelopes, 4 x 0x54: +0x1C state (1 steal fade, 2-4 attack to sustain, 5 release)
+    RELEASE = 0x41EBC4                     # release(voice): does nothing in states 1 and 5
     COBALT_SUB = 0x2043F3C0                # Cobalt's second instances: 4 x 0x290 state, 4 x 0x80 history
     FREE_RUN_TEST = 0x41ED8C               # note-on 0x41ED84: ldrb r3,[r4,#2] ; cmp r3,#0 (Free Run off: reset phases)
     # mod engine: per-destination tables (59 entries, destinations 0-58)
@@ -822,6 +825,7 @@ def patch_slave(carbon, cobalt, argon):
         "ca_mod_b": C.MOD_B, "ar_spread": asyms["ar_spread"], "xs_rng": asyms["xs_rng"], "co_sub": gsyms["co_sub"],
         "co_sub_sync": gsyms["co_sub_sync"] | 1, "ar_sub_sync": asyms["ar_sub_sync"] | 1,
         "ar_tune_mode": asyms["ar_tune_mode"], "ar_tune_ratio": asyms["ar_tune_ratio"],
+        "ca_voices": C.VOICES, "ca_amp_eg": C.AMP_EG, "ca_release": C.RELEASE | 1,
         **{k: C.FILTER_EXTERNS[k] for k in ("ca_vintage_on", "ca_vintage_row", "ca_vintage_amount", "ca_vintage")},
     }
     text, osyms = thumb.link_object(om, om_at, om_bss, om_externs)

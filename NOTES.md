@@ -2584,6 +2584,15 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   2/4, with the expected voices on the part's slave and the other silent. On the slave, Glide Off restarts
   the envelope; Legato and Auto set its glide flag and don't restart it. Pitch itself wasn't measured (the
   partial boot leaves the table empty). **Not yet tried on hardware.**
+- Lost note offs (slave, 2026-11-10): a note on for a voice that is still sounding puts its envelopes in state 1
+  (+0x1C; start 0x41E9C4), a one-block fade that runs into the attack, and release 0x41EBC4 does nothing in
+  states 1 and 5. So a note on and its note off inside one block (2.7 ms) on a ringing voice leave the note
+  playing. A part's 4 voices make that easy to hit with doubled notes (on, off, on at one tick): with one voice
+  held the other 3 rotate out of step and the on/off pair lands on the last release tail. `late_release`
+  (`oscmod_glue.c`, from the block hook) releases a voice that the note handler marked as released (+0x11 = 1
+  in the voice table 0x20413508) while its amp envelope 0x2042F930 is in states 2-4. Checked in emulation
+  with the envelope init 0x41E838 run (it sets the fade rate +0x10). **Not yet tried on hardware.** See
+  `BUG_MULTI_STUCK_NOTES.md`.
 - Limits: Unison 8 plays 4 voices, Stack 4 one note at a time, and polychain voices 8–15 stay unused. A Mono
   part isn't centred as stock Mono is: like any part it sits on its slave's side as far as Voice Width says.
   Patch Gain keeps Poly's curve. Both are single settings on the mix. Multi mode Stack sends two copies of a

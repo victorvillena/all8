@@ -116,6 +116,9 @@ extern uint32_t xs_rng;
 extern uint8_t co_sub;                      /* cobalt_glue.c */
 extern void co_sub_sync(int voice);
 extern void ar_sub_sync(int voice);
+extern volatile uint8_t ca_voices[];        /* 0x20413508: 4 x 0x18. +0 note (0xFF free), +0x11 1 = note off received */
+extern volatile uint8_t ca_amp_eg[];        /* 0x2042F930: the amp envelopes, 4 x 0x54. +0x1C state */
+extern void ca_release(int voice);          /* 0x41EBC4 */
 
 struct om {
     uint32_t alpha;                         /* osc 2's phase, tracked from the note-on in every XCore mode */
@@ -325,10 +328,27 @@ static void leave_argon(void)
     }
 }
 
+/* Stock drops a note off that reaches a voice during its steal fade (envelope state 1, the block after a
+ * note on that found the voice still sounding): release 0x41EBC4 does nothing in that state, and the fade
+ * then runs into the attack, so the note plays on with no key held. A note on and its note off inside one
+ * block do that (see NOTES.md, "Multi": a part has 4 voices, so short notes land on ringing ones). The note
+ * handler still marks the voice as released (+0x11), and a note on clears that, so a voice that is marked
+ * and is in attack, decay or sustain lost its note off: release it now. */
+static void late_release(void)
+{
+    for (int v = 0; v < N_VOICES; v++) {
+        volatile uint8_t *e = ca_voices + v * 0x18;
+        uint8_t state = ca_amp_eg[v * 0x54 + 0x1C];
+        if (e[0x11] == 1 && e[0] != 0xFF && state >= 2 && state <= 4)
+            ca_release(v);
+    }
+}
+
 void om_block(float *buf)
 {
     if (magic != MAGIC)
         init();
+    late_release();
     leave_argon();
     block_buf = buf;
     sub_mod = 0;                            /* no flag for this destination, and route[] goes stale */
