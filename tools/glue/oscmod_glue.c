@@ -40,11 +40,13 @@
  *                    second struct om and history, and XCore 0-3, which aren't linear, run here for both pairs
  *                    and the stock combine does a plain sum (om_combine, read by a stub at 0x41F492). XCore 4
  *                    and 5 are linear in osc 2 and don't use osc 1, so they stay stock on the means
- * Spread 0 without modulation runs none of this. Starting it copies the first instances into the second.
+ * Spread 0 without modulation runs none of this but sub_plan's first loop. Starting it copies the first
+ * instances into the second.
  *
  * The slave has no time for a second instance on every voice: a block over its deadline leaves one output half
  * unwritten, so that block repeats until the load drops (see NOTES.md, "Spread and the block deadline"). Stock
- * renders silent voices too, so with Spread on the silent ones are skipped and that pays for the second instances:
+ * renders silent voices too. Here they aren't, at any Spread (om_render1, om_render2 output zeros), which takes
+ * a heavy patch's load down with the voices it plays, and with Spread on pays for the second instances:
  * sub_plan keeps first and second instances together at MAX_INSTANCES, the work of four voices at Spread 0. So one or
  * two sounding voices have Spread, three have it on the newest, four don't. A voice losing it fades out over a block.
  * That block can't render the voice whose start caused it as well, or it holds a fifth pair and may miss its deadline,
@@ -263,17 +265,27 @@ static void sub_start(void)
     }
 }
 
-/* this block's voices: which render, and which of those have a second instance. A voice starting takes up its
-   second instance where it stopped, as a note-on doesn't reset a detuned one; one already sounding has to carry on
-   from the first, as does any after a type change. Only a voice starting takes room from the others, so any fade has
-   one to blame, and that one waits: with it silent for a block, the fade's pair takes its place and no block goes over
-   MAX_INSTANCES. It counts as starting again in the next block, as sub_sounding says it hasn't yet */
+/* this block's voices: which render, and with Spread on which of those have a second instance. A voice starting
+   takes up its second instance where it stopped, as a note-on doesn't reset a detuned one; one already sounding has
+   to carry on from the first, as does any after a type change. Only a voice starting takes room from the others, so
+   any fade has one to blame, and that one waits: with it silent for a block, the fade's pair takes its place and no
+   block goes over MAX_INSTANCES. It counts as starting again in the next block, as sub_sounding says it hasn't yet */
+/* the VCA opens anywhere in the block: a short envelope can open and close inside one, with both ends at its
+   floor */
+static int env_open(const float *e)
+{
+    for (int n = 0; n < CTRL_SAMPLES; n++)
+        if (e[n] > SILENT)
+            return 1;
+    return 0;
+}
+
 static void sub_plan(void)
 {
     int sounding = 0, live = 0;
     uint8_t rose[N_VOICES];
     for (int i = 0; i < N_VOICES; i++) {
-        int on = ca_amp_env[i][0] > SILENT || ca_amp_env[i][CTRL_SAMPLES - 1] > SILENT;
+        int on = env_open(ca_amp_env[i]);
         rose[i] = (uint8_t)(on && !sub_sounding[i]);
         if (rose[i])
             sub_age[i] = ++sub_clock;
@@ -284,6 +296,8 @@ static void sub_plan(void)
         sounding += on;
         live += sub_live[i];
     }
+    if (!sub_on)                                     /* Spread 0: only which voices render */
+        return;
     int room = MAX_INSTANCES - sounding;
     for (; live > room; live--) {                    /* the oldest go, most likely in their release */
         int v = -1;
@@ -359,8 +373,7 @@ void om_block(float *buf)
     if (on && !sub_on)
         sub_start();
     sub_on = (uint8_t)on;
-    if (on)
-        sub_plan();
+    sub_plan();
     om_orig_block(buf);
 }
 
@@ -879,10 +892,10 @@ void om_render1(float *out, int osc, int voice, const float *contour)
         if (voice == 0)
             copy_words(contour1, contour, sizeof contour1);
         rng1[voice & 3] = xs_rng;
-        if (!sub_sounding[voice & 3]) {
-            clear_block(out);
-            return;
-        }
+    }
+    if (!sub_sounding[voice & 3]) {
+        clear_block(out);
+        return;
     }
     ca_dispatch(out, osc, voice, contour);
 }
@@ -894,7 +907,7 @@ void om_render2(float *out, int osc, int voice, const float *contour)
     voice &= 3;
     struct om *v = &om[voice];
     int mode = ca_patch[0x65] & 0x0F;
-    if (sub_on && !sub_sounding[voice]) {   /* the VCA is shut: nothing here can be heard */
+    if (!sub_sounding[voice]) {             /* the VCA is shut: nothing here can be heard */
         clear_block(out);
         om_combine = (uint8_t)mode;
         return;

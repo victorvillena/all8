@@ -1154,7 +1154,8 @@ at the test settings, so they're unjudged; for noise and chaos the start phase d
 extra render per oscillator on a note-on block, only at Spread 1–63.
 
 **Design for Iron.**
-- Spread 0 skips everything: bit-identical to today, no CPU. Stock patches stay as they are.
+- Spread 0 skips everything: bit-identical to today, no CPU. Stock patches stay as they are. (Since 2026-11-10 silent
+  voices aren't rendered at any Spread: see "Silent voices at Spread 0".)
 - `om_render2` renders the second instance of **both** oscillators during osc 2's pass (so only temporary
   buffers are needed), with `om_pitch` applying t0; `co_ratio` already holds t0. Going from Spread 0 to non-zero
   copies the live state into the shadow, so the sub starts in phase, as on Argon.
@@ -1317,10 +1318,11 @@ which pays for second instances, up to `MAX_INSTANCES` = 4 first and second toge
 
 Notes alternate between the slaves, so up to four notes all have Spread, five or six have two of them with it, seven or
 eight none. In Multi that's per part: two notes, then one of three, then none of four. A voice is silent with its
-envelope under 1e-5 at both ends of the block; a release tail counts as sounding. The oldest voice loses its second
-instance first, with one block's fade, and the voice that took its room waits out that block (see "Clicks at the fifth
-note"). It can gain one mid-note when there's room, from the first instance, so in phase and without a step. Without a
-second instance a voice is about 3 dB louder than the mean of two detuned ones.
+envelope under 1e-5 throughout the block (until 2026-11-10 only at its two ends, which lost an envelope opening and
+closing inside one block: see "Silent voices at Spread 0"); a release tail counts as sounding. The oldest voice
+loses its second instance first, with one block's fade, and the voice that took its room waits out that block (see
+"Clicks at the fifth note"). It can gain one mid-note when there's room, from the first instance, so in phase and
+without a step. Without a second instance a voice is about 3 dB louder than the mean of two detuned ones.
 
 Costs are 9 oscillator pairs × 5 XCore (0, 2, 6, 7, 11). The 1.06 is XCore 2 at two voices, as XCore 0–3 run in glue
 then. Single blocks went over that: 1.18 when a voice faded (a fifth pair for a block, gone now: see below), 1.26 at
@@ -1362,9 +1364,60 @@ the real deadline still isn't known.
 
 **Not known:** the real margin. The hardware may manage 5 or 6 pairs, which would give three notes per slave all of
 Spread. `MAX_INSTANCES` is the one number to try; 8 is the build that failed. The slave's busy pin (0x400E1000 +0x30 /
-+0x34 around the task) would measure it directly. Spread 0 keeps stock's every-voice rendering, so Spread 0 is
-unaffected, and heavy oscillators at Spread 0 are as close to the deadline as they were: at the same cost per
-instruction Phase Mod on Square Noise may already be near it. A late block there would freeze a half the same way.
++0x34 around the task) would measure it directly. Heavy oscillators at Spread 0 with all four voices sounding are as
+close to the deadline as they were: at the same cost per instruction Phase Mod on Square Noise may already be near it.
+A late block there would freeze a half the same way.
+
+**Silent voices at Spread 0 (2026-11-10).** Hardware report: `Cobalt8/.../169-RapidEye AT.syx`, imported, crackled and
+glitched. Its audio path matched Cobalt in emulation (SVF resonance law within 6% at Reso 127, no NaNs, no steps), but
+its task cost 594.7k a block against a 589.3k maximum over the 300 Carbon library patches. Confirmed on hardware as
+load: `215-Mud Slugger` (639k) crackles too, and RapidEye without its MEG → Osc1 A slot (−15k) is clean. So the
+deadline on this patch lies between about 580k (clean) and 595k (crackles) of this count. Instructions aren't
+cycles, so other patches may cross it elsewhere.
+- *Change.* `sub_plan` now runs at every Spread and `om_render1` / `om_render2` output zeros for a voice whose amp
+  envelope is under 1e-5 throughout the block, as Spread on already did. The second-instance part of `sub_plan`
+  still runs only with Spread on.
+- *Bug found on the way, in Spread on as well.* The test looked only at the envelope's first and last control
+  samples. Some Carbon patches have an amp envelope that opens and closes inside one block (library patch 73, Core
+  5 / 35: 0 → 0.77 → 0.44 → its 1e-5 floor in 2.7 ms), and those notes were dropped entirely. `env_open` now scans
+  the block's 128 control samples and stops at the first one above 1e-5: about 500 instructions per silent voice.
+- *Cost, RapidEye, notes held on one slave (whole task, mean):* 1: 594k → 432k, 2: 596k → 488k, 3: 597k → 543k,
+  4: 598k → 599k (+140 for `sub_plan`). About 55k per silent voice on this patch. Four voices sounding on a slave cost
+  what they did, so eight notes, Unison, or long releases that keep all four voices open still reach the old load.
+- *Same sound.* Notes started together, Drift 0: bit-identical to the old build, Free Run on or off, 1–4 notes, all
+  26 filter types tried. With Spread on (6 patches × Spread 20 / 80, five overlapping notes): bit-identical. What
+  differs comes from silent voices no longer running, so their state doesn't move on:
+  - Random sources: Drift's walk (0x412248), noise and random modulation draw from shared generators, and silent
+    voices no longer draw. Same statistics, other numbers (Cores 47 and 48 show it most).
+  - Note starts: stock's silent voice ran its oscillators into its filter (the VCA is after it), so a note opened onto
+    that history: a DC step left in the filter (library patch 2190: 0.45 decaying over 7 blocks, a thump on every
+    note, where the note itself settles at 0.012), a resonance already ringing (Reso 127, patch 126: there it builds
+    up over about 130 ms, as stock's first note after boot does). Here the filter has decayed to rest on zeros, so
+    each note starts as a fresh voice would. Of the 1224 library patches, 168 have a note's first 6 blocks 25%+
+    louder in stock, 86 quieter.
+  - Oscillator state a note-on doesn't reset: some Cobalt algorithms (H-Sync Saw and Spread Tri on RapidEye: up to
+    10% of the voice's level, for the whole note) carry on from where they stopped. Their value at a note-on was
+    arbitrary in stock too.
+- *Library, both builds* (`survey_skip.py`: 1224 patches, notes on 3 voices of a slave starting and ending at
+  different times, up to 2 sounding together plus release tails): mean task 481.8k → 382.7k on Carbon, 500.1k →
+  362.8k on the Cobalt conversions; the highest block 598.2k → 511.2k and 651.9k → 555.7k. Patches with a block over
+  589.3k: 4 → 0 and 38 → 0. No block costs more than before; all output finite.
+- *The filter isn't skipped*, though it costs as much again: about 57k per voice per block on SVF (225k of RapidEye's
+  task for four voices). Tried and taken out, as each engine keeps state that tracks while the voice is silent:
+  - SVF 0x423558 (and Dual, which shares its state layout): +0x18 is a one-pole smoother per sample,
+    `s0 = 0.0005·T + 0.9995·s0` (τ 42 ms at 48 kHz), and the modulation is added after it. T = Cutoff/127, plus
+    (+0x5A/127 − 0.5)·2 · aftertouch[v] (0x204046D8, ×3.05e-5) when +0x5A isn't 63 or 64, times the voice's Vintage
+    factor (0x4692D0 + 64 bytes, row 0x20403CD4, amount 0x204115C8) clamped to 0–1 when Vintage is on. A voice that
+    hadn't played since boot starts at 0 and sweeps up: about 8 dB down over its first 70 ms, measured. Freezing it
+    also keeps the old Cutoff or aftertouch for the next note when they moved during the silence.
+  - The engine also advances the glide progress `ca_glide[v]` (0x20406F2C) by `ca_kt_b[v]` (0x20402068) once a block,
+    capped at 1 (0x423770). It made no difference in this test, but stock completes it during silence.
+  - The L engine (+0x10 holds the same 0.2593 as SVF's +0x18 here), Phaser, Dual, Cobalt's 34–37 (the most used:
+    762 of the 924 Cobalt conversions) and Argon's `front_end` each need the same reading. The shims are simple: the
+    wrappers call the engine through literals (0x424DF4 Dual, 0x424DF8 SVF, 0x423500 L, 0x423504 Phaser; `blx r9`,
+    5th argument on the stack), and the Cobalt and Argon loops are in the glue. A silent voice would then advance
+    the smoother and glide in a few hundred instructions instead of running the engine. The check that found the
+    smoother: dump Carbon's RAM in both builds just before a voice's first note and diff it (`ramdiff.py`, `poke.py`).
 
 **Limits.**
 - Free Run on: Argon copies sub 0's phase to sub 1 at each note-on for index 0 and ≥ 64. Iron doesn't: om_note
@@ -1372,8 +1425,8 @@ instruction Phase Mod on Square Noise may already be near it. A late block there
 - Argon's Free Run off start phase is pseudo-random from a table; here it is whatever has accumulated.
 - Spread going to 0 with a note held drops the second pair at once (a step in timbre, as Spread isn't smoothed).
 - Two voices losing their second instances in one block still means two fades in it: no fifth pair, as both new voices wait.
-- With Spread on, silent voices stop their phases and Drift, so Free Run's oscillators don't run on between notes
-  (inaudible in one voice; the voices' relation to each other differs from Spread 0).
+- Silent voices stop their phases and Drift (with Spread on, and since 2026-11-10 at any Spread), so Free Run's
+  oscillators don't run on between notes (inaudible in one voice).
 - Param B and Spread aren't randomised by Randomise Patch. The sequencer's lanes can't record it.
 - The waveform display shows the first instance. The patched MODALapp has Spread and destination 60 (`spread`): see
   "Carbon editor: Spread and Osc2 Tune Mode".
