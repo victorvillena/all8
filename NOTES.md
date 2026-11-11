@@ -27,7 +27,8 @@ its slave had the most free RAM to host Argon.
 What limits further work on this base:
 - **Slave CPU.** The audio task has to finish inside one block, and stock Carbon already takes more than 2/3 of
   it (`notes/slave-cpu.md`).
-- **Slave flash.** Argon's code and tables nearly fill the 1 MB part: about 10 KB is left.
+- **Slave flash.** Argon's code and tables nearly fill the 1 MB part: 558 bytes are left, plus the 3 KB of the stock SVF engine,
+  which nothing calls any more (`notes/slave-cpu.md`, "The SVF engine, rebuilt").
 - **Master.** About 12 KB of flash is left, and its 16-byte `MOD_RAM` is full (`notes/platform.md`, "Memory budget").
 
 ## What Iron adds to Carbon 1.1
@@ -45,7 +46,7 @@ What limits further work on this base:
 | Moved stock parameters | Free Run, Cutoff Scaling | +0x65 bit 6 (ID 0xC3), +0x27 bit 3 (ID 0xC5) | | `patch-storage.md` |
 | Layout bit (record is in Iron's layout) | | +0x27 bit 4 | | `patch-storage.md` |
 | Multi (2 parts, replaces the sequencer) | | link IDs 0xD0–0xD9 | Play, Record, NRPN 37:0–9 | `multi.md` |
-| Less slave CPU | silent voices not rendered, filter sleep, block function skipped for silent voices, 4 oscillator pairs a block at most, shorter upsampler for Cobalt types | | | `slave-cpu.md` |
+| Less slave CPU | silent voices not rendered, filter sleep, block function skipped for silent voices, 4 oscillator pairs a block at most, shorter upsampler for Cobalt types, SVF engine rebuilt (bit-exact) | | | `slave-cpu.md` |
 
 The patched MODALapp (`tools/modalapp_patch_macos.py`) connects to Iron, edits all of the above and imports
 Cobalt and Argon patch files (`notes/modalapp.md`).
@@ -84,7 +85,7 @@ Section names are the ones the README, the tools and the glue sources cite as `N
 | `argon-oscillators.md` | "Argon oscillators compared with Carbon and Cobalt" (Argon's oscillator engine, WavMod list), "Argon's wavetable reader and builder", "Argon oscillators on Carbon", "Argon PWM and noises" |
 | `oscmod.md` | "Argon OscMod vs Carbon XCore", "Argon OscMod on Iron" |
 | `spread.md` | "Argon Spread" (how Argon does it), "Argon Spread on Iron" (second instances, RAM table of the slave glue, modulation, limits, state traps between engines) |
-| `slave-cpu.md` | "Spread and the block deadline" (how the slave fails on an overrun, the instance budget), "Clicks at the fifth note", "Silent voices at Spread 0" (task profile, filter state maps), "Filter sleep", "Silent voices in the block function", "The oscillators' upsampler" |
+| `slave-cpu.md` | "Spread and the block deadline" (how the slave fails on an overrun, the instance budget), "Clicks at the fifth note", "Silent voices at Spread 0" (task profile, filter state maps), "Filter sleep", "Silent voices in the block function", "The oscillators' upsampler", "The SVF engine, rebuilt" |
 | `osc2-tune-mode.md` | "Argon Osc2 Tune Mode on Iron" |
 | `filters-stock.md` | "Filters" (dispatch and engines of all three slaves), "Argon filters compared with Carbon and Cobalt" (what each Argon type is, drive) |
 | `filters-iron.md` | "Cobalt filters on Carbon", "Argon filters on Iron" (front end, cores, Free Run and Distortion, panel graph) |

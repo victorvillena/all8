@@ -84,7 +84,8 @@ Stack 4 patch with a 1.2 s amp release (Release 64: the envelope stays above 1e-
 A Stack 4 key plays on 0xD or 0xE of both slaves, and the master gives the next key the other pair, so a key pressed
 inside the previous key's tail has all four voices of both slaves sounding. One key alone: 365k a block, 472k in its
 note-on block. A line of keys 180 blocks apart: every block from the second key on is 634k (640k at most), and under
-a 590k deadline every one of them loses a tick (620k and 626k with the shorter upsampler below: still over). None of the silent-voice savings apply. Poly needs 7–8 notes inside
+a 590k deadline every one of them loses a tick. With the shorter upsampler below: 620k and 626k. With the rebuilt SVF
+as well: 583k and 589k, inside the 580k–595k band where the hardware limit is, so only the synth can tell. None of the silent-voice savings apply. Poly needs 7–8 notes inside
 1.2 s to get there, and Stack 2 needs 4. The slave renders a 0xD note bit for bit as the same notes on channels 0 and 1.
 - *Harness trap:* without the envelope init 0x41E838 the amp release ends inside the note-off block whatever
   Release is, so runs that skip it (`fs_tick.py`, the surveys) never had a release tail in them.
@@ -328,3 +329,42 @@ The image of f is at 48 kHz − f, so the weaker rejection is of images above 30
 - 3 taps a side would save another 3k or so on four voices, for −0.8 dB at 18 kHz or images at −43 dB. Not taken.
 - What is left in `cobalt_render` (5.3k an oscillator) is the Param A loop with its modulation, the clip, and this
   loop at about 15 instructions an input sample. The compiler already unrolls all three.
+
+## The SVF engine, rebuilt
+
+Status: checked in emulation only, **not yet on hardware**. Code: `svf_run` in `tools/glue/argon_filter.c`, called by
+`fs_svf` in place of Carbon's engine 0x423558 (types 0 and 1; `ca_svf_tab` 0x462B90 is its coefficient table). The
+output and the state are **bit for bit the engine's**.
+
+The engine's arithmetic can't be made cheaper without changing its sound: each of the two 96 kHz steps an output
+sample solves the nonlinear loop with two divides and three soft-clip gains. What was around it could:
+- its 16-tap decimator kept the history in a ring and masked 18 indices an output sample. Here the 16 samples are
+  copied in line at the start of a block and back at the end (256 writes a block, so the ring's index and layout
+  come out the same);
+- it worked out each modulation buffer's address again for every sample, from the route table. Here once a block;
+- the rest is the compiler: fewer moves and spills than the stock build.
+
+The operations are the engine's own, in its order, with its fused multiply-adds where it has them (`fs_vfma`,
+`fs_vfms`, under `fp contract(off)`; `__builtin_fmaf` becomes a call to `fmaf` with `-fno-builtin`). The clamps that
+the engine does on the bits (sign and exponent) are done the same way, as −0 and NaN take a side there. The setup
+(`svf_key`: key tracking, Cutoff Scaling, the glide progress, a rational log2) is once a block.
+
+- *Cost:* the engine 57.7k → 48.5k a voice a block. RapidEye, four voices held: 585.8k → 548.8k. The Stack 4 line
+  with release tails ("Stack 4 and release tails"): 620k → 583k, highest block 626k → 589k.
+- *Checked* against a build that differs only in calling the stock engine (`fs_svf` → `ca_svf`), whole task:
+  - `fs_audio.py` types 0 and 1 × Reso 0 / 64 / 127 × slots on Cutoff, Reso and Warp or none, staggered notes and
+    edits through the link, 760 blocks each: all 12 bit-identical over the whole stream.
+  - `fs_ram.py` with glide 110, 7 cases (both types, Reso 127, slots on and off, and RapidEye variants with
+    Note>Cutoff 0 / 64 / 127, Cutoff 0 / 127, Cutoff Scaling flipped, Warp 0 / 64 / 127, Vintage, AftT>Cutoff, with
+    aftertouch, Vintage, Cutoff, Reso and Warp moved in the silences): Carbon's whole RAM identical at every dump,
+    audio bit-identical.
+  - `survey_skip.py`: all 1224 library patches bit-identical, and no patch's highest block rose.
+- *Failing control:* the first build had two of the decimator's eight coefficients wrong in the seventh digit, and
+  every `fs_audio.py` case failed by one or two ULP from the second block.
+- *Not exercised:* the blow-up path (a state word Inf or NaN at the end of a block: the output, the history and the
+  state are zeroed). It is written as the engine has it, but nothing in the tests reached it. A Warp ramp outside
+  0..1 with no Warp slot would index past the engine's four outputs, there as here.
+- *Flash:* +2.9 KB of glue, which leaves **558 bytes** of slave flash. The stock engine 0x423558–0x424118 (3008
+  bytes) is no longer called by anything, so that room can be taken back by putting code there.
+- *Not done:* Dual (0x424244, types 2–7) has the same decimator and the same addressing, and would take the same
+  treatment. There is no flash for it until the stock SVF's room is reused.

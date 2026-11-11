@@ -662,12 +662,245 @@ static __attribute__((noinline)) void carbon_svf(carbon_engine *run, int dual, f
     fs_after(v, svf_rest(st, dual));
 }
 
+/* ---- Carbon's SVF engine 0x423558 (types 0, 1), rebuilt ----
+   The same arithmetic, operation for operation and with the engine's own fused multiply-adds, so the output and the
+   state are bit for bit the engine's (notes/slave-cpu.md, "The SVF engine, rebuilt"). What it saves is around the
+   arithmetic: the engine keeps its 16-tap decimator's history in a ring and masks 18 indices an output sample, and it
+   works out each modulation buffer's address again for every sample. Here the history is laid out in line and the
+   addresses are found once a block. Called in place of the engine by fs_svf, with the engine's arguments. */
+extern const float ca_svf_tab[];        /* 0x462B90: cutoff (0..1) x 1023 -> coefficient, linear between entries */
+
+#pragma clang fp contract(off)
+#define FMA(acc, a, b) fs_vfma((acc), (a), (b))            /* acc + a * b, rounded once */
+#define FMS(acc, a, b) fs_vfms((acc), (a), (b))            /* acc - a * b, rounded once */
+
+static inline float svf_g(float s)      /* the soft clip's gain: 1.3 / |s| past 2, a parabola inside */
+{
+    if (s < -2.0f)
+        return -1.3f / s;
+    if (s > 2.0f)
+        return 1.3f / s;
+    return FMS(0.975f, s * 0.08125f, s);
+}
+
+static inline float svf_in(float x)     /* the input, x 0.6, clipped at 4 by its exponent */
+{
+    x *= 0.6f;
+    uint32_t b = fs_bits(x);
+    if (((b >> 23) & 0xFF) > 0x80)
+        x = (int32_t)b < 0 ? -4.0f : 4.0f;
+    return x;
+}
+
+static inline float svf_depth(float knob, float ctrl, int unipolar)     /* a modulation's depth, 0..1 by its bits */
+{
+    float d = knob / 127.0f + ctrl;
+    uint32_t b = fs_bits(d);
+    if ((int32_t)b < 0)
+        d = 0.0f;
+    else if (((b >> 23) & 0xFF) >= 0x7F)
+        d = 1.0f;
+    return unipolar ? d : 1.0f - d;
+}
+
+/* key tracking and Cutoff Scaling, once a block (0x4236D0..0x42387C): the term added to every sample's cutoff.
+   It also moves the glide progress on, as the engine does there. */
+static float svf_key(int v)
+{
+    float ka = ca_kt_a[v], ref = ka * ca_kt_c[v], scale;
+    if (ref < 0.0f) {
+        ref = 0.0f;
+        scale = 0.0f;
+    } else if (ref <= 10000.0f || ref != ref) {
+        scale = ref / 440.0f;
+    } else {
+        ref = 10000.0f;
+        scale = 22.727272f;
+    }
+    float hz = ka * ca_note_hz[ca_note[v]];
+    if (hz < 0.0f)
+        hz = 0.0f;
+    else if (hz > 10000.0f)
+        hz = 10000.0f;
+    float ratio = hz / ref;
+    float g = ca_glide[v], g1 = g + ca_kt_b[v];
+    ca_glide[v] = g1 >= 1.0f ? 1.0f : g1;
+    float x = FMA(1.0f, ratio - 1.0f, g) * scale;
+
+    /* log2(x): the exponent plus a rational function of the mantissa - 1 */
+    uint32_t xb = fs_bits(x);
+    int e = (int)((xb >> 23) & 0xFF) - 0x7F;
+    union { uint32_t u; float f; } m = { (xb & 0x807FFFFFu) | 0x3F800000u };
+    float f = m.f - 1.0f, f2 = f * f;
+    float p6 = FMA(0.833333313f, f2, 0.0039682528f);
+    float n1 = FMA(f * 0.305555552f, f2, 0.0181216933f);
+    float d1 = FMA(2.22222209f, f2, 0.119047612f);
+    float d2 = FMA(2.5f, f2, p6);
+    n1 = n1 + 1.30555558f;
+    d1 = d1 * f2;
+    float n2 = FMA(2.0f, f, n1);
+    d1 = FMA(d1, f, d2);
+    float num = FMA(f, f2, n2);
+    float den = d1 + 1.0f;
+    float lg = FMA((float)e, num / den, 1.44269502f);
+    float semis = FMA(69.0f, lg, 12.0f);
+    float key = ((ca_scaling[ca_patch[0x63] >= 1] + 0.47f) + semis) / 135.503998f;
+
+    int kt = ca_patch[0x58];            /* Note>Cutoff, 63 and 64 around the centre */
+    float amt = kt > 0x3F ? (float)(kt - 0x40) * 0.0158730168f : (float)(0x3F - kt) * -0.0158730168f;
+    return amt * key;
+}
+
+#define SVF_HIST 16
+static __attribute__((noinline)) void svf_run(float *buf, float *st, int v, const float *reso, const float *warp)
+{
+    float fir[SVF_HIST + 2 * BLOCK];
+    uint32_t idx = *(uint32_t *)(st + 10) & 15;         /* the ring's next write, so its oldest sample */
+    for (int j = 0; j < SVF_HIST; j++)
+        fir[j] = st[11 + ((idx + j) & 15)];
+
+    float a = st[1], b = st[2], z = st[28];
+    float step = carbon_cut_step(v), s = st[6];
+
+    int cut_mod = ca_mod_on[0], reso_mod = ca_mod_on[2], warp_mod = ca_mod_on[1];
+    const float *cut_a = 0, *reso_a = 0, *reso_b = 0, *warp_a = 0, *warp_b = 0;
+    float cut_ctrl = 0.0f, reso_ctrl = 0.0f, warp_ctrl = 0.0f, reso_depth = 0.0f, warp_depth = 0.0f;
+    if (cut_mod) {
+        int row = ca_route[0x26 / 2] * 4 + v;
+        cut_ctrl = ca_mod_ctrl[row];
+        cut_a = ca_mod_a + row * BLOCK;
+    }
+    if (reso_mod) {
+        int row = ca_route[0x28 / 2] * 4 + v;
+        reso_ctrl = ca_mod_ctrl[row];
+        reso_depth = svf_depth((float)ca_patch[0x19], reso_ctrl, ca_unipolar[0x14]);
+        reso_a = ca_mod_a + row * BLOCK;
+        reso_b = ca_mod_b + row * BLOCK;
+    }
+    if (warp_mod) {
+        int row = ca_route[0x2A / 2] * 4 + v;
+        warp_ctrl = ca_mod_ctrl[row];
+        warp_depth = svf_depth((float)ca_patch[0x17], warp_ctrl, ca_unipolar[0x15]);
+        warp_a = ca_mod_a + row * BLOCK;
+        warp_b = ca_mod_b + row * BLOCK;
+    }
+    float bp_gain = ca_patch[0x33] ? 0.0f : 1.0f, notch_gain = ca_patch[0x33] ? 1.0f : 0.0f;
+    float key = svf_key(v);
+    const float *cut_in = ca_cut_in + v * BLOCK;
+    float wv = 0.0f;
+
+    for (int i = 0; i < BLOCK; i++) {
+        /* cutoff -> coefficient */
+        s = FMA(step, s, 0.9995f);
+        float c = s + cut_in[i];
+        if (cut_mod)
+            c = c + (cut_ctrl + cut_a[i]);
+        c = key + c;
+        uint32_t cb = fs_bits(c);
+        float w;
+        if ((int32_t)cb < 0) {
+            w = 0.0002676f;
+        } else if (((cb >> 23) & 0xFF) > 0x7E) {
+            w = 0.785241008f;
+        } else {
+            float t = c * 1023.0f;
+            int n = (int)t;
+            float lo = ca_svf_tab[n];
+            w = FMA(lo, t - (float)n, ca_svf_tab[n + 1] - lo);
+        }
+        /* Warp: where between low-pass, band-pass (or notch) and high-pass the output is taken */
+        wv = warp[i];
+        float m = wv;
+        if (warp_mod) {
+            m = FMA((warp_ctrl + wv) + warp_a[i], warp_depth, warp_b[i]);
+            float m1 = m - 1.0f;
+            m = ((__builtin_fabsf(m) - __builtin_fabsf(m1)) + 1.0f) * 0.5f;
+        }
+        m *= 1.99899995f;
+        int sel = (int)m;
+        float frac = m - (float)sel;
+        /* Reso -> the feedback k */
+        float r = reso[i], k;
+        int have_k = 0;
+        if (reso_mod) {
+            r = FMA((reso_ctrl + r) + reso_a[i], reso_depth, reso_b[i]);
+            uint32_t rb = fs_bits(r);
+            if ((int32_t)rb < 0) {
+                k = 1.0f;
+                have_k = 1;
+            } else if (((rb >> 23) & 0xFF) > 0x7E) {
+                k = -1.03999996f;
+                have_k = 1;
+            }
+        }
+        if (!have_k)
+            k = FMS(2.0f, r * (2.0f - r), 2.03999996f) - 1.0f;
+
+        float out[4];
+        float *f = fir + SVF_HIST + 2 * i;
+        for (int half = 0; half < 2; half++) {
+            float in = svf_in(buf[2 * i + half]);
+            float A = svf_g(a) * w, B = svf_g(b) * w;
+            float h = FMS(in, B, a) - b;
+            float d = 1.0f / FMA(1.0f, A, B);
+            float u = FMA(a, d, A * h);
+            float q = (A + A) * d;
+            z = FMS(z, FMS(u, q, z), k);
+            float gz = svf_g(z);
+            float mm = gz * k;
+            float den = FMA(gz, q, mm) + q;
+            float y = FMA(u, u, mm) / den;
+            float hp = FMS(h, y, 2.0f) * d;
+            float bp = FMA(a, A, hp);
+            float lp = FMA(b, B, bp);
+            a = FMA(-a, bp, 2.0f);
+            b = FMA(-b, lp, 2.0f);
+            z = y;
+            out[0] = lp;
+            out[1] = FMA(FMS(y, bp, k) * bp_gain, notch_gain, hp + lp);
+            out[2] = out[3] = hp;
+            float lo = out[sel];
+            f[half] = FMA(lo, frac, out[sel + 1] - lo);
+        }
+        /* 16-tap decimator on the last 16 samples, f[1] the newest */
+        float acc = (f[0] + f[-13]) * -0.0197122823f;
+        acc = FMA(acc, f[1] + f[-14], -0.00635669101f);
+        acc = FMA(acc, f[-1] + f[-12], -0.000526349526f);
+        acc = FMA(acc, f[-2] + f[-11], 0.0422718413f);
+        acc = FMA(acc, f[-3] + f[-10], -0.0147929061f);
+        acc = FMA(acc, f[-4] + f[-9], -0.101552226f);
+        acc = FMA(acc, f[-5] + f[-8], 0.101886064f);
+        acc = FMA(acc, f[-6] + f[-7], 0.483793557f);
+        buf[i] = acc * 1.5f;
+    }
+
+    if (((fs_bits(a) >> 16) & 0x7F80) == 0x7F80 || ((fs_bits(b) >> 16) & 0x7F80) == 0x7F80) {
+        for (int i = 0; i < BLOCK; i++)                 /* blown up: silence, and start again */
+            buf[i] = 0.0f;
+        for (int j = 11; j < 28; j++)
+            st[j] = 0.0f;
+        st[1] = st[2] = st[28] = 0.0f;
+    } else {
+        st[1] = a;
+        st[2] = b;
+        st[28] = z;
+        for (int j = 0; j < SVF_HIST; j++)
+            st[11 + ((idx + j) & 15)] = fir[2 * BLOCK + j];
+    }
+    *(uint32_t *)(st + 10) = idx;
+    st[6] = s;
+    st[8] = wv;
+}
+#undef FMA
+#undef FMS
+#pragma clang fp contract(on)
+
 void fs_svf(float *buf, float *st, int v, const float *reso, const float *warp)
 {
     if (fs_awake(v))
-        ca_svf(buf, st, v, reso, warp);
+        svf_run(buf, st, v, reso, warp);
     else
-        carbon_svf(ca_svf, 0, buf, st, v, reso, warp);
+        carbon_svf(svf_run, 0, buf, st, v, reso, warp);
 }
 
 void fs_dual(float *buf, float *st, int v, const float *reso, const float *warp)

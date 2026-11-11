@@ -448,7 +448,7 @@ class CarbonSlave:
         "ca_aft": 0x204046D8, "ca_vintage_on": 0x2040328C, "ca_vintage_row": 0x20403CD4,
         "ca_vintage_amount": 0x204115C8, "ca_vintage": 0x4692D0, "ca_kt_a": 0x20402058, "ca_kt_b": 0x20402068,
         "ca_kt_c": 0x20402078, "ca_glide": 0x20406F2C, "ca_note": 0x20410B00, "ca_note_hz": 0x20403CD8,
-        "ca_scaling": 0x20402170, "ca_cutoff": 0x449850,
+        "ca_scaling": 0x20402170, "ca_cutoff": 0x449850, "ca_svf_tab": 0x462B90,
     }
     FILTER_LITERALS = {                    # literal in the L engine -> extern it must equal (checked)
         0x421E94: "ca_patch", 0x421EA0: "ca_aft", 0x421EA8: "ca_vintage_on", 0x421EB0: "ca_mod_on",
