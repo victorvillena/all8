@@ -3,3 +3,6 @@ patches/
 *.syx
 __pycache__/
 .DS_Store
+
+# local harness
+local_tools/
