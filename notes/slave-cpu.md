@@ -72,6 +72,23 @@ Spread. `MAX_INSTANCES` is the one number to try; 8 is the build that failed. Th
 close to the deadline as they were: at the same cost per instruction Phase Mod on Square Noise may already be near it.
 A late block there would freeze a half the same way.
 
+**Four voices sounding, by model** (emulation, `local_tools/b2_cost4.py`: every corpus record converted, four notes
+held on one slave, the build with filter sleep and the block function's skip, which don't apply here). Steady mean:
+Carbon 468k, Cobalt 466k, **Argon 585k**. Peak above 580k: 21 of 300 Carbon, 120 of 924 Cobalt, **1141 of 1213 Argon**,
+up to 900k. Library patch 1812, the median Argon, costs 618k, of which about 420k is Argon's oscillators and filter.
+On this count most Argon conversions are past the deadline measured on RapidEye with four voices sounding. Only
+Cobalt and Carbon patches have been tried on hardware.
+
+**Stack 4 and release tails** (emulation, `local_tools/stack4_tail.py`; not confirmed on hardware). RapidEye is a
+Stack 4 patch with a 1.2 s amp release (Release 64: the envelope stays above 1e-5 for 463 blocks after the note off).
+A Stack 4 key plays on 0xD or 0xE of both slaves, and the master gives the next key the other pair, so a key pressed
+inside the previous key's tail has all four voices of both slaves sounding. One key alone: 365k a block, 472k in its
+note-on block. A line of keys 180 blocks apart: every block from the second key on is 634k (640k at most), and under
+a 590k deadline every one of them loses a tick (620k and 626k with the shorter upsampler below: still over). None of the silent-voice savings apply. Poly needs 7–8 notes inside
+1.2 s to get there, and Stack 2 needs 4. The slave renders a 0xD note bit for bit as the same notes on channels 0 and 1.
+- *Harness trap:* without the envelope init 0x41E838 the amp release ends inside the note-off block whatever
+  Release is, so runs that skip it (`fs_tick.py`, the surveys) never had a release tail in them.
+
 **Silent voices at Spread 0.** Stock renders all four voices of a slave whatever is sounding. Iron doesn't:
 `sub_plan` runs at every Spread, and `om_render1` / `om_render2` output zeros for a voice whose amp envelope is
 under 1e-5 throughout the block. `env_open` scans the block's 128 control samples and stops at the first one above
@@ -285,3 +302,29 @@ above), and again from random RAM. Scripts `b1_*.py` in `local_tools/`.
   set, for the steal-fade path) the next notes differ by up to 1.65. Skipping XCore 2 voices before their filter
   rests fails `b1_lp.py` (a note 1–10 blocks after the envelope shut, XMod 0–64) in 45 of 60 cases, by up to 5e-6;
   the build itself passes all 60 bit-identically.
+
+## The oscillators' upsampler
+
+Status: checked in emulation only, **not yet on hardware**. Code: `cobalt_render` in `tools/glue/cobalt_glue.c` (`up`,
+`UP_TAPS`). Unlike the savings above, this one **changes the sound**, slightly, and it helps a slave with all four
+voices sounding.
+
+The Cobalt types render at 48 kHz and the glue doubles that with a halfband interpolator, once per oscillator per
+voice. It had 8 taps a side and now has 4, with the delay left at 8 input samples, so the latency other code counts
+on (`latency()` in `oscmod_glue.c`, Spread's second instances) is the same. The filters' decimator (types 34–37)
+keeps the old 8-tap table.
+
+| | 10 kHz | 15 kHz | 16 kHz | 18 kHz | 20 kHz |
+|---|---|---|---|---|---|
+| Old: passband, image | 0.00 dB, −67 dB | +0.01, −63 | −0.01, −65 | +0.02, −53 | −0.17, −34 |
+| New: passband, image | −0.02 dB, −55 dB | −0.02, −55 | −0.10, −39 | −0.54, −24 | −1.51, −16 |
+
+The image of f is at 48 kHz − f, so the weaker rejection is of images above 30 kHz of content above 18 kHz.
+- *Cost:* 1.7k per oscillator, so 3.4k a voice. RapidEye, four voices held: 599.5k → 585.8k (`cobalt_render`
+  itself 56.1k → 42.4k). Carbon and Argon types don't go through it and cost what they did.
+- *Sound* (RapidEye, two notes, Spread 0 and 60, against the build before): level −0.01 dB, the difference is
+  55–58 dB under the signal, no lag, and by band 0.02 dB or less up to 15 kHz and −0.25 dB in 15–20 kHz. Only this
+  one patch was rendered: `patches/cobalt/*.syx` loaded raw don't select Cobalt types, so they don't test it.
+- 3 taps a side would save another 3k or so on four voices, for −0.8 dB at 18 kHz or images at −43 dB. Not taken.
+- What is left in `cobalt_render` (5.3k an oscillator) is the Param A loop with its modulation, the clip, and this
+  loop at about 15 instructions an input sample. The compiler already unrolls all three.

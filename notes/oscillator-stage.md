@@ -101,7 +101,8 @@ everything else to setter(id = cc, val). Whole patches go through the slave's ow
   call: Param A goes in per sample through the mod input (flags A on, routing osc → slot osc+1) using
   Carbon's formula above, B from +0x66/+0x67, increments from state +0x10. It detects Carbon's note-on reset
   with a marker (it writes 0.5 to state word 0 after each call), runs the algorithm, clips to ±2, and
-  upsamples with a 16-tap halfband (−0.17 dB at 20 kHz, < −34 dB above 28 kHz; 8 input samples of delay).
+  upsamples with an 8-tap halfband (4 a side; within 0.02 dB to 15 kHz, −0.5 dB at 18 kHz, −1.5 dB at 20 kHz; images
+  under −55 dB up to 15 kHz; still 8 input samples of delay. See `slave-cpu.md`, "The oscillators' upsampler").
 - Hooks: dispatcher 0x41A164 (Core ≥ 56 → glue), Core loader 0x411DE0 (Cores ≥ 56 only store the Core
   and set 0x2040004C[osc]), setter entry 0x429720 (0xB4/0xB7 → +0x66/+0x67), Core clamps 0x42A1AC/0x42A1CC
   (55 → 127: the byte holds the type's low 7 bits), offset → ID table +0x66 = 0xB4. Code at 0x470000, tables 0x493000, glue 0x4A1000.

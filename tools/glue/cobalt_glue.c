@@ -94,6 +94,16 @@ static const float hb[HB_TAPS] = {
     0.03299897f, -0.01752942f, 0.00820151f, -0.00298363f,
 };
 
+/* The oscillators' interpolator: the same form with UP_TAPS taps a side, and still HB_TAPS input samples of
+   delay, so nothing that counts on the latency changes. Equiripple to 15 kHz: within 0.02 dB there, -0.1 dB at
+   16 kHz, -0.5 dB at 18 kHz, -1.5 dB at 20 kHz; images under -55 dB up to 15 kHz, -39 dB at 16 kHz, -24 dB at
+   18 kHz. It halves the taps of the slave's most called loop (notes/slave-cpu.md, "The oscillators' upsampler").
+   The filters' decimator keeps hb. */
+#define UP_TAPS 4
+static const float up[UP_TAPS] = {
+    0.61729634f, -0.15965063f, 0.05508536f, -0.01461038f,
+};
+
 static void clear(void *p, uint32_t n)
 {
     uint32_t *w = p;
@@ -319,8 +329,8 @@ void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
     for (int n = 0; n < BLOCK; n++) {
         const float *c = x + n + HB_TAPS;
         float y = 0.0f;
-        for (int k = 0; k < HB_TAPS; k++)
-            y += hb[k] * (c[1 + k] + c[-k]);
+        for (int k = 0; k < UP_TAPS; k++)
+            y += up[k] * (c[1 + k] + c[-k]);
         out[2 * n] = c[0];
         out[2 * n + 1] = y;
     }
