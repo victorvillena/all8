@@ -34,6 +34,7 @@ GLUES = {                          # source -> CPU flags
     "cobalt_glue.c": M7_FPU,       # Carbon slave (Cortex-M7, float DSP code)
     "argon_glue.c": M7_FPU,        # Carbon slave: Argon wavetable oscillators
     "oscmod_glue.c": M7_FPU,       # Carbon slave: Argon OscMod modes as XCore 6-11
+    "block_glue.c": M7_FPU,        # Carbon slave: the block function's per-voice loops, rebuilt
     "argon_filter.c": M7_FPU,      # Carbon slave: Argon filters as types 38-45
     "multi_master.c": M4_SOFT,     # Carbon master (Cortex-M7), integer code only
     "argon_master.c": M7_FPU,      # Carbon master: Argon oscillator types (WavMod previews: float)

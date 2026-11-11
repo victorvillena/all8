@@ -38,7 +38,7 @@
  *   om_render2       renders osc 2's and then osc 1's second instances during osc 2's pass, at t0[Spread]
  *   per pair         the two instances combine per pair and then average, as on Argon, so XCore 6-11 run a
  *                    second struct om and history, and XCore 0-3, which aren't linear, run here for both pairs
- *                    and the stock combine does a plain sum (om_combine, read by a stub at 0x41F492). XCore 4
+ *                    and the combine then does a plain sum (om_combine, read by bf_voice in block_glue.c). XCore 4
  *                    and 5 are linear in osc 2 and don't use osc 1, so they stay stock on the means
  * Spread 0 without modulation runs none of this but sub_plan's first loop. Starting it copies the first
  * instances into the second.
@@ -53,8 +53,8 @@
  * which clicks on every voice of the slave: the new voice waits a block and fades in (sub_enter).
  *
  * A silent voice skips the block function's own work as well (see NOTES.md, "Silent voices in the block function"):
- * osc 1's pass doesn't copy the zeros om_render1 writes straight into the voice's buffer, and osc 2's pass jumps from
- * the head of its voice body to the note-on handling at its tail (om_skip, read by a stub). What those loops keep
+ * om_render1 writes straight into the voice's buffer, so osc 1's pass copies nothing, and osc 2's voice body, which is
+ * bf_voice in block_glue.c, does nothing but om_skip_voice for it (om_skip) before the note-on handling. What those loops keep
  * from block to block is moved on here as they would (om_skip_voice): the XCore 4 / 5 sine phase, and XCore 2's
  * filter, which a silent voice skips only once it has come to rest, and is then left at 0.
  */
@@ -952,6 +952,10 @@ int om_render1(float *out, int osc, int voice, const float *contour)
         }
         clear_block(out);
         return 0;
+    }
+    if (block_buf) {                        /* straight into the voice's buffer: the copy only moved it there */
+        ca_dispatch(block_buf + (voice & 3) * BLOCK, osc, voice, contour);
+        return 1;
     }
     ca_dispatch(out, osc, voice, contour);
     return 0;

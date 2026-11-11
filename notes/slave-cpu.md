@@ -85,8 +85,26 @@ A Stack 4 key plays on 0xD or 0xE of both slaves, and the master gives the next 
 inside the previous key's tail has all four voices of both slaves sounding. One key alone: 365k a block, 472k in its
 note-on block. A line of keys 180 blocks apart: every block from the second key on is 634k (640k at most), and under
 a 590k deadline every one of them loses a tick. With the shorter upsampler below: 620k and 626k. With the rebuilt SVF
-as well: 583k and 589k, inside the 580k–595k band where the hardware limit is, so only the synth can tell. None of the silent-voice savings apply. Poly needs 7–8 notes inside
+as well: 583k and 589k. With the block function's loops rebuilt too: 563k and 569k at these keys (60–70), and more
+higher up the keyboard (the table below). None of the silent-voice savings apply. Poly needs 7–8 notes inside
 1.2 s to get there, and Stack 2 needs 4. The slave renders a 0xD note bit for bit as the same notes on channels 0 and 1.
+- *Pitch* (`local_tools/stack4_pitch.py`: keys two semitones apart, each inside the last one's tail). The Cobalt
+  algorithms do extra work at every waveform wrap (the band-limiting correction, about 190 instructions in line),
+  so their cost follows the note. Nothing else in the task does. Four voices sounding, mean and highest block:
+
+  | Lowest key | 24 | 48 | 60 | 72 | 78 | 84 | 90 | 96 | 102 | 108 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | Before the block function's loops were rebuilt: mean | 583.0k | 584.1k | 585.4k | 588.1k | 590.3k | 593.5k | 598.0k | 604.2k | 613.1k | 625.9k |
+  | The same: highest | 585.5k | 585.6k | 586.0k | 588.9k | 591.8k | 595.0k | 600.3k | 607.2k | 617.0k | 630.9k |
+  | Now: mean | 562.5k | 563.5k | 564.9k | 567.6k | 569.8k | 573.0k | 577.5k | 583.7k | 592.6k | 605.4k |
+  | Now: highest | 564.9k | 565.0k | 565.5k | 568.4k | 571.3k | 574.5k | 579.8k | 586.6k | 596.5k | 610.4k |
+
+  Of the 36k that four voices gain between keys 36–47 and 96–107, 31k is in one of RapidEye's two algorithms
+  (relocated code 0x473720–0x473FA0).
+- *On hardware* (the build before the block function's loops were rebuilt, RapidEye, Stack 4): the low and middle
+  registers are clean and the high octaves crackle. That agrees with that build's rows and with a limit near 590k.
+  Which key it starts at wasn't noted. The current build hasn't been on hardware: by the table it should be clean
+  to about key 96 and still crackle in the top octave.
 - *Harness trap:* without the envelope init 0x41E838 the amp release ends inside the note-off block whatever
   Release is, so runs that skip it (`fs_tick.py`, the surveys) never had a release tail in them.
 
@@ -259,9 +277,9 @@ waits out a Spread fade), the block function's own per-voice work only combined 
 voice:
 - Osc 1's pass: `om_render1` writes the zeros straight into the voice's output buffer and returns 1, and a stub at
   0x41FA4A then skips the copy from 0x2042C9A4. The call to 0x41233C before the render still runs.
-- Osc 2's pass: a stub at the head of the voice body (0x41EFBC) reads `om_skip[voice]` and, when it is set, calls
-  `om_skip_voice` and goes to 0x41F4E8. That skips the XMod-with-modulation loop, XCore 5's contour loop, osc 2's
-  render call, the level loops and the combine. The pending note on (0x41ED84 and the steal-fade path) at
+- Osc 2's pass: the voice body is `bf_voice` now ("The block function's loops, rebuilt" below). It reads
+  `om_skip[voice]` and, when it is set, only calls `om_skip_voice` before the body's tail at 0x41F4E8. That skips the
+  XMod-with-modulation loop, XCore 5's contour loop, osc 2's render call, the level loops and the combine. The pending note on (0x41ED84 and the steal-fade path) at
   0x41F4E8 still runs: it reads everything it needs from the stack and the callee-saved s16 (π) and s19 (0).
 - The contour, level and XMod smoothing at the top of each pass isn't per voice and runs as before.
 
@@ -364,7 +382,63 @@ the engine does on the bits (sign and exponent) are done the same way, as −0 a
 - *Not exercised:* the blow-up path (a state word Inf or NaN at the end of a block: the output, the history and the
   state are zeroed). It is written as the engine has it, but nothing in the tests reached it. A Warp ramp outside
   0..1 with no Warp slot would index past the engine's four outputs, there as here.
-- *Flash:* +2.9 KB of glue, which leaves **558 bytes** of slave flash. The stock engine 0x423558–0x424118 (3008
-  bytes) is no longer called by anything, so that room can be taken back by putting code there.
+- *Flash:* +2.9 KB of glue. The stock engine 0x423558–0x424118 (3008 bytes) is no longer called by anything, and
+  the block function's glue has been put there (next section).
 - *Not done:* Dual (0x424244, types 2–7) has the same decimator and the same addressing, and would take the same
-  treatment. There is no flash for it until the stock SVF's room is reused.
+  treatment. It needs about 3 KB of flash: see the next section for what is left.
+
+## The block function's loops, rebuilt
+
+Status: checked in emulation only, **not yet on hardware**. Code: `tools/glue/block_glue.c` (`bf_voice` and three
+loops in assembly), one change in `om_render1`, and the patch at 0x41EFBC in `tools/iron.py`. The output and
+everything left in Carbon's RAM are **bit for bit the stock body's**. Unlike the silent-voice savings, this one helps
+a slave with all four voices sounding.
+
+Osc 2's voice body of the block function 0x41EF38 (what it does: `oscillator-stage.md`, "Oscillator combine stage and
+XMod") is no longer run. Its head, 0x41EFBC, is now `ldr r0,[sp] ; ldr r1,[sp,#8] ; bl bf_voice ; b 0x41F4E8`: the
+voice, its buffer, and then the body's own tail with the pending note on. `bf_voice` does the body's five steps: XMod
+with its modulation, XCore 5's contour, osc 2's render (`om_render2`), both Levels through the gain curve, and the
+combine by `om_combine`. It writes the same scratch arrays at the same addresses.
+
+What is cheaper:
+- *The combine.* The stock loop worked out three addresses a sample for the two gains and XMod, which change every
+  second sample, and stored osc 1's product only to load it again: 24 instructions a sample. XCore 0 (`bf_mix0`) and
+  the plain sum (`bf_mix`, XCore 5–11 and any mode the glue ran itself for Spread) are in assembly, 21 and 14
+  instructions a pair. XCore 1–4 are C.
+- *The Levels with a slot routed* (`bf_level_mod`, assembly): 22 instructions a control sample against 30. One
+  unsigned compare of the bits takes both clamps out of line. Written in C the compiler did no better than the stock
+  code (it spends two instructions on every load from a stream), which is why these three loops are by hand.
+- *Osc 1's copy.* `om_render1` now renders a sounding voice straight into its buffer and returns 1, as it already
+  did with the zeros of a silent one, so the 256-word copy from 0x2042C9A4 never runs. That scratch buffer is no
+  longer written.
+
+The arithmetic is the body's own, in its order, with its fused operations (`vfma`, `vfnms`) where it has them and
+nowhere else (`fp contract(off)`). Its clamps are on the bits and are kept so: a set sign gives 0, so −0 does; an
+exponent of 0 or more gives the top (1, or 0.990062 for a gain), so Inf and NaN do. XCore 1's compare is the body's
+`le`, which an unordered compare passes.
+
+- *Cost:* the block function with four voices sounding 66k → 45.5k, so 20.5k off every such block. RapidEye's
+  Stack 4 line: the table in "Stack 4 and release tails". A block with silent voices costs 51 more at most (the
+  call), on patches far from the deadline.
+- *Checked* against the build before (the same tools at the commit before, whole task):
+  - `bf_run.py` / `bf_cmp.py`: XCore 0–6 and 9 × slots routed to none, XMod, Level 1, Level 2, both Levels, all
+    three × Carbon types, Cobalt types, RapidEye's own, with Spread 50 on two of the routings; staggered notes, an
+    XMod edit through the link, four dumps of Carbon's whole RAM. All 192: audio bit-identical, RAM identical
+    (0x2042C9A4 apart). Both gains reach both clamps, and XMod with modulation its upper clamp in one routing and its
+    lower in another (counted by the test, several hundred thousand control samples each).
+  - `b1_run.py` / `b1_cmp.py` (XCore 0–11 × Free Run × Spread 0 / 50 × Carbon, Cobalt, Argon types and RapidEye's):
+    all 192 bit-identical.
+  - `survey_skip.py`: all 1224 library patches bit-identical. Mean task 238.9k → 234.4k on the Cobalt conversions
+    and 264.7k → 260.6k on Carbon, the highest block 533.4k → 522.6k and 489.3k → 478.5k. Three patches' highest
+    block rose, by 51.
+- *Failing control:* with one fused multiply-add of `bf_mix0` done as a multiply and an add, all 6 XCore 0 cases of
+  a 12-case subset fail, by up to 1.25e-6, and the 6 XCore 2 cases pass.
+- *Not exercised:* Inf or NaN in a Level or in XMod, and XCore 1's unordered compare. They are written as the body
+  has them.
+- *Flash:* the glue is 2436 bytes in the stock SVF's 3008. Left: 572 bytes there and **814 bytes** at the end of the
+  part. The stock body is dead code now and could be reused: roughly 0x41EFC8–0x41F206, 0x41F2A0–0x41F4E8,
+  0x41F560–0x41F648 and 0x41F6A4–0x41FA38, about 2.3 KB in four pieces. The literal pools between them are still
+  read by the code that runs (the passes' heads, the tail, osc 1's pass), and the ranges haven't been checked
+  word by word.
+- *What is left in the block function* (45.5k for four voices): the Levels 27.9k, the combine 13.5k, the contour and
+  level smoothing and the note-on handling about 4k.

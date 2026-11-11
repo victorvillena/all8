@@ -20,6 +20,9 @@ Source: the Ghidra slave decompiles from the filters work, with literal pools re
    - combine according to **XCore (+0x65)**, written back into the voice buffer.
 4. Note-on bookkeeping. The voice buffer then goes to the filter.
 
+On Iron the per-voice part of step 3 runs in `block_glue.c`, bit for bit the same (`slave-cpu.md`, "The block
+function's loops, rebuilt"); what follows describes the stock code it copies.
+
 Oscillator buffers hold **256 samples per 128-sample block (96 kHz, 2× oversampled)**, and the control arrays
 hold 128 values (read with index `i >> 1`). Note-on also uses 96000.
 

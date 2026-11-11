@@ -93,8 +93,11 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           sub_plan publishes the envelope test; Carbon's two wrappers call their engines through shims (the four
           engine literals), and the Cobalt and Argon loops in their glue do the same per voice.
           Silent voices in the block function (same glue, NOTES.md "Silent voices in the block function"): osc 1's
-          copy and osc 2's voice body are skipped by two stubs, the note-on handling at its tail still runs, and
-          om_skip_voice moves on the XCore 4 / 5 phase; XCore 2's filter has to be at rest first.
+          copy is skipped by a stub and osc 2's voice body by bf_voice, the note-on handling at its tail still runs,
+          and om_skip_voice moves on the XCore 4 / 5 phase; XCore 2's filter has to be at rest first.
+          The block function's loops (tools/glue/block_glue.c, NOTES.md "The block function's loops, rebuilt"): osc 2's
+          voice body (XMod and Level modulation, XCore 5's contour, the render call, the combine) runs in the glue, bit
+          for bit as stock; its head calls bf_voice and goes to its tail. The glue is in the stock SVF engine's room.
   master  Core clamps raised to 127; ID 0xB4 stores +0x66 (0xB7 already stores +0x67); both are
           readable through the parameter getter; patch loads apply +0x66 like any other byte.
           Filter Type clamp raised to 45. XCore clamp raised to 11. ID 0xC1 stores +0x02, ID 0xC3 bit 6
@@ -404,7 +407,6 @@ class CarbonSlave:
     OSCMOD_HIST = 1792 * 2 * 2             # int16 history of 2 voices
     # Spread (tools/glue/oscmod_glue.c)
     OSC1_RENDER = 0x41FA90                 # the third literal = dispatcher: osc 1's render call
-    COMBINE_READ = 0x41F492                # combine: ldrb.w r1,[r2,#0x65] (XCore)
     # silent voices skip the block function's per-voice loops (oscmod_glue.c, NOTES.md "Silent voices in the
     # block function")
     OSC1_COPY = 0x41FA4A                   # osc 1's pass, after its render: ldr r3,=OSC1_TMP ; ldr r2,[sp,#8]
@@ -412,6 +414,14 @@ class CarbonSlave:
     VOICE_NEXT = 0x41F510                  # the voice loop's increment
     OSC2_VOICE = 0x41EFBC                  # osc 2's voice body: ldr r3,=XMOD_MOD_ON ; ldrb r3,[r3]
     VOICE_TAIL = 0x41F4E8                  # its tail: the pending note on (0x41ED84), from the stack alone
+    # osc 2's voice body rebuilt in C (tools/glue/block_glue.c), in the room of the stock SVF engine, which
+    # nothing calls since fs_svf runs svf_run (NOTES.md, "The block function's loops, rebuilt")
+    SVF_ROOM = (0x423558, 0x424118)
+    BLOCK_EXTERNS = {
+        "ca_contour": 0x2042E7E4, "ca_contour5": 0x20410BA8, "ca_osc2": 0x2042CDA4, "ca_level1": 0x2042E5E4,
+        "ca_level2": 0x2042C798, "ca_gain1": 0x2042F530, "ca_gain2": 0x2042F730, "ca_gain_curve": 0x452298,
+        "ca_sine": 0x45C490,
+    }
     XPHASE, XINC = 0x20406704, 0x2040003C  # XCore 4 / 5: sine phase and increment per voice
     XCORE_LP, XCORE_LPF = 0x204066F4, 0x2040217C   # XCore 2: filter per voice, coefficient table
     AMP_ENV = 0x20403ED8                   # float[4][128]: the VCA's gain of this block, before the block function
@@ -903,19 +913,8 @@ def patch_slave(carbon, cobalt, argon):
     put(img, C.PITCH_FINAL, thumb.enc_b_w(C.PITCH_FINAL, stub_at))   # the function saved lr on entry
     syms["stub_pitch_final"] = stub_at
     stub_at = (stub_at + len(stub) + 15) & ~15
-    # the combine reads om_combine instead of XCore: om_render2 asks for a plain sum when it did XCore 0-3 itself
-    expect(img, C.COMBINE_READ, "92f86510", "combine's XCore read")
-    s = Asm(stub_at)
-    s.mov32("r1", osyms["om_combine"])
-    s.ldrb("r1", "r1", 0)
-    s.bx("lr")
-    stub = s.assemble()
-    put(img, stub_at, stub)
-    put(img, C.COMBINE_READ, thumb.enc_bl(C.COMBINE_READ, stub_at))   # the block function saved lr on entry
-    syms["stub_combine"] = stub_at
-    stub_at = (stub_at + len(stub) + 15) & ~15
-    # silent voices: om_render1 returns 1 when it has zeroed the voice's buffer itself, and the copy is skipped.
-    # Both stubs run for every voice, so a block of four sounding voices pays for them: 16-bit forms throughout
+    # om_render1 returns 1 when it has written the voice's buffer itself (zeros for a silent voice, the render
+    # for a sounding one), and the copy is skipped. The stub runs for every voice: 16-bit forms throughout
     expect(img, C.OSC1_COPY, "134b029a", "osc 1's copy")
     check(u32(img, ((C.OSC1_COPY + 4) & ~3) + 0x13 * 4) == C.OSC1_TMP, "osc 1's copy literal")
     s = Asm(stub_at)
@@ -932,32 +931,6 @@ def patch_slave(carbon, cobalt, argon):
     put(img, stub_at, stub)
     put(img, C.OSC1_COPY, thumb.enc_b_w(C.OSC1_COPY, stub_at))
     syms["stub_osc1_copy"] = stub_at
-    stub_at = (stub_at + len(stub) + 15) & ~15
-    # and osc 2's voice body goes to its tail when om_skip says so, after om_skip_voice. Only r2 and r3 are
-    # taken from the body, which loads both before reading them
-    expect(img, C.OSC2_VOICE, "9f4b1b78", "osc 2's voice body")
-    check(u32(img, ((C.OSC2_VOICE + 4) & ~3) + 0x9F * 4) == C.XMOD_MOD_ON, "osc 2's voice body literal")
-    s = Asm(stub_at)
-    s.h(0x9B00)                                       # ldr r3, [sp] (the voice)
-    s.ldr_lit("r2", "skip")
-    s.h(0x5CD2)                                       # ldrb r2, [r2, r3]
-    s.cbz("r2", "body")
-    s.mov("r0", "r3")
-    s.bl(osyms["om_skip_voice"])
-    s.b(C.VOICE_TAIL)
-    s.label("body")
-    s.ldr_lit("r3", "mod_on")
-    s.h(0x781B)                                       # ldrb r3, [r3]
-    s.b(C.OSC2_VOICE + 4)
-    s.align()
-    s.label("skip")
-    s.word(osyms["om_skip"])
-    s.label("mod_on")
-    s.word(C.XMOD_MOD_ON)
-    stub = s.assemble()
-    put(img, stub_at, stub)
-    put(img, C.OSC2_VOICE, thumb.enc_b_w(C.OSC2_VOICE, stub_at))
-    syms["stub_osc2_voice"] = stub_at
     stub_at = (stub_at + len(stub) + 15) & ~15
     # XCore clamp 5 -> 11
     expect(img, C.XCORE_CLAMP, "0529", "slave XCore clamp")
@@ -1024,6 +997,28 @@ def patch_slave(carbon, cobalt, argon):
     for lit, (engine, _, shim) in C.ENGINE_LITERALS.items():   # Carbon's engines sleep with their voices
         repoint(img, lit, engine | 1, fsyms[shim] | 1, f"filter engine literal {lit:#x}")
     syms.update(argon_filter=fsyms, argon_filter_at=af_at, argon_filter_tables=af_externs)
+
+    # 8b. osc 2's voice body of the block function runs in C (block_glue.c): the head of the stock body calls
+    # bf_voice(voice, out) and goes to its tail, so the rest of the body is never run. A silent voice goes to
+    # om_skip_voice from there. The glue takes the stock SVF engine's room, which has to be dead by now
+    check(not any(r[2] == "ca_svf" for r in af["relocs"][".text"]), "argon_filter.c still calls the stock SVF engine")
+    check(not literal_refs(img, C.SVF_ROOM[0] | 1, C.GLUE_AT), "a literal still points at the stock SVF engine")
+    bg = load_glue("block_glue")
+    check(bg["sections"][".bss"][2] == 0, "block glue .bss")
+    bg_externs = dict(C.BLOCK_EXTERNS, **{k: om_externs[k] for k in (
+        "ca_patch", "ca_xmod", "ca_xmod_mod", "ca_xmod_mod_on", "ca_route", "ca_unipolar", "ca_mod_ctrl", "ca_mod_a",
+        "ca_mod_b", "ca_xphase", "ca_xinc", "ca_xcore_lp", "ca_xcore_lpf")},
+        om_render2=osyms["om_render2"] | 1, om_skip_voice=osyms["om_skip_voice"] | 1, om_skip=osyms["om_skip"],
+        om_combine=osyms["om_combine"])
+    text, bsyms = thumb.link_object(bg, C.SVF_ROOM[0], 0, bg_externs)
+    check(C.SVF_ROOM[0] + len(text) <= C.SVF_ROOM[1], "the stock SVF engine's room (block glue)")
+    put(img, C.SVF_ROOM[0], text + b"\xff" * (C.SVF_ROOM[1] - C.SVF_ROOM[0] - len(text)))
+    expect(img, C.OSC2_VOICE, "9f4b1b78002b", "osc 2's voice body")
+    check(u32(img, ((C.OSC2_VOICE + 4) & ~3) + 0x9F * 4) == C.XMOD_MOD_ON, "osc 2's voice body literal")
+    put(img, C.OSC2_VOICE, bytes.fromhex("0098" "0299")                      # ldr r0, [sp] ; ldr r1, [sp, #8]
+        + thumb.enc_bl(C.OSC2_VOICE + 4, bsyms["bf_voice"])                  # the block function saved lr on entry
+        + thumb.enc_b_w(C.OSC2_VOICE + 8, C.VOICE_TAIL))
+    syms.update(block_glue=bsyms, block_glue_end=C.SVF_ROOM[0] + len(text))
 
     # 9. Distortion takes patch +0x02 (ID 0xC1, set by ar_setter); Free Run moves to +0x65 bit 6, which
     # ar_setter keeps in ar_free_run: the note-on test reads that, and patch loads apply +0x02 as 0xC1
