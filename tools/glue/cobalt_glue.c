@@ -15,6 +15,8 @@
  *
  * Parameter A is Carbon's Contour, fed per sample through the algorithm's own modulation input,
  * computed exactly as Carbon's cores do (contour + control mod + audio mod A + depth * audio mod B).
+ * The six RM algorithms are the exception: they take RM Coarse from the patch byte itself (A >> 3 picks a ratio)
+ * and use A's modulation only to bend that ratio, so they get the byte and the modulation apart (param_a_rm).
  * Parameter B comes from patch +0x66 (osc 1) / +0x67 (osc 2). Its modulation (Iron's destinations 61, 62) goes in
  * the view's slot 0, and the algorithms take it through Cobalt's own flags and routes 3, 4 (NOTES.md, "Param B as
  * a mod destination").
@@ -35,6 +37,9 @@
 #define HB_TAPS    8               /* halfband taps per side */
 #define DEST_PARAM_B 61            /* Iron's mod destination for osc 1's Param B, osc 2's after it (Cobalt: 3, 4) */
 #define ROUTE_PARAM_B 3            /* Cobalt's */
+#define ALG_RM     23              /* RM Saw ... RM Saw Tri: Param A is read from the patch byte, in steps of 8 */
+#define N_RM       6
+#define XCORE_CONTOUR 5            /* Carbon's Contour Single: osc 2's contour array carries a sine */
 
 typedef void (*cobalt_alg)(float *out, uint8_t *state, int alg, int osc);
 
@@ -137,7 +142,7 @@ static void init_view(void)
     cv_route[0] = 1;                   /* Param A osc 1 -> slot 1 */
     cv_route[1] = 2;                   /* Param A osc 2 -> slot 2 */
     cv_route[ROUTE_PARAM_B] = cv_route[ROUTE_PARAM_B + 1] = 0;
-    cv_mod_on_a1 = cv_mod_on_a2 = 1;   /* Param A always arrives through the mod input */
+    cv_mod_on_a1 = cv_mod_on_a2 = 1;   /* Param A arrives through the mod input (the render sets it per call) */
     cv_mod_on_b1 = cv_mod_on_b2 = 0;
     for (int v = 0; v < N_VOICES; v++) {
         cv_state[v][0x234] = co_state2[v][0x234] = (uint8_t)v;
@@ -234,6 +239,40 @@ static void param_b_ratios(float *r, int b, int row, int unipolar)
     }
 }
 
+/* Param A of an RM algorithm (Cobalt 0x4319E8 and the five after it). RM Coarse is the patch byte: A >> 3 picks one
+   of 16 ratios (0x450178), and RM Fine moves from it to the next. A's modulation never reaches that index: with
+   the flag on, the ratio is multiplied by an exponential table (0x449CE8) read at
+   0.5 + 0.5 * (ctrl + mod A + clamp01(1 - ctrl) * mod B), without A itself. So the byte goes in as it is, and the
+   sum goes into the audio input alone (control and B inputs of the slot stay zero, as the other algorithms need).
+   XCore 5 writes its sine into osc 2's contour array: what it adds to the Contour counts as modulation.
+   Returns the flag. */
+static int param_a_rm(float *pa, const float *contour, int osc, int voice)
+{
+    int a = ca_patch[6 + osc] & 0x7f;
+    int mod = ca_contour_mod_on[2 * osc];
+    int x5 = osc == 1 && (ca_patch[0x65] & 0x0f) == XCORE_CONTOUR;
+    cv_patch[6 + osc] = (uint8_t)a;
+    if (!mod && !x5)
+        return 0;
+    float base = (float)a * (1.0f / 127.0f);
+    float ctrl = 0.0f, depth = 0.0f;
+    const float *ma = contour, *mb = contour;      /* unused without mod */
+    if (mod) {
+        int row = ca_route[osc] * N_VOICES + voice;
+        ctrl = ca_mod_ctrl[row];
+        depth = clamp01(1.0f - ctrl);
+        ma = (const float *)&ca_mod_a[row * BLOCK];
+        mb = (const float *)&ca_mod_b[row * BLOCK];
+    }
+    for (int i = 0; i < BLOCK; i++) {
+        float v = x5 ? contour[i] - base : 0.0f;
+        if (mod)
+            v += ctrl + ma[i] + depth * mb[i];
+        pa[i] = v;
+    }
+    return 1;
+}
+
 void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
 {
     float x[BLOCK + 2 * HB_TAPS];
@@ -295,7 +334,12 @@ void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
 
     /* Param A: Carbon's per-sample contour with Carbon's modulation, into Cobalt mod slot osc+1 */
     float *pa = &cv_mod_a[((osc + 1) * N_VOICES + voice) * BLOCK];
-    if (ca_contour_mod_on[2 * osc]) {
+    uint8_t *a_on = osc ? &cv_mod_on_a2 : &cv_mod_on_a1;
+    *a_on = 1;
+    cv_patch[6 + osc] = 0;
+    if (alg >= ALG_RM && alg < ALG_RM + N_RM) {
+        *a_on = (uint8_t)param_a_rm(pa, contour, osc, voice);
+    } else if (ca_contour_mod_on[2 * osc]) {
         int slot = ca_route[osc];
         int base = (slot * N_VOICES + voice) * BLOCK;
         float ctrl = ca_mod_ctrl[slot * N_VOICES + voice];
@@ -308,7 +352,6 @@ void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
         for (int i = 0; i < BLOCK; i++)
             pa[i] = contour[i];
     }
-    cv_patch[6 + osc] = 0;
 
     /* render 128 samples at 48 kHz after the interpolator's history */
     float *h = co_sub ? co_hist2[voice][osc] : cv_hist[voice][osc];

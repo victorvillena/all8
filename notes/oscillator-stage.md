@@ -102,7 +102,8 @@ everything else to setter(id = cc, val). Whole patches go through the slave's ow
   buffers 0x204109C4/0x20408964/0x2040C964). Note-on reset 0x410F88(voice) zeroes state word 0 of both oscs.
 - The glue (`tools/glue/cobalt_glue.c`) fills a Cobalt-shaped view in free RAM (0x20440000, 15.4 KB) on each
   call: Param A goes in per sample through the mod input (flags A on, routing osc → slot osc+1) using
-  Carbon's formula above, B from +0x66/+0x67, increments from state +0x10. It detects Carbon's note-on reset
+  Carbon's formula above, B from +0x66/+0x67, increments from state +0x10. The six RM algorithms (23–28) are the
+  exception, see "Param A in the RM algorithms" below. It detects Carbon's note-on reset
   with a marker (it writes 0.5 to state word 0 after each call), runs the algorithm, clips to ±2, and
   upsamples with an 8-tap halfband (4 a side; within 0.02 dB to 15 kHz, −0.5 dB at 18 kHz, −1.5 dB at 20 kHz; images
   under −55 dB up to 15 kHz; still 8 input samples of delay. See `slave-cpu.md`, "The oscillators' upsampler").
@@ -112,6 +113,23 @@ everything else to setter(id = cc, val). Whole patches go through the slave's ow
 - Checked: all 40 algorithms × 2 oscillators through the patched dispatcher match stock Cobalt bit for bit
   (even samples) and the reference interpolation within 1e-5 (odd samples). Carbon Cores 0–55 render
   identically to stock. Contour mod path, note-on reset and patch load work.
+- **Param A in the RM algorithms** (23–28, 0x4319E8 for RM Saw). They read RM Coarse from the patch byte:
+  `A >> 3` picks one of 16 ratios (0x450178: 0.125 … 4), and RM Fine (B / 127, with its modulation) moves from that
+  ratio to the next. Param A's modulation never reaches the index: with A's flag on, the ratio is multiplied by the
+  exponential table 0x449CE8 read at `0.5 + 0.5·(ctrl + modA + clamp01(1 − ctrl)·modB)`, without A in the sum (a
+  bend of the modulator's pitch). So an A that arrives through the mod input with patch A = 0, as the other
+  algorithms get it, leaves Coarse at 0.125 and turns the Contour into that bend. For these six the glue
+  (`param_a_rm`) writes the Contour byte +0x06/+0x07 to the view's patch, and sets A's flag only when Carbon's
+  Contour modulation is on or XCore 5 is writing osc 2's contour array; the sum above (plus what XCore 5 added to
+  the Contour) goes into the slot's audio input, its control and B inputs staying zero. The other 34 take A
+  through the mod input unchanged: on stock Cobalt's own code, patch byte against mod input, static and with
+  control, A and B modulation, they agree within 0.02 (relative RMS), except Reverse (0.18 with an LFO), Metal
+  (0.10), FM Saw/Squ Squ (0.10) and Chaos (0.07), and PWM Tri Sqr at A = 127 (0.10); the Saw and Squ ones are edge
+  timing from the algorithms' own smoothing of A (0.999 per sample, which the mod path skips).
+  Checked in emulation only: Iron's block function against the stock algorithm for RM, static, relative residual
+  0.0 for all six (before: 2–10); the dispatcher with Carbon's mod inputs against the stock algorithm with the
+  same modulation, 5 cases × both oscillators, 0.000 (the mod-input path: 1.2–1.7); the other 34 algorithms
+  bit-identical to the build before, modulated or not.
 - Cost (emulated instructions per render call, glue included): Cobalt mean 17.9k, max 25.7k (Spread Sqr);
   Carbon Cores mean 13.7k, max 19.5k. Real cycle headroom is unknown.
 - Stock Cobalt behaviour kept: Fold Tri emits ~−3900 on the first sample after a phase reset, FM Squ/Tri Squ
