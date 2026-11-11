@@ -25,6 +25,7 @@
  * the other rate.
  */
 #include <stdint.h>
+#include "filter_sleep.h"
 
 #define N_VOICES 4
 #define BLOCK 128                       /* output samples per block (48 kHz) */
@@ -456,6 +457,30 @@ static inline int32_t interp16(const uint16_t *t, uint32_t x, int lo_weight)
     return (int32_t)t[i] + ((int32_t)(f * (uint32_t)(t[i + 1] - t[i])) >> 8);
 }
 
+/* Standard's per-sample control smoothers, which a sleeping voice keeps running (filter sleep). They are
+   standard()'s statements, the float ones character for character so that they round alike; standard() keeps its
+   own copy, as factoring them out costs it 11 instructions a sample (scheduling) */
+static void std_smooth(std_t *S, const ctl *c, int i)
+{
+    /* Argon: (Reso << 8) * 0x7FFF >> 15 and a per-block Morph smoother that approaches Morph << 8 from
+       below: both settle one below Reso / Morph << 8, which picks the table entries */
+    int32_t r = (int32_t)(c->reso[i] * 32512.0f - 0.01f);
+    if (r < 0) r = 0;
+    S->sr = smooth(S->sr, r);
+    S->sq = smooth(S->sq, (int32_t)((uint32_t)af_std_q[(uint32_t)r >> 8] >> 16));
+    int32_t m = (int32_t)(c->warp[i] * 32512.0f - 0.01f);
+    if (m < 0) m = 0;
+    int32_t wl = 0, wb = 0, wh = 0xFEFF;
+    if (m <= 0x7D00) {
+        wl = interp16(af_std_w_lp, (uint32_t)m, 1);
+        wb = interp16(af_std_w_bp, (uint32_t)m, 1);
+        wh = interp16(af_std_w_hp, (uint32_t)m, 1);
+    }
+    S->s_lp = smooth(S->s_lp, wl);
+    S->s_bp = smooth(S->s_bp, wb);
+    S->s_hp = smooth(S->s_hp, wh);
+}
+
 static void standard(int notch, std_t *S, float *buf, const ctl *c)
 {
     int32_t lp = S->lp, bp = S->bp;
@@ -529,6 +554,26 @@ static float pitch_factor(float hz)     /* Argon 0x43FD5C: less drive above 450 
     return 1.0f - x;
 }
 
+/* its per-sample smoothers, which a sleeping voice keeps running (filter sleep): distortion()'s statements, as for
+   std_smooth */
+static void dist_ctl(dist_t *D, const ctl *c, float hz)
+{
+    float pf = pitch_factor(hz), dist = c->d0;
+    if (c->dm) {
+        for (int i = 0; i < BLOCK; i++) {
+            dist = c->dt + dist * DIST_POLE;
+            D->sd = (250 * (int32_t)(dist * 32512.0f) + 32517 * D->sd) >> 15;
+        }
+        return;
+    }
+    for (int i = 0; i < BLOCK; i++) {
+        dist = c->dt + dist * DIST_POLE;
+        int32_t d = (int32_t)(dist * 32512.0f * pf);       /* Argon: Distortion << 8 */
+        D->sd = (250 * d + 32517 * D->sd) >> 15;
+        D->sg = (250 * (int32_t)af_dist_gain[(uint32_t)D->sd >> 8] + 32517 * D->sg) >> 15;
+    }
+}
+
 static void distortion(dist_t *D, float *buf, const ctl *c, float hz)
 {
     float pf = pitch_factor(hz), dist = c->d0;
@@ -559,6 +604,140 @@ static void distortion(dist_t *D, float *buf, const ctl *c, float hz)
     }
 }
 
+/* --------------------------------------------------- filter sleep: Carbon's engines, types 0-33 */
+
+/* Carbon's two wrappers (0x424CFC for types 0-7, 0x423408 for 8-33) build the Reso and Warp ramps once for all
+   voices, then call engine(buf, state, voice, reso ramp, warp ramp) per voice through a literal, which the build
+   points at fs_svf, fs_dual, fs_l, fs_phaser. Each runs the engine, or while the voice sleeps (filter_sleep.h)
+   keeps the engine's control state moving exactly as the engine would: its cutoff smoother and the glide. */
+typedef void carbon_engine(float *buf, float *st, int v, const float *reso, const float *warp);
+extern carbon_engine ca_svf, ca_dual, ca_l, ca_phaser;  /* 0x423558, 0x424244, 0x421C70, 0x422858 */
+
+/* the smoother's step, as the four engines build it (SVF 0x423586..0x423616, 0x423EAE, 0x423F6A, 0x42421C), from
+   Cutoff / 127 by a divide */
+static float carbon_cut_step(int v)
+{
+    return fs_cut_step((float)ca_patch[0x18] / 127.0f, ca_patch[0x5A], ca_aft[v], ca_vintage_on[1],
+                       ca_vintage[16 + ((v + ca_vintage_row * 4) & 0xFF)], ca_vintage_amount);
+}
+
+static float carbon_smooth(float s, float step)
+{
+    return fs_smooth(s, step);
+}
+
+/* the glide progress, once a block (0x423770 in the SVF) */
+static void carbon_glide(int v)
+{
+    ca_glide[v] = fs_glide(ca_glide[v], ca_kt_b[v]);
+}
+
+/* SVF (types 0, 1) and Dual (2-7) share a state of 0x78 bytes a voice at 0x2042C594. Audio: +4, +8, +0x70, the
+   FIR history +0x2C..+0x68 and Dual's +0xC..+0x14. Control: +0x18 the cutoff smoother, +0x20 the last Warp
+   ramp sample, +0x28 the FIR index (+256 a block, so the same mod 16); +0x1C and +0x6C are only passed through.
+   Both rest at zero on zero input, so the audio state is zeroed on going to sleep and stays at rest whatever the
+   controls do: there is nothing to watch, and the output is zeros. */
+static int svf_rest(const float *st, int dual)
+{
+    return fs_small(st + 1, dual ? 5 : 2) && fs_small(st + 11, 16) && fs_small(st + 28, 1);
+}
+
+static __attribute__((noinline)) void carbon_svf(carbon_engine *run, int dual, float *buf, float *st, int v,
+                                                  const float *reso, const float *warp)
+{
+    if (fs_sleeps(v, ca_patch[0x33])) {
+        if (fs_rest[v] == FS_BLOCKS) {
+            for (int i = 1; i < (dual ? 6 : 3); i++) st[i] = 0.0f;
+            for (int i = 11; i < 27; i++) st[i] = 0.0f;
+            st[28] = 0.0f;
+            fs_rest[v] = FS_ASLEEP;
+        }
+        st[6] = carbon_smooth(st[6], carbon_cut_step(v));
+        st[8] = warp[BLOCK - 1];
+        carbon_glide(v);
+        for (int i = 0; i < BLOCK; i++) buf[i] = 0.0f;
+        return;
+    }
+    run(buf, st, v, reso, warp);
+    fs_after(v, svf_rest(st, dual));
+}
+
+void fs_svf(float *buf, float *st, int v, const float *reso, const float *warp)
+{
+    if (fs_awake(v))
+        ca_svf(buf, st, v, reso, warp);
+    else
+        carbon_svf(ca_svf, 0, buf, st, v, reso, warp);
+}
+
+void fs_dual(float *buf, float *st, int v, const float *reso, const float *warp)
+{
+    if (fs_awake(v))
+        ca_dual(buf, st, v, reso, warp);
+    else
+        carbon_svf(ca_dual, 1, buf, st, v, reso, warp);
+}
+
+/* L (types 8-32) and Phaser (33) share a state of 0x68 bytes a voice at 0x20412994. Audio: words 0-3 (the four
+   poles) and the FIR history 9-24. Control: word 4 the cutoff smoother, 8 the FIR index (a float, the same mod 16
+   every block); 5, 6 and 0x19 are only passed through. The ladder's input has 0.1 added, scaled by the drive
+   (Warp), and the feedback is Reso's, so on zero input it rests at a DC level, drive x 0.1 / (1 + k) in exact
+   arithmetic, which Cutoff doesn't move: so it sleeps on a state that stopped moving, which it leaves alone, gives
+   the output it last had, and wakes when the Reso or Warp it runs on, modulation included, isn't what it slept on. */
+static float l_reso[N_VOICES], l_warp[N_VOICES], l_held[N_VOICES];
+
+/* Reso or Warp as the engine takes it at the last sample (0x421C70: control value + ramp + LFO A + depth x LFO B,
+   the depth being the knob + control value, mirrored unless the MEG slot is positive), unclamped: only compared */
+static float l_mod(float x, int on, int dest, int knob, int uni, int v)
+{
+    if (!on)
+        return x;
+    int s = ca_route[dest / 2] * 4 + v;
+    float c = ca_mod_ctrl[s], d = clamp01((float)ca_patch[knob] / 127.0f + c);
+    if (ca_unipolar[uni] == 0)
+        d = 1.0f - d;
+    return c + x + ca_mod_a[s * BLOCK + BLOCK - 1] + d * ca_mod_b[s * BLOCK + BLOCK - 1];
+}
+
+static __attribute__((noinline)) void carbon_ladder(carbon_engine *run, float *buf, float *st, int v,
+                                                     const float *reso, const float *warp)
+{
+    float r = l_mod(reso[BLOCK - 1], ca_mod_on[2], 0x28, 0x19, 0x14, v);
+    float w = l_mod(warp[BLOCK - 1], ca_mod_on[1], 0x2A, 0x17, 0x15, v);
+    if (fs_sleeps(v, ca_patch[0x33]) && fs_bits(r) == fs_bits(l_reso[v]) && fs_bits(w) == fs_bits(l_warp[v])) {
+        fs_rest[v] = FS_ASLEEP;
+        st[4] = carbon_smooth(st[4], carbon_cut_step(v));
+        carbon_glide(v);
+        float y = l_held[v];
+        for (int i = 0; i < BLOCK; i++) buf[i] = y;
+        return;
+    }
+    float was[20];
+    for (int i = 0; i < 4; i++) was[i] = st[i];
+    for (int i = 0; i < 16; i++) was[4 + i] = st[9 + i];
+    run(buf, st, v, reso, warp);
+    fs_after(v, fs_still(st, was, 4) && fs_still(st + 9, was + 4, 16));
+    l_reso[v] = r;
+    l_warp[v] = w;
+    l_held[v] = buf[BLOCK - 1];
+}
+
+void fs_l(float *buf, float *st, int v, const float *reso, const float *warp)
+{
+    if (fs_awake(v))
+        ca_l(buf, st, v, reso, warp);
+    else
+        carbon_ladder(ca_l, buf, st, v, reso, warp);
+}
+
+void fs_phaser(float *buf, float *st, int v, const float *reso, const float *warp)
+{
+    if (fs_awake(v))
+        ca_phaser(buf, st, v, reso, warp);
+    else
+        carbon_ladder(ca_phaser, buf, st, v, reso, warp);
+}
+
 /* ------------------------------------------------------------------------------ the block */
 
 static struct {
@@ -580,6 +759,80 @@ float af_voice_hz(int v)                /* the voice's current pitch, as the key
 {
     float x = ca_kt_a[v] * ca_kt_c[v];
     return x > 0.0f ? x : 0.0f;
+}
+
+/* Filter sleep (filter_sleep.h). front_end keeps running, as it moves the voice's cutoff, Reso, Warp and Distortion
+   smoothers. Classic, the ladders and Sallen-Key rest at zero on zero input, like Carbon's SVF: a sleeping voice's
+   state is zeroed and it outputs zeros. Standard is integer and comes to rest at a small state that a rounding
+   holds (bitwise still): that is left alone, its own smoothers keep running, the output is the last one, and it
+   wakes when its cutoff coefficient, Reso or Q smoother isn't what it slept on, as they move that state. The
+   Distortion stage after Standard and Classic has no audio state, only its two smoothers, which keep running.
+   Both are out of line and only for shut voices: the loop below stays as it was for the ones that sound. */
+static float af_held[N_VOICES], af_g[N_VOICES], af_reso[N_VOICES];
+static int32_t af_sq[N_VOICES], af_lp[N_VOICES], af_bp[N_VOICES];
+static uint8_t af_slept[N_VOICES];                   /* in this block */
+
+/* a shut voice before its run: 1 if it sleeps in this block (done), else 0 and the run's watch is taken */
+static __attribute__((noinline)) int af_sleep(int v, int type, float *b)
+{
+    std_t *S = &af_voice[v].f.st;
+    af_slept[v] = 1;
+    if (fs_sleeps(v, FIRST_TYPE + type)) {
+        if (type > T_STANDARD_NOTCH) {
+            if (fs_rest[v] == FS_BLOCKS) {
+                if (type == T_CLASSIC || type == T_CLASSIC_NOTCH) {
+                    classic_t *C = &af_voice[v].f.cl;
+                    C->lp = C->bp = C->xprev = 0.0f;
+                    for (int i = 0; i < 16; i++) C->h[i] = 0.0f;
+                } else if (type == T_SK) {
+                    sk_t *K = &af_voice[v].f.sk;
+                    K->s0 = K->s1 = K->s2 = 0.0f;
+                    for (int i = 0; i < 16; i++) K->h[i] = 0.0f;
+                } else {
+                    ladder_t *L = &af_voice[v].f.lad;
+                    for (int i = 0; i < 4; i++) L->s[i] = 0.0f;
+                    for (int i = 0; i < 16; i++) L->h[i] = 0.0f;
+                }
+                fs_rest[v] = FS_ASLEEP;
+            }
+            if (type <= T_CLASSIC_NOTCH)
+                dist_ctl(&af_voice[v].dist, &af_ctl, af_voice_hz(v));
+            for (int i = 0; i < BLOCK; i++) b[i] = 0.0f;
+            return 1;
+        }
+        if (fs_bits(af_ctl.g[BLOCK - 1]) == fs_bits(af_g[v]) &&
+            fs_bits(af_ctl.reso[BLOCK - 1]) == fs_bits(af_reso[v]) && S->sq == af_sq[v]) {
+            fs_rest[v] = FS_ASLEEP;
+            for (int i = 0; i < BLOCK; i++) std_smooth(S, &af_ctl, i);
+            dist_ctl(&af_voice[v].dist, &af_ctl, af_voice_hz(v));
+            float y = af_held[v];
+            for (int i = 0; i < BLOCK; i++) b[i] = y;
+            return 1;
+        }
+    }
+    af_slept[v] = 0;
+    af_lp[v] = S->lp;
+    af_bp[v] = S->bp;
+    af_g[v] = af_ctl.g[BLOCK - 1];
+    af_reso[v] = af_ctl.reso[BLOCK - 1];   /* before the run, which may rescale it */
+    return 0;
+}
+
+/* a shut voice after its run: another block at rest, or not */
+static __attribute__((noinline)) void af_after(int v, int type, const float *b)
+{
+    if (type <= T_STANDARD_NOTCH) {
+        std_t *S = &af_voice[v].f.st;
+        fs_after(v, S->lp == af_lp[v] && S->bp == af_bp[v]);
+        af_held[v] = b[BLOCK - 1];
+        af_sq[v] = S->sq;
+    } else if (type == T_CLASSIC || type == T_CLASSIC_NOTCH) {
+        fs_after(v, fs_small(&af_voice[v].f.cl.lp, 3) && fs_small(af_voice[v].f.cl.h, 16));
+    } else if (type == T_SK) {
+        fs_after(v, fs_small(&af_voice[v].f.sk.s0, 3) && fs_small(af_voice[v].f.sk.h, 16));
+    } else {
+        fs_after(v, fs_small(af_voice[v].f.lad.s, 4) && fs_small(af_voice[v].f.lad.h, 16));
+    }
 }
 
 void af_filter_block(float *buf)
@@ -607,6 +860,8 @@ void af_filter_block(float *buf)
     for (int v = 0; v < N_VOICES; v++) {
         float *b = buf + v * VOICE_BUF;
         front_end(v, &af_voice[v].cs, &af_ctl, type <= T_STANDARD_NOTCH);
+        if (!fs_awake(v) && af_sleep(v, type, b))
+            continue;
         switch (type) {
         case T_STANDARD: case T_STANDARD_NOTCH:
             standard(type == T_STANDARD_NOTCH, &af_voice[v].f.st, b, &af_ctl);
@@ -631,4 +886,7 @@ void af_filter_block(float *buf)
             break;
         }
     }
+    for (int v = 0; v < N_VOICES; v++)     /* after the loop, which then compiles as it did (register pressure) */
+        if (!fs_open[v] && !af_slept[v])
+            af_after(v, type, buf + v * VOICE_BUF);
 }

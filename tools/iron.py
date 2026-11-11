@@ -88,6 +88,10 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           Argon's wave slots 8, 9 moved to the part of Carbon's mip pool it doesn't use, which is the RAM for all this.
           Param B's modulation (cobalt_glue.c, NOTES.md "Param B as a mod destination"): the view gets the routed slot's
           mod in its slot 0 on each render, and turns on Cobalt's own Param B mod flags and modulated ratios.
+          Filter sleep (tools/glue/filter_sleep.h, NOTES.md "Filter sleep"): a voice whose amp envelope is shut and
+          whose filter has come to rest doesn't run its filter, only the control state the engine keeps moving.
+          sub_plan publishes the envelope test; Carbon's two wrappers call their engines through shims (the four
+          engine literals), and the Cobalt and Argon loops in their glue do the same per voice.
   master  Core clamps raised to 127; ID 0xB4 stores +0x66 (0xB7 already stores +0x67); both are
           readable through the parameter getter; patch loads apply +0x66 like any other byte.
           Filter Type clamp raised to 45. XCore clamp raised to 11. ID 0xC1 stores +0x02, ID 0xC3 bit 6
@@ -443,6 +447,14 @@ class CarbonSlave:
         0x4220EC: "ca_scaling", 0x42211C: "ca_cut_in", 0x42253C: "ca_mod_a", 0x422544: "ca_cutoff",
         0x422548: "ca_mod_b",
     }
+    # filter sleep (tools/glue/filter_sleep.h): the wrappers' engine literals -> (engine, extern, shim)
+    ENGINE_LITERALS = {
+        0x424DF8: (0x423558, "ca_svf", "fs_svf"),          # 0x424CFC, types 0-1
+        0x424DF4: (0x424244, "ca_dual", "fs_dual"),        # types 2-7
+        0x423500: (0x421C70, "ca_l", "fs_l"),              # 0x423408, types 8-32
+        0x423504: (0x422858, "ca_phaser", "fs_phaser"),    # type 33
+    }
+    FILTER_SLEEP = ("fs_open", "fs_rest", "fs_type", "fs_magic")   # cobalt_glue.c's
 
 
 class ArgonSlave:
@@ -690,6 +702,8 @@ def patch_slave(carbon, cobalt, argon):
         "co_spread": K.SPREAD + data_delta, "co_b_aligned": K.B_ALIGNED + data_delta,
         "ca_filter_upper": C.FILTER_UPPER, "co_reso_filter": C.RESO_AT | 1,
         "co_state2": C.COBALT_SUB, "co_hist2": C.COBALT_SUB + 4 * 0x290,
+        **{k: C.FILTER_EXTERNS[k] for k in ("ca_aft", "ca_vintage_on", "ca_vintage_row", "ca_vintage_amount",
+                                            "ca_vintage", "ca_glide", "ca_kt_b")},
     }
     check(C.COBALT_SUB >= C.ARGON_RAM[1] and C.COBALT_SUB + 4 * (0x290 + 0x80) <= C.RAM_AT, "slave RAM (Cobalt Spread)")
     text, gsyms = thumb.link_object(glue, text_at, C.RAM_AT, externs)
@@ -825,7 +839,7 @@ def patch_slave(carbon, cobalt, argon):
         "ca_mod_b": C.MOD_B, "ar_spread": asyms["ar_spread"], "xs_rng": asyms["xs_rng"], "co_sub": gsyms["co_sub"],
         "co_sub_sync": gsyms["co_sub_sync"] | 1, "ar_sub_sync": asyms["ar_sub_sync"] | 1,
         "ar_tune_mode": asyms["ar_tune_mode"], "ar_tune_ratio": asyms["ar_tune_ratio"],
-        "ca_voices": C.VOICES, "ca_amp_eg": C.AMP_EG, "ca_release": C.RELEASE | 1,
+        "ca_voices": C.VOICES, "ca_amp_eg": C.AMP_EG, "ca_release": C.RELEASE | 1, "fs_open": gsyms["fs_open"],
         **{k: C.FILTER_EXTERNS[k] for k in ("ca_vintage_on", "ca_vintage_row", "ca_vintage_amount", "ca_vintage")},
     }
     text, osyms = thumb.link_object(om, om_at, om_bss, om_externs)
@@ -939,7 +953,9 @@ def patch_slave(carbon, cobalt, argon):
     af_bss = (C.RAM_AT + glue["sections"][".bss"][2] + 15) & ~15
     check(af_bss + af["sections"][".bss"][2] + 16 <= C.ARGON_BSS[0], "slave RAM (Argon filter glue)")
     tab_at = (af_at + af["sections"][".text"][2] + 15) & ~15
-    af_externs = dict(C.FILTER_EXTERNS, af_next=gsyms["cobalt_filter_block"])
+    af_externs = dict(C.FILTER_EXTERNS, af_next=gsyms["cobalt_filter_block"],
+                      **{n: gsyms[n] for n in C.FILTER_SLEEP},
+                      **{name: engine | 1 for engine, name, _ in C.ENGINE_LITERALS.values()})
     for name, (addr, n) in A.FILTER_TABLES.items():
         put(img, tab_at, get(argon, addr, n))
         af_externs[name] = tab_at
@@ -948,6 +964,8 @@ def patch_slave(carbon, cobalt, argon):
     text, fsyms = thumb.link_object(af, af_at, af_bss, af_externs)
     put(img, af_at, text)
     struct.pack_into("<I", img, dispatch_lit - BASE, fsyms["af_filter_block"] | 1)
+    for lit, (engine, _, shim) in C.ENGINE_LITERALS.items():   # Carbon's engines sleep with their voices
+        repoint(img, lit, engine | 1, fsyms[shim] | 1, f"filter engine literal {lit:#x}")
     syms.update(argon_filter=fsyms, argon_filter_at=af_at, argon_filter_tables=af_externs)
 
     # 9. Distortion takes patch +0x02 (ID 0xC1, set by ar_setter); Free Run moves to +0x65 bit 6, which

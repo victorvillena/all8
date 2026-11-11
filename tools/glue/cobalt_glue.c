@@ -24,6 +24,7 @@
  * second set of voice state and interpolator history. The view above is refilled on every call, so it is shared.
  */
 #include <stdint.h>
+#include "filter_sleep.h"
 
 #define N_VOICES   4
 #define N_ALGS     40
@@ -75,6 +76,10 @@ static float    cv_hist[N_VOICES][2][2 * HB_TAPS];
 static uint32_t cv_rand;
 uint8_t co_sub;                              /* rendering a second instance */
 volatile uint8_t ar_free_run;                /* Free Run: argon_glue.c sets it, here as Cobalt's glue links first */
+/* filter sleep (filter_sleep.h): here for the same reason */
+volatile uint8_t fs_open[FS_VOICES];
+uint8_t fs_rest[FS_VOICES], fs_type[FS_VOICES];
+volatile uint32_t fs_magic;
 /* Carbon's startup doesn't clear this RAM, so the view is set up on first use, keyed on a magic word.
    volatile keeps the full 32-bit compare: as a plain static, clang assumes it starts at zero and shrinks
    it to a one-byte flag, which random RAM after power-on almost always passes. */
@@ -340,6 +345,14 @@ void cobalt_render(uint8_t *cstate, float *out, const float *contour, int osc)
 #define DEC_HIST      (4 * HB_TAPS)
 
 extern void ca_filter_upper(float *buf);                       /* 0x423409: Carbon's types 8..33 */
+/* what the engine reads to keep its control state moving (filter sleep) */
+extern volatile int32_t ca_aft[];            /* 0x204046D8: aftertouch per voice */
+extern volatile uint8_t ca_vintage_on[];     /* 0x2040328C: [1] = 0 when Vintage is off */
+extern volatile uint8_t ca_vintage_row;      /* 0x20403CD4 */
+extern volatile float   ca_vintage_amount;   /* 0x204115C8 */
+extern const float      ca_vintage[];        /* 0x4692D0 */
+extern volatile float   ca_glide[];          /* 0x20406F2C: glide progress per voice */
+extern volatile float   ca_kt_b[];           /* 0x20402068: its step */
 extern void co_reso_filter(float *buf, uint8_t *state, int voice);  /* relocated Cobalt 0x43A648 */
 
 /* Cobalt 0x2040B3F0, "Cutoff Scaling != 0". Carbon's Cutoff Scaling has two values that behave
@@ -383,6 +396,34 @@ static void decimate(float *buf, float *hist)
     }
 }
 
+/* Filter sleep (filter_sleep.h). The engine's state, 0x24 bytes a voice: +4..+0x10 audio, +0x14 audio in types 1-3
+   (passed through in type 0, and cleared on a type change), +0 Reso / 127, +0x18 the cutoff smoother, +0x1C a Warp
+   smoother (0.01 Warp / 127 + 0.99 s per sample, in all four types), +0x20 the type. Like Carbon's SVF it rests at
+   zero on zero input, in all four types, so a sleeping voice's audio state and decimator history are zeroed, and
+   it outputs zeros. The control state moves as the engine moves it (0x43A648, 0x43A89C, 0x43AAE2, 0x43ACE6), its
+   Cutoff and Warp taken as int x (1 / 127) where Carbon's engines divide. */
+static void cf_sleep(float *b, int v)
+{
+    float *w = (float *)cf_state[v];
+    if (fs_rest[v] == FS_BLOCKS) {
+        for (int i = 1; i <= 5; i++)
+            w[i] = 0.0f;
+        for (int i = 0; i < DEC_HIST; i++)
+            cf_hist[v][i] = 0.0f;
+        fs_rest[v] = FS_ASLEEP;
+    }
+    const float k = 0.0078740157f;
+    w[0] = (float)(int)ca_patch[0x19] * k;
+    float t = (float)(int)ca_patch[0x18] * k;
+    w[6] = fs_smooth(w[6], fs_cut_step(t, ca_patch[0x5A], ca_aft[v], ca_vintage_on[1],
+                                       ca_vintage[16 + ((v + ca_vintage_row * 4) & 0xFF)], ca_vintage_amount));
+    float warp = (float)(int)ca_patch[0x17] * k;
+    w[7] = fs_pole(w[7], warp * 0.01f, 0.99f);
+    ca_glide[v] = fs_glide(ca_glide[v], ca_kt_b[v]);
+    for (int i = 0; i < BLOCK; i++)
+        b[i] = 0.0f;
+}
+
 void cobalt_filter_block(float *buf)
 {
     int type = ca_patch[0x33] - FILTER_BASE;
@@ -412,7 +453,13 @@ void cobalt_filter_block(float *buf)
     }
     for (int v = 0; v < N_VOICES; v++) {
         float *b = buf + v * VOICE_BUF;
+        if (!fs_awake(v) && fs_sleeps(v, FILTER_BASE + type)) {
+            cf_sleep(b, v);
+            continue;
+        }
         decimate(b, cf_hist[v]);
         co_reso_filter(b, cf_state[v], v);
+        if (!fs_open[v])
+            fs_after(v, fs_small((const float *)(cf_state[v] + 4), 5) && fs_small(cf_hist[v], DEC_HIST));
     }
 }

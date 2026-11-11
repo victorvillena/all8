@@ -121,6 +121,7 @@ extern void ar_sub_sync(int voice);
 extern volatile uint8_t ca_voices[];        /* 0x20413508: 4 x 0x18. +0 note (0xFF free), +0x11 1 = note off received */
 extern volatile uint8_t ca_amp_eg[];        /* 0x2042F930: the amp envelopes, 4 x 0x54. +0x1C state */
 extern void ca_release(int voice);          /* 0x41EBC4 */
+extern volatile uint8_t fs_open[N_VOICES];  /* cobalt_glue.c: filter sleep (filter_sleep.h) */
 
 struct om {
     uint32_t alpha;                         /* osc 2's phase, tracked from the note-on in every XCore mode */
@@ -286,6 +287,7 @@ static void sub_plan(void)
     uint8_t rose[N_VOICES];
     for (int i = 0; i < N_VOICES; i++) {
         int on = env_open(ca_amp_env[i]);
+        fs_open[i] = (uint8_t)on;                    /* the filter glue's, before any voice is kept waiting */
         rose[i] = (uint8_t)(on && !sub_sounding[i]);
         if (rose[i])
             sub_age[i] = ++sub_clock;

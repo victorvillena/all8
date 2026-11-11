@@ -1356,7 +1356,8 @@ the real deadline still isn't known.
   change: the envelope is near 0 in that block. Some patches show no delay at all (Tektwing SQJS: lag 0, correlation 1.0).
 - *Seen, not explained.* The waiting block isn't quite silent on Blue: filter input exactly 0, output a smooth 0.2 peak at the
   envelope's start, the same for any oscillator type and on a voice that has played before, so it comes from the filter or
-  the envelope path, not from what's rendered. Not checked on stock.
+  the envelope path, not from what's rendered. Not checked on stock. (2026-11-10: the L engine holds a DC level on
+  zero input, see "Silent voices at Spread 0". Whether Blue's filter does the same wasn't checked.)
 - *If it still clicks.* Then the fifth note isn't the only thing over the deadline, or it isn't the deadline. The next
   saving is the filter: 43k per voice per block, and it runs on silent voices. Skipping it there would pay for most of a pair,
   but it means stubs in Carbon's two wrappers (`engine(buf, state, voice, reso, warp)`), the glue's two loops, and care with
@@ -1402,22 +1403,52 @@ cycles, so other patches may cross it elsewhere.
   different times, up to 2 sounding together plus release tails): mean task 481.8k → 382.7k on Carbon, 500.1k →
   362.8k on the Cobalt conversions; the highest block 598.2k → 511.2k and 651.9k → 555.7k. Patches with a block over
   589.3k: 4 → 0 and 38 → 0. No block costs more than before; all output finite.
-- *The filter isn't skipped*, though it costs as much again: about 57k per voice per block on SVF (225k of RapidEye's
-  task for four voices). Tried and taken out, as each engine keeps state that tracks while the voice is silent:
-  - SVF 0x423558 (and Dual, which shares its state layout): +0x18 is a one-pole smoother per sample,
-    `s0 = 0.0005·T + 0.9995·s0` (τ 42 ms at 48 kHz), and the modulation is added after it. T = Cutoff/127, plus
-    (+0x5A/127 − 0.5)·2 · aftertouch[v] (0x204046D8, ×3.05e-5) when +0x5A isn't 63 or 64, times the voice's Vintage
-    factor (0x4692D0 + 64 bytes, row 0x20403CD4, amount 0x204115C8) clamped to 0–1 when Vintage is on. A voice that
-    hadn't played since boot starts at 0 and sweeps up: about 8 dB down over its first 70 ms, measured. Freezing it
-    also keeps the old Cutoff or aftertouch for the next note when they moved during the silence.
-  - The engine also advances the glide progress `ca_glide[v]` (0x20406F2C) by `ca_kt_b[v]` (0x20402068) once a block,
-    capped at 1 (0x423770). It made no difference in this test, but stock completes it during silence.
-  - The L engine (+0x10 holds the same 0.2593 as SVF's +0x18 here), Phaser, Dual, Cobalt's 34–37 (the most used:
-    762 of the 924 Cobalt conversions) and Argon's `front_end` each need the same reading. The shims are simple: the
-    wrappers call the engine through literals (0x424DF4 Dual, 0x424DF8 SVF, 0x423500 L, 0x423504 Phaser; `blx r9`,
-    5th argument on the stack), and the Cobalt and Argon loops are in the glue. A silent voice would then advance
-    the smoother and glide in a few hundred instructions instead of running the engine. The check that found the
-    smoother: dump Carbon's RAM in both builds just before a voice's first note and diff it (`ramdiff.py`, `poke.py`).
+- *The filter of a silent voice* cost as much again (about 57k per voice per block on SVF), and each engine keeps
+  control state that must track while the voice is silent, so it couldn't simply be skipped. Since 2026-11-11 it
+  sleeps once it has come to rest, and keeps that state moving: see "Filter sleep" below. The measurements it was
+  built on follow.
+- *Where the task goes, and how the filters come to rest (2026-11-10, emulation, before filter sleep).*
+  Plan for skipping the filter and the other savings: `PLAN_SLAVE_DSP.md`.
+  - Whole task on RapidEye (SVF), instructions per block, by function:
+
+    | Part | 1 note | 4 notes | Follows the sounding voices? |
+    |---|---|---|---|
+    | SVF engine 0x423558 | 225k | 231k | No: about 56k per voice, all four always |
+    | Block function 0x41EF38, its own loops | 66k | 66k | No: 16.5k per voice, on zeroed buffers |
+    | Oscillators (relocated Cobalt code, `cobalt_render`) | 54k | 218k | Yes (the change above) |
+    | Mod engine 0x42530C 16k, envelopes 0x420490 15k, task and VCA loop 11k, fill 0x42BF38 11k, 0x41DFCC 10k, 0x41B048 7k, 0x41A800 4k, memset 2k | ~75k | ~75k | Fixed |
+    | Total | 431k | 599k | |
+
+    The block function's 16.5k per voice is its contour, level and combine loops: 0x41F280–0x41F340 about 31k for
+    four voices, 0x41F480 about 25k, 0x41FA40 about 5k.
+  - State of the Carbon engines, read from the decompile. Audio state is what a skipped voice may leave alone once it
+    is at rest; control state has to be kept moving.
+
+    | Engine | State | Audio state | Control state |
+    |---|---|---|---|
+    | SVF 0x423558 | 0x78 a voice at 0x2042C594 | +4, +8, +0x70; FIR history +0x2C..+0x68 (16 taps) | +0x18 cutoff smoother, +0x1C, +0x20 last Warp ramp sample, +0x28 FIR index (+256 a block, so the same mod 16) |
+    | Dual 0x424244 | The same | SVF's plus +0xC, +0x10, +0x14 | The same |
+    | L 0x421C70, Phaser 0x422858 | 0x68 a voice at 0x20412994, as float words | [1], [2], [3], [0x19]; FIR [9]..[0x18] | [4] cutoff smoother, [5], [6], [8] FIR index |
+
+    All four advance `ca_glide[v]` once a block. The wrappers (0x424CFC for types 0–7, 0x423409 for 8–33) build the
+    Reso and Warp ramps for all voices (pole 0.99, state 0x20412828 +0x10 / +0x14) before calling the engine, so
+    those are not per-voice and keep running whatever is skipped. SVF and Dual have a NaN guard that zeroes the state.
+  - Rest on zero input (voice silent, oscillators zeroed, largest audio state word per block):
+
+    | Engine, setting | Result |
+    |---|---|
+    | SVF, Reso 25, Cutoff 71 | Under 1e-4 in 3 blocks, 1e-6 in 4, 1e-9 in 7. Never exactly 0: it ends as a denormal, about 3.9e-44 |
+    | SVF, Reso 0, Cutoff 5 | Under 1e-6 in 117 blocks (0.3 s), 1e-9 in 228 |
+    | SVF and Dual, Reso 127 | Self-oscillate: 0.4–0.75, no decay (SVF 0.45 after 670 blocks) |
+    | L (type 8), Reso 25, mod slots cleared | Rests at a DC level, not at 0: 0.05331 in every pole, bitwise stable. The same after Cutoff 71 → 20 (the smoother [4] went 0.58 → 0.16) |
+    | L, RapidEye's mod slots on | Never stationary: the state wanders with the modulation |
+    | L and Phaser, Reso 127 | Self-oscillate, about 2 |
+
+    So "skip the filter of a silent voice" needs a second condition, that the filter has come to rest, and "rest"
+    isn't zero on L. Where L's DC level comes from and which controls move it hasn't been read (Cutoff doesn't, by
+    this one measurement). Cobalt's 34–37 and Argon's cores haven't been measured.
+  - The platform has nothing left to give: I-cache and D-cache are on from boot, the clock is 300 MHz with the
+    flash wait states set, and the glue is built `-O2`. Stock doesn't use the DWT cycle counter.
 
 **Limits.**
 - Free Run on: Argon copies sub 0's phase to sub 1 at each note-on for index 0 and ≥ 64. Iron doesn't: om_note
@@ -1450,6 +1481,94 @@ cycles, so other patches may cross it elsewhere.
 **Stock, left alone.** The first block after a change to some Carbon Cores (13, 20, 33, 55 seen) can have 4 samples far
 out of range, up to 12000, and it depends on phase. Unmodified Carbon 1.1 does it: (1, 33) → (55, 20) gives 357 there and 359
 on Iron. They're the only out-of-range blocks left in the stress above.
+
+### Filter sleep (2026-11-11)
+
+Status: checked in emulation only, **not yet on hardware**. Part A of `PLAN_SLAVE_DSP.md`. Code: `tools/glue/filter_sleep.h`
+(the rule, shared), `argon_filter.c` (Carbon's four engines and the Argon types), `cobalt_glue.c` (Cobalt 34–37 and the
+shared counters, as it links first), `oscmod_glue.c` (`sub_plan` publishes `fs_open`).
+
+**Rule.** A voice's filter sleeps in a block when its amp envelope is under 1e-5 throughout the block (`env_open`'s raw
+result, kept per voice in `fs_open`, not `sub_sounding`: a voice waiting out a Spread fade runs its filter) and its
+filter has been at rest for the last 2 blocks with the envelope shut. Rest is per engine: every audio state word under
+1e-7 for the engines that rest at zero, every audio word moving by less than 1e-7 in the block for L and Phaser, and
+bitwise still for Argon's integer Standard. A type change starts the count again. It wakes in the block its envelope
+opens (`sub_plan` runs in the block function, before the filter), and the first block awake costs what every block did.
+A filter that rings, self-oscillates or is moved by a mod slot doesn't come to rest, and runs as before.
+
+**While asleep**, per engine (each value computed the way its engine computes it, fused multiply-adds included, so it
+stays bit-exact):
+
+| Engine | Hook | Audio state | Kept moving | Output |
+|---|---|---|---|---|
+| SVF 0x423558 (0–1), Dual 0x424244 (2–7) | wrapper literals 0x424DF8, 0x424DF4 | zeroed on going to sleep | +0x18 cutoff smoother (128 × `vfma`), +0x20 = Warp ramp [127], glide | zeros |
+| L 0x421C70 (8–32), Phaser 0x422858 (33) | literals 0x423500, 0x423504 | left alone (rests at a DC level) | [4] cutoff smoother, glide | its last sample |
+| Cobalt 0x43A648 (34–37), in `cobalt_filter_block` | the glue's voice loop | +4..+0x14 and the decimator history zeroed | +0 = Reso/127, +0x18 smoother, +0x1C Warp smoother (0.01·Warp/127 + 0.99·s per sample), glide | zeros |
+| Argon Classic, Ladders, Sallen-Key (40–45) | `af_filter_block` | zeroed | `front_end` runs as before; Classic's Distortion smoothers `sd`, `sg` | zeros |
+| Argon Standard (38–39) | `af_filter_block` | left alone (bitwise still) | `front_end`; Standard's five integer smoothers, Distortion's | its last sample |
+
+The control state was read from each engine's code: the SVF's +0x1C and +0x6C and L's words 5, 6 and 0x19 are only
+passed through, and the FIR indices (+0x28, L's word 8) gain 256 a block, so they stay the same mod 16. Cobalt builds T
+as Carbon's engines do but takes Cutoff and Warp as int × (1/127) where they divide by 127. Its glide branch depends on
+`cf_scaling_on`, which the glue always sets.
+
+**Wake beyond the envelope.** Engines that rest at zero stay at zero on zero input whatever the controls do, so they
+watch nothing. L rests at drive × 0.1 / (1 + k): its ladder adds 0.1 to the input before the drive (Warp), and k is
+the Reso feedback. In exact arithmetic Cutoff doesn't move that level. So L also wakes when the Reso or Warp it runs on
+at the last sample (ramp plus modulation) isn't what it slept on. Standard wakes when its cutoff coefficient, Reso or
+Q smoother has moved, as F and Q move its state on zero input.
+
+**Costs.** A shut voice that hasn't fallen asleep pays for the rest test, a few hundred instructions (see the
+library line below). A block with four voices sounding pays the shim's fast path: +76 to +79 a block on Carbon's
+engines and Cobalt. On Argon, every type comes out 600–2000 cheaper
+than before, a register-allocation effect. Keeping the after-run work out of the voice loop mattered: with it inside,
+Standard's loop spilled 7 more words a sample (+5k a block), and so did taking its smoothers out of its loop.
+- RapidEye, one note held: 436k → 267k (mean). Mean cost in the scenarios below falls by 30–50% (SVF, Dual, Cobalt,
+  Argon's zero-resting types). L and Phaser with RapidEye's slots never sleep, as the modulation keeps them moving
+  (+0.7k a block for the test). Standard sleeps only without its Reso modulation (305k → 264k).
+- Tick model, RapidEye, notes built up to four and released: the same lost ticks as before at 560k–640k deadlines,
+  65 instead of 111 at 520k.
+
+**Checked (emulation).**
+- *RAM diff* (`fs_ram.py`): a voice plays, then a long silence in which Cutoff, aftertouch, AftT>Cutoff, Vintage,
+  Reso and Warp move through the link (CC handler 0x42B800), with a slow glide (byte 0 at 110). Then notes on that
+  voice and on voices that never played, and another silence. Carbon's RAM and the glue's filter state are compared
+  just before each note. SVF, Dual, Cobalt 34 and 35, Argon 38, 40, 42 and 45: only the zeroed residuals differ
+  (denormals, at most 1.4e-43), and the audio is bit-identical. L and Phaser with the slots cleared: the held state is
+  a few ULP from stock's, which keeps drifting in the last bits after a Cutoff change, and the audio is within 1.0e-7.
+- *Failing controls*, each a build with one item left out, all of which fail that check: the SVF smoother, the Warp
+  sample, the glide (with glide on: RapidEye has none, and its Note>Cutoff hides it in the audio), Cobalt's Warp
+  smoother, L's smoother, L's Reso/Warp watch (it wakes on the old DC level, 0.053 for 0.131, and the audio is off by
+  2.4e-4), Standard's smoothers, Distortion's.
+- *Audio* (`fs_audio.py`): every type 0–33 × Reso 0/64/127 × slots on Cutoff, Reso and Warp or none, with staggered
+  notes and edits during the silences (204 cases). A four-note chord from boot is bit-identical in all of them.
+  Everything else is bit-identical on 0–7, and within 1.2e-6 (8e-7 of the peak) on L and Phaser, at the first note
+  after a sleep.
+- *Through the link* (`fs_link.py`): filter type changes across every family while voices sleep (SVF → L → Cobalt →
+  Standard → Ladder → Dual → SVF → Phaser → Sallen-Key → Cobalt → Classic → SVF), each followed by a note on a voice
+  that slept, then an oscillator Core change, which skips the block function for a block (`fs_open` is then a block
+  old, which is harmless: a filter at rest given zeros does nothing). With RapidEye's slots everything is
+  bit-identical; without them, within 2.3e-7 (L and Phaser).
+- *Library* (`survey_skip.py`, 1224 patches, notes on 3 voices of a slave, glue RAM zeroed: see below): mean task
+  382.1k → 309.6k on Carbon, 362.9k → 281.3k on the Cobalt conversions. Highest block over the library 511.2k → 505.7k
+  and 555.7k → 556.0k. Every output is finite. Each note's first 6 blocks: 3991 compared and none differs by 1%, so no
+  sound is lost. The patch's highest block rose in 111 of 300 Carbon patches (at most +619) and 151 of 924 Cobalt
+  patches (at most +894): their highest block in this test has a voice that is shut but not yet asleep, so it pays
+  for the rest test (Cobalt's checks 37 words). Those blocks are well under the same patch's four-voice blocks, which
+  rise by 76.
+- *A trap found on the way.* The harness fills the glue's RAM with random bytes, as at power-on, and some Cobalt glue
+  state isn't initialised at boot. A build whose glue `.bss` grows (16 bytes here) puts every later variable over
+  other bytes, and some Cobalt conversions then sound different for whole notes: library patch 780 is silent for its
+  first note and ~0.002 for the next ones, against 0.34. The first library run counted 75 "lost" note starts that
+  were only this. With the RAM zeroed, those patches are bit-identical between the builds. Whether that uninitialised
+  state matters on hardware hasn't been looked at.
+
+**Limits.**
+- Lowering the threshold to "bitwise" would keep the SVF awake for good: its state ends as a denormal that never
+  reaches 0.
+- A shut voice's input to the filter is taken to be zero, which it is when its oscillators don't render. If it
+  weren't, the filter wouldn't come to rest, so it couldn't fall asleep on it. Once asleep, it isn't looked at.
+- The FPU's flush-to-zero mode isn't known: the SVF's denormal residuals, zeroed here, may have cost cycles on hardware.
 
 ### Argon Osc2 Tune Mode on Iron (2026-11-04)
 
