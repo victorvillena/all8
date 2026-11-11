@@ -51,8 +51,15 @@
  * two sounding voices have Spread, three have it on the newest, four don't. A voice losing it fades out over a block.
  * That block can't render the voice whose start caused it as well, or it holds a fifth pair and may miss its deadline,
  * which clicks on every voice of the slave: the new voice waits a block and fades in (sub_enter).
+ *
+ * A silent voice skips the block function's own work as well (see NOTES.md, "Silent voices in the block function"):
+ * osc 1's pass doesn't copy the zeros om_render1 writes straight into the voice's buffer, and osc 2's pass jumps from
+ * the head of its voice body to the note-on handling at its tail (om_skip, read by a stub). What those loops keep
+ * from block to block is moved on here as they would (om_skip_voice): the XCore 4 / 5 sine phase, and XCore 2's
+ * filter, which a silent voice skips only once it has come to rest, and is then left at 0.
  */
 #include <stdint.h>
+#include "filter_sleep.h"
 
 #define N_VOICES    4
 #define BLOCK       256                     /* samples per block at 96 kHz */
@@ -121,7 +128,8 @@ extern void ar_sub_sync(int voice);
 extern volatile uint8_t ca_voices[];        /* 0x20413508: 4 x 0x18. +0 note (0xFF free), +0x11 1 = note off received */
 extern volatile uint8_t ca_amp_eg[];        /* 0x2042F930: the amp envelopes, 4 x 0x54. +0x1C state */
 extern void ca_release(int voice);          /* 0x41EBC4 */
-extern volatile uint8_t fs_open[N_VOICES];  /* cobalt_glue.c: filter sleep (filter_sleep.h) */
+extern float ca_xphase[N_VOICES];           /* 0x20406704: the XCore 4 / 5 sine phase, 0-1 (zeroed by 0x410F88) */
+extern const float ca_xinc[N_VOICES];       /* 0x2040003C: its increment per control sample */
 
 struct om {
     uint32_t alpha;                         /* osc 2's phase, tracked from the note-on in every XCore mode */
@@ -165,6 +173,8 @@ static uint8_t sub_enter[N_VOICES];         /* it waited for a fade, and fades i
 static uint32_t sub_age[N_VOICES], sub_clock;   /* the order the voices started in */
 uint8_t *om_sub_state;                      /* read by the pitch stub: the state to render instead */
 uint8_t om_combine;                         /* read by the combine's stub instead of XCore */
+uint32_t om_skip;                           /* byte [voice], read by the stub at the head of osc 2's voice body:
+                                               skip the body */
 static float sub_ratio;                     /* applied by om_pitch to the next pitch setup */
 static float osc1_pitch[N_VOICES];          /* osc 1's pitch of this block: Ratios mode follows it */
 
@@ -281,7 +291,8 @@ static int env_open(const float *e)
     return 0;
 }
 
-static void sub_plan(void)
+/* returns how many voices have their envelope open */
+static int sub_plan(void)
 {
     int sounding = 0, live = 0;
     uint8_t rose[N_VOICES];
@@ -299,7 +310,7 @@ static void sub_plan(void)
         live += sub_live[i];
     }
     if (!sub_on)                                     /* Spread 0: only which voices render */
-        return;
+        return sounding;
     int room = MAX_INSTANCES - sounding;
     for (; live > room; live--) {                    /* the oldest go, most likely in their release */
         int v = -1;
@@ -326,6 +337,7 @@ static void sub_plan(void)
             sub_seed(v);
         sub_live[v] = 1;
     }
+    return sounding;
 }
 
 /* An Argon type's 32-bit phase is a huge float to a Carbon Core, which then reads far outside its tables, and only
@@ -375,8 +387,45 @@ void om_block(float *buf)
     if (on && !sub_on)
         sub_start();
     sub_on = (uint8_t)on;
-    sub_plan();
+    /* a silent voice's osc 2 body would only combine zeros, unless XCore 2's filter still holds a tail. The combine
+       runs what om_render2 sets om_combine to for a silent voice. With every envelope open, which is the block
+       closest to the deadline, nothing is looked at: a voice kept waiting then runs its body, as it always did */
+    uint32_t skip = 0;
+    if (sub_plan() < N_VOICES) {
+        int xc2 = (ca_patch[0x65] & 0x0F) == 2;
+        for (int i = 0; i < N_VOICES; i++)
+            if (!sub_sounding[i] && (!xc2 || fs_small(&ca_xcore_lp[i], 1)))
+                skip |= 1u << 8 * i;
+    }
+    om_skip = skip;
     om_orig_block(buf);
+}
+
+/* What the skipped body of a silent voice would have changed, as the block function computes it: the sine phase
+   (XCore 5's per control sample before osc 2 renders, XCore 4's at half the increment per sample in the combine),
+   and XCore 2's filter, at rest, to 0. The combine's mode is om_render2's for a silent voice. */
+#pragma clang fp contract(off)
+static float sine_phase(float p, float inc, int n)
+{
+    for (int i = 0; i < n; i++) {
+        p = inc + p;
+        p = p - (float)(int32_t)p;
+    }
+    return p;
+}
+#pragma clang fp contract(on)
+
+void om_skip_voice(int voice)
+{
+    voice &= 3;
+    int mode = ca_patch[0x65] & 0x0F;
+    if (ca_patch[0x65] == 5)                /* the block function's own test (0x41F076) */
+        ca_xphase[voice] = sine_phase(ca_xphase[voice], ca_xinc[voice], CTRL_SAMPLES);
+    if (mode == 4)
+        ca_xphase[voice] = sine_phase(ca_xphase[voice], ca_xinc[voice] * 0.5f, BLOCK);
+    else if (mode == 2)
+        ca_xcore_lp[voice] = 0.0f;
+    om_combine = (uint8_t)mode;
 }
 
 static float spread_ratio(int voice, int s);
@@ -886,7 +935,8 @@ static void render_sub(float *dst, int osc, int voice, const float *contour, flo
     om_sub_state = 0;
 }
 
-void om_render1(float *out, int osc, int voice, const float *contour)
+/* returns 1 when it has written the voice's buffer itself, and the block function's copy is skipped */
+int om_render1(float *out, int osc, int voice, const float *contour)
 {
     if (magic != MAGIC)
         init();
@@ -896,10 +946,15 @@ void om_render1(float *out, int osc, int voice, const float *contour)
         rng1[voice & 3] = xs_rng;
     }
     if (!sub_sounding[voice & 3]) {
+        if (block_buf) {
+            clear_block(block_buf + (voice & 3) * BLOCK);
+            return 1;
+        }
         clear_block(out);
-        return;
+        return 0;
     }
     ca_dispatch(out, osc, voice, contour);
+    return 0;
 }
 
 void om_render2(float *out, int osc, int voice, const float *contour)

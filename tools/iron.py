@@ -92,6 +92,9 @@ How it works (details in NOTES.md, "Cobalt oscillators on Carbon"):
           whose filter has come to rest doesn't run its filter, only the control state the engine keeps moving.
           sub_plan publishes the envelope test; Carbon's two wrappers call their engines through shims (the four
           engine literals), and the Cobalt and Argon loops in their glue do the same per voice.
+          Silent voices in the block function (same glue, NOTES.md "Silent voices in the block function"): osc 1's
+          copy and osc 2's voice body are skipped by two stubs, the note-on handling at its tail still runs, and
+          om_skip_voice moves on the XCore 4 / 5 phase; XCore 2's filter has to be at rest first.
   master  Core clamps raised to 127; ID 0xB4 stores +0x66 (0xB7 already stores +0x67); both are
           readable through the parameter getter; patch loads apply +0x66 like any other byte.
           Filter Type clamp raised to 45. XCore clamp raised to 11. ID 0xC1 stores +0x02, ID 0xC3 bit 6
@@ -402,6 +405,14 @@ class CarbonSlave:
     # Spread (tools/glue/oscmod_glue.c)
     OSC1_RENDER = 0x41FA90                 # the third literal = dispatcher: osc 1's render call
     COMBINE_READ = 0x41F492                # combine: ldrb.w r1,[r2,#0x65] (XCore)
+    # silent voices skip the block function's per-voice loops (oscmod_glue.c, NOTES.md "Silent voices in the
+    # block function")
+    OSC1_COPY = 0x41FA4A                   # osc 1's pass, after its render: ldr r3,=OSC1_TMP ; ldr r2,[sp,#8]
+    OSC1_TMP = 0x2042C9A4                  # (the voice's buffer), then the copy loop
+    VOICE_NEXT = 0x41F510                  # the voice loop's increment
+    OSC2_VOICE = 0x41EFBC                  # osc 2's voice body: ldr r3,=XMOD_MOD_ON ; ldrb r3,[r3]
+    VOICE_TAIL = 0x41F4E8                  # its tail: the pending note on (0x41ED84), from the stack alone
+    XPHASE, XINC = 0x20406704, 0x2040003C  # XCore 4 / 5: sine phase and increment per voice
     XCORE_LP, XCORE_LPF = 0x204066F4, 0x2040217C   # XCore 2: filter per voice, coefficient table
     AMP_ENV = 0x20403ED8                   # float[4][128]: the VCA's gain of this block, before the block function
     VOICES = 0x20413508                    # 4 x 0x18: +0 note (0xFF free), +0x11 set to 1 by a note off, 0 by a note on
@@ -840,6 +851,7 @@ def patch_slave(carbon, cobalt, argon):
         "co_sub_sync": gsyms["co_sub_sync"] | 1, "ar_sub_sync": asyms["ar_sub_sync"] | 1,
         "ar_tune_mode": asyms["ar_tune_mode"], "ar_tune_ratio": asyms["ar_tune_ratio"],
         "ca_voices": C.VOICES, "ca_amp_eg": C.AMP_EG, "ca_release": C.RELEASE | 1, "fs_open": gsyms["fs_open"],
+        "ca_xphase": C.XPHASE, "ca_xinc": C.XINC,
         **{k: C.FILTER_EXTERNS[k] for k in ("ca_vintage_on", "ca_vintage_row", "ca_vintage_amount", "ca_vintage")},
     }
     text, osyms = thumb.link_object(om, om_at, om_bss, om_externs)
@@ -901,6 +913,51 @@ def patch_slave(carbon, cobalt, argon):
     put(img, stub_at, stub)
     put(img, C.COMBINE_READ, thumb.enc_bl(C.COMBINE_READ, stub_at))   # the block function saved lr on entry
     syms["stub_combine"] = stub_at
+    stub_at = (stub_at + len(stub) + 15) & ~15
+    # silent voices: om_render1 returns 1 when it has zeroed the voice's buffer itself, and the copy is skipped.
+    # Both stubs run for every voice, so a block of four sounding voices pays for them: 16-bit forms throughout
+    expect(img, C.OSC1_COPY, "134b029a", "osc 1's copy")
+    check(u32(img, ((C.OSC1_COPY + 4) & ~3) + 0x13 * 4) == C.OSC1_TMP, "osc 1's copy literal")
+    s = Asm(stub_at)
+    s.cbnz("r0", "skip")
+    s.ldr_lit("r3", "tmp")
+    s.h(0x9A02)                                       # ldr r2, [sp, #8]
+    s.b(C.OSC1_COPY + 4)
+    s.label("skip")
+    s.b(C.VOICE_NEXT)
+    s.align()
+    s.label("tmp")
+    s.word(C.OSC1_TMP)
+    stub = s.assemble()
+    put(img, stub_at, stub)
+    put(img, C.OSC1_COPY, thumb.enc_b_w(C.OSC1_COPY, stub_at))
+    syms["stub_osc1_copy"] = stub_at
+    stub_at = (stub_at + len(stub) + 15) & ~15
+    # and osc 2's voice body goes to its tail when om_skip says so, after om_skip_voice. Only r2 and r3 are
+    # taken from the body, which loads both before reading them
+    expect(img, C.OSC2_VOICE, "9f4b1b78", "osc 2's voice body")
+    check(u32(img, ((C.OSC2_VOICE + 4) & ~3) + 0x9F * 4) == C.XMOD_MOD_ON, "osc 2's voice body literal")
+    s = Asm(stub_at)
+    s.h(0x9B00)                                       # ldr r3, [sp] (the voice)
+    s.ldr_lit("r2", "skip")
+    s.h(0x5CD2)                                       # ldrb r2, [r2, r3]
+    s.cbz("r2", "body")
+    s.mov("r0", "r3")
+    s.bl(osyms["om_skip_voice"])
+    s.b(C.VOICE_TAIL)
+    s.label("body")
+    s.ldr_lit("r3", "mod_on")
+    s.h(0x781B)                                       # ldrb r3, [r3]
+    s.b(C.OSC2_VOICE + 4)
+    s.align()
+    s.label("skip")
+    s.word(osyms["om_skip"])
+    s.label("mod_on")
+    s.word(C.XMOD_MOD_ON)
+    stub = s.assemble()
+    put(img, stub_at, stub)
+    put(img, C.OSC2_VOICE, thumb.enc_b_w(C.OSC2_VOICE, stub_at))
+    syms["stub_osc2_voice"] = stub_at
     stub_at = (stub_at + len(stub) + 15) & ~15
     # XCore clamp 5 -> 11
     expect(img, C.XCORE_CLAMP, "0529", "slave XCore clamp")

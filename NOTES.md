@@ -45,7 +45,7 @@ What limits further work on this base:
 | Moved stock parameters | Free Run, Cutoff Scaling | +0x65 bit 6 (ID 0xC3), +0x27 bit 3 (ID 0xC5) | | `patch-storage.md` |
 | Layout bit (record is in Iron's layout) | | +0x27 bit 4 | | `patch-storage.md` |
 | Multi (2 parts, replaces the sequencer) | | link IDs 0xD0–0xD9 | Play, Record, NRPN 37:0–9 | `multi.md` |
-| Less slave CPU | silent voices not rendered, filter sleep, 4 oscillator pairs a block at most | | | `slave-cpu.md` |
+| Less slave CPU | silent voices not rendered, filter sleep, block function skipped for silent voices, 4 oscillator pairs a block at most | | | `slave-cpu.md` |
 
 The patched MODALapp (`tools/modalapp_patch_macos.py`) connects to Iron, edits all of the above and imports
 Cobalt and Argon patch files (`notes/modalapp.md`).
@@ -84,7 +84,7 @@ Section names are the ones the README, the tools and the glue sources cite as `N
 | `argon-oscillators.md` | "Argon oscillators compared with Carbon and Cobalt" (Argon's oscillator engine, WavMod list), "Argon's wavetable reader and builder", "Argon oscillators on Carbon", "Argon PWM and noises" |
 | `oscmod.md` | "Argon OscMod vs Carbon XCore", "Argon OscMod on Iron" |
 | `spread.md` | "Argon Spread" (how Argon does it), "Argon Spread on Iron" (second instances, RAM table of the slave glue, modulation, limits, state traps between engines) |
-| `slave-cpu.md` | "Spread and the block deadline" (how the slave fails on an overrun, the instance budget), "Clicks at the fifth note", "Silent voices at Spread 0" (task profile, filter state maps), "Filter sleep" |
+| `slave-cpu.md` | "Spread and the block deadline" (how the slave fails on an overrun, the instance budget), "Clicks at the fifth note", "Silent voices at Spread 0" (task profile, filter state maps), "Filter sleep", "Silent voices in the block function" |
 | `osc2-tune-mode.md` | "Argon Osc2 Tune Mode on Iron" |
 | `filters-stock.md` | "Filters" (dispatch and engines of all three slaves), "Argon filters compared with Carbon and Cobalt" (what each Argon type is, drive) |
 | `filters-iron.md` | "Cobalt filters on Carbon", "Argon filters on Iron" (front end, cores, Free Run and Distortion, panel graph) |

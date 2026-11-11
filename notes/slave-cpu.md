@@ -230,3 +230,58 @@ Standard's loop spilled 7 more words a sample (+5k a block), and so did taking i
 - A shut voice's input to the filter is taken to be zero, which it is when its oscillators don't render. If it
   weren't, the filter wouldn't come to rest, so it couldn't fall asleep on it. Once asleep, it isn't looked at.
 - The FPU's flush-to-zero mode isn't known: the SVF's denormal residuals, zeroed here, may have cost cycles on hardware.
+
+## Silent voices in the block function
+
+Status: checked in emulation only, **not yet on hardware**. Part B1 of `PLAN_SLAVE_DSP.md`. Code: `oscmod_glue.c`
+(`om_block`, `om_render1`, `om_skip_voice`) and two stubs in `tools/iron.py`.
+
+**What is skipped.** For a voice whose oscillators don't render (`sub_sounding` 0: its amp envelope is shut, or it
+waits out a Spread fade), the block function's own per-voice work only combined zeros, about 15.7k instructions a
+voice:
+- Osc 1's pass: `om_render1` writes the zeros straight into the voice's output buffer and returns 1, and a stub at
+  0x41FA4A then skips the copy from 0x2042C9A4. The call to 0x41233C before the render still runs.
+- Osc 2's pass: a stub at the head of the voice body (0x41EFBC) reads `om_skip[voice]` and, when it is set, calls
+  `om_skip_voice` and goes to 0x41F4E8. That skips the XMod-with-modulation loop, XCore 5's contour loop, osc 2's
+  render call, the level loops and the combine. The pending note on (0x41ED84 and the steal-fade path) at
+  0x41F4E8 still runs: it reads everything it needs from the stack and the callee-saved s16 (π) and s19 (0).
+- The contour, level and XMod smoothing at the top of each pass isn't per voice and runs as before.
+
+**What a skipped body would have changed**, read from the code (0x41EF38–0x41FCCA, decompile and assembly):
+
+| Word | Written by | Here |
+|---|---|---|
+| 0x20406704[v], the XCore 4 / 5 sine phase | XCore 5's contour loop (128 × `p = inc + p; p -= (int)p`, when patch +0x65 is 5), XCore 4's combine (256 × the same with inc × 0.5) | iterated the same way in `om_skip_voice`, bit-exact |
+| 0x204066F4[v], XCore 2's filter | XCore 2's combine | a silent voice is skipped only once it is under 1e-7 (`fs_small`), and is then set to 0. Above that the body runs as before |
+| `om_combine` | `om_render2` | set to XCore, as `om_render2` does for a silent voice |
+| 0x20412F34 (XMod with modulation), 0x20410BA8 (XCore 5's contour), 0x2042CDA4 (osc 2's buffer), 0x2042F530 / 0x2042F730 (the level gains), 0x2042C9A4 (osc 1's render) | each voice body, before it reads them | left as the last voice that ran left them. The only literals pointing at them are in the block function |
+
+The increment 0x2040003C[v] is read as the loop would read it. A note on zeroes the phase (0x410F88) unless Free Run
+is on (see "Free Run on the slave's second note-on" in `patch-storage.md`: one note-on path still reads +0x02).
+
+**Cost.** `om_block` fills `om_skip` only when fewer than four envelopes are open: with all four open it costs a
+compare. Skipping fewer voices than it could is always safe, so a voice kept waiting in a four-voice block runs its
+body as it did. The stubs use 16-bit literal loads and `cbz`/`cbnz`. A block with four voices sounding costs
++55 on average, +63 at most, and that is where the deadline is.
+- RapidEye, notes held on one slave (whole task, mean, filter sleep included): 1: 266k → 219k, 2: 377k → 345k,
+  3: 488k → 472k, 4: 599.4k → 599.5k. The block function's own share goes from 66k to 19k with one note.
+- Library (`survey_skip.py`, 1224 patches, notes on 3 voices of a slave): mean task 309.6k → 268.4k on Carbon,
+  281.3k → 243.5k on the Cobalt conversions; every patch's highest block falls, by 12.4k or more.
+- Tick model (`fs_tick.py`, RapidEye, notes built up to four and released): the same lost ticks or fewer at
+  480k–640k deadlines (SVF at 480k: 111 → 65), and the highest block +56.
+
+**Checked (emulation)** with the RAM zeroed, as the build's glue layout differs (see "A trap found on the way"
+above), and again from random RAM. Scripts `b1_*.py` in `local_tools/`.
+- *Staggered notes, silences, RAM* (`b1_run.py`, `b1_cmp.py`): XCore 0–11 × Free Run off / on × Spread 0 / 50 ×
+  Carbon, Cobalt, Argon types and RapidEye's own, with an XMod edit through the link in a silence (192 cases).
+  Audio bit-identical. Carbon's RAM before each note differs only in the scratch buffers above and in XCore 2's
+  zeroed residue (denormals, at most 2.8e-45).
+- *Through the link*: XCore changed through the CC handler during a silence (to 0, 2, 4, 5, 9, from 0, 2, 4, 5,
+  7): 200 cases, bit-identical. The edits change the sound (up to 0.14 between targets), so the test sees them.
+- *Library*: all 924 Cobalt conversions and 295 of the 300 Carbon patches bit-identical. The other five use XCore
+  2: four differ only in the sign of zeros, and library patch 150 by up to 2e-7 (−114 dB under its peak) in the
+  note after a silence, which is the zeroed residue carried into the note. No note start differs by 1%.
+- *Failing controls.* Without the phase shadow, XCore 4 and 5 fail the RAM check, and with Free Run on (and +0x02
+  set, for the steal-fade path) the next notes differ by up to 1.65. Skipping XCore 2 voices before their filter
+  rests fails `b1_lp.py` (a note 1–10 blocks after the envelope shut, XMod 0–64) in 45 of 60 cases, by up to 5e-6;
+  the build itself passes all 60 bit-identically.

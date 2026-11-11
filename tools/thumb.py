@@ -86,7 +86,8 @@ class Asm:
 
     @staticmethod
     def _size(kind, args):
-        return len(args[0]) if kind == "raw" else 4 if kind in ("b", "bl", "bc") else 2 if kind == "bcn" else 0
+        return len(args[0]) if kind == "raw" else 4 if kind in ("b", "bl", "bc") else \
+            2 if kind in ("bcn", "cbz", "ldl") else 0
 
     def label(self, name):
         self.labels[name] = self.pc
@@ -106,6 +107,13 @@ class Asm:
 
     def bcond(self, cond, target):
         self.items.append(("bc", (cond, target)))
+
+    def cbz(self, rn, target, nonzero=False):
+        """cbz / cbnz: a forward branch of up to 126 bytes"""
+        self.items.append(("cbz", (reg(rn), nonzero, target)))
+
+    def cbnz(self, rn, target):
+        self.cbz(rn, target, True)
 
     def bx(self, r):
         self.h(0x4700 | reg(r) << 3)
@@ -181,6 +189,17 @@ class Asm:
     def str_lsl2(self, rt, rn, rm):
         self.h(0xF840 | reg(rn), reg(rt) << 12 | 2 << 4 | reg(rm))
 
+    def ldr_lit(self, rt, target):
+        """ldr rt, [pc, #imm] (16-bit): the word at a label placed later with align() and word()"""
+        self.items.append(("ldl", (reg(rt), target)))
+
+    def align(self, n=4):
+        if self.pc % n:
+            self.h(*[0xBF00] * ((-self.pc % n) // 2))
+
+    def word(self, value):
+        self.raw(struct.pack("<I", value))
+
     def nop(self):
         self.h(0xBF00)
 
@@ -193,7 +212,17 @@ class Asm:
                 continue
             tgt = args[-1]
             tgt = self.labels[tgt] if isinstance(tgt, str) else tgt
-            if kind == "b":
+            if kind == "cbz":
+                rn, nonzero = args[0], args[1]
+                off = tgt - (pc + 4)
+                assert rn < 8 and 0 <= off <= 126 and off % 2 == 0, "cbz range"
+                out += _hw(0xB100 | (0x800 if nonzero else 0) | (off >> 6 & 1) << 9 | (off >> 1 & 31) << 3 | rn)
+            elif kind == "ldl":
+                rt = args[0]
+                off = tgt - ((pc + 4) & ~3)
+                assert rt < 8 and 0 <= off < 1024 and off % 4 == 0, "ldr literal range"
+                out += _hw(0x4800 | rt << 8 | off >> 2)
+            elif kind == "b":
                 out += enc_b_w(pc, tgt)
             elif kind == "bl":
                 out += enc_bl(pc, tgt)
