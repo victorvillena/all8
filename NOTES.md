@@ -45,7 +45,7 @@ What limits further work on this base:
 | Mod destinations | 59 Distortion, 60 Osc Spread, 61 / 62 Osc1/2 Param B | | | `mod-destinations.md` |
 | Moved stock parameters | Free Run, Cutoff Scaling | +0x65 bit 6 (ID 0xC3), +0x27 bit 3 (ID 0xC5) | | `patch-storage.md` |
 | Layout bit (record is in Iron's layout) | | +0x27 bit 4 | | `patch-storage.md` |
-| Multi (2 parts, replaces the sequencer) | | link IDs 0xD0–0xD9 | Play, Record, NRPN 37:0–9 | `multi.md` |
+| Multi (2 parts, replaces the sequencer) | | link IDs 0xD0–0xD9, 0xDC | Play, Record, NRPN 37:0–9, 37:12 | `multi.md` |
 | Less slave CPU | silent voices not rendered, filter sleep, block function skipped for silent voices, 4 oscillator pairs a block at most, shorter upsampler for Cobalt types, SVF engine and the block function's loops rebuilt (bit-exact) | | | `slave-cpu.md` |
 
 The patched MODALapp (`tools/modalapp_patch_macos.py`) connects to Iron, edits all of the above and imports

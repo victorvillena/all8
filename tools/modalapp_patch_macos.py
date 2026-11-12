@@ -41,7 +41,7 @@ Patches (arm64; the copy is thinned to arm64, as the Intel build isn't supported
                    the waveform. The Core menus and waveforms move inwards to make room. Checked on
                    hardware (2026-10-30).
   multi-*          (feature multi) the Sequencer panel becomes Iron's Multi panel: a menu for each multi
-                   setting, sent and received as NRPN 37:0-37:9. The glue (glue/app_multi.c) goes in a new
+                   setting, sent and received as NRPN 37:0-37:9 and 37:12. The glue (glue/app_multi.c) goes in a new
                    segment before __LINKEDIT (__IRON, shared with the Argon features' glue). "Sequencer" / "Seq" labels say Multi, the Linked Seq menu is
                    gone, and the Preset Manager's multi list has no Seq Bank button or Export / Import.
   import-*         (feature cobalt-import, needs cobalt-cores) the Preset Manager imports Cobalt8 patch
@@ -1681,7 +1681,7 @@ def import_patches(addr):
 
 
 # Multi (feature multi). Iron replaces the sequencer with a 2-part multi and exchanges its settings
-# with editors as NRPN 37:0-37:9 (iron.py). The Carbon editor's Sequencer panel (a
+# with editors as NRPN 37:0-37:9 and 37:12 (iron.py). The Carbon editor's Sequencer panel (a
 # SequencerSubTab at editor + 0x2F8, created by the make_unique 0x100726454 that all editors share)
 # gets a Multi page on top of it: tools/glue/app_multi.c, linked into a new code segment that the tool
 # inserts between __DATA and __LINKEDIT (there is no room left in __TEXT; the Mach-O header has room

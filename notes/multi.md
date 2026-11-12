@@ -82,13 +82,14 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   (3 B each, shown as `%s%d` with octave note/12 − 1).
 
 **What the tool builds.**
-- Panel records 267–274 (Multi, Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX) replace menu 28.
-  Link IDs: 0xD0 Part, 0xD1/0xD2 Patch A hi/lo, 0xD3/0xD4 Patch B hi/lo, 0xD5 Mode, 0xD6 Split Note,
-  0xD7 Split Velo, 0xD8 FX, 0xD9 Multi (on/off).
+- Panel records 267–275 (Multi, Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX, Arp Part) replace
+  menu 28. Link IDs: 0xD0 Part, 0xD1/0xD2 Patch A hi/lo, 0xD3/0xD4 Patch B hi/lo, 0xD5 Mode, 0xD6 Split Note,
+  0xD7 Split Velo, 0xD8 FX, 0xD9 Multi (on/off), 0xDC Arp Part (0xDA / 0xDB are the oscillator types' bit 7).
   No stock master, slave or panel code uses them, and they lie above the ID switches' range (≤ 0xC6), so no
   MIDI CC maps to them. The panel keeps their values at 0x2001FF00.
-- A multi is the first 12 bytes of its sequence slot: "MLT1", Patch A, Patch B (u16 each), mode, split note,
-  split velocity, FX part (0 in multis saved before FX existed). Loading anything else (a stock sequence,
+- A multi is the first 13 bytes of its sequence slot: "MLT1", Patch A, Patch B (u16 each), mode, split note,
+  split velocity, FX part (0 in multis saved before FX existed), Arp Part (0xFF in multis saved before it,
+  loaded as Both). Loading anything else (a stock sequence,
   an empty slot) is refused: the master changes nothing and only resends the current fields, whose last
   value (Multi) clears the panel's load pending flag. Init Seq sets the default multi (A 0, B 1, Stack,
   C4, 64, FX A); Save Seq then writes it with the magic.
@@ -107,6 +108,35 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   0x20417C60/0x4531E8 mask. It skips the FX bytes, calls the arp engine 0x437E6C directly for Arp Status,
   and re-adds the mod slots (0x43BFFC, then 0x42DDC4 per slot) only when they differ. In emulation it leaves
   the edit buffer exactly as stock apply does outside the FX bytes. Loading a multi still uses stock apply.
+- Arp Part (Both, A, B): which part the arpeggiator plays. Both is stock: the arpeggiator takes every key and
+  its notes are routed like keys. With A or B, only the keys the mode routes to that part reach the
+  arpeggiator, its notes play on that part wherever the mode would send them (octaves across the split
+  included), and the other part's keys play it directly. In Stack a key is arpeggiated on one part and held
+  on the other.
+  - Stock key handler 0x434F90(ch, msg, source): a key down calls arp add 0x4381A8(note, vel, x), alone while
+    Arp Status (edit buffer +0x2C) is on and after its own note on otherwise; a key up calls arp remove
+    0x436700(note, 0), or with the sustain flag 0x20420689 set, the sustain list 0x4378BC(note, source), whose
+    entries leave the arpeggiator at pedal up through 0x437794(note). The arpeggiator's tick 0x437FB0 plays
+    through 0x436288(on, note, vel, x, flag): note on 0x4367BC and note off 0x4348A0 → 0x42B480, both with
+    source 2; its sounding notes are the 8 bytes at 0x20400208. Keys arrive with source 1.
+  - The glue hooks arp add and remove and repoints the literals of 0x437794 (0x437888, 0x43792C), of the key
+    handler's sustain list call (0x4352CC) and of its sustain setter calls (0x435294). It keeps a flag byte
+    per key: played directly, not in the arpeggiator, down and in the arpeggiator. The note hooks send
+    source 2 to the arpeggiator's part.
+  - Chord Latch (0x20420688, with the sustain flag held on): stock drops the latched chord when a key goes
+    down with none held (0x204170C8), by sustain off then on. Here the other part's keys end at key up, don't
+    drop the chord, and don't count as held when one of the arpeggiator's keys starts a new chord. A real
+    pedal sustains the other part's keys as usual.
+  - Changing Arp Part ends the directly played keys and the arpeggiator's sounding notes first.
+  - Limit: the other part's keys aren't sent to MIDI out while Arp Status is on (stock sends keys there only
+    with it off; the arpeggiator's notes go out as before).
+  - Checked in emulation only (`local_tools/tarp*.py`: the real key handler and arpeggiator tick on the
+    patched master, link bytes captured): the cases above in all four modes, with a build without the
+    setting as the failing control (18 of the checks fail on it); Both gives the same link bytes as that
+    build over 40 random runs (27,352 messages); 96 random runs with A / B, pedal, latch, Arp Status and
+    setting changes leave no note sounding; the stored byte and old multis; on the panel the record, encoder,
+    value text and a value from the master. Not run: the NRPN stubs for 37:12, and the app's menu (the app
+    builds). **Not yet tried on hardware.**
 - The FX run on the master only. The slaves render voices; the master's audio block 0x42876C mixes the 8
   voice streams (128 floats each from 0x2045B800; the first four average to one side and the last four to
   the other, blended by Voice Width +0x5E), then runs the three FX slots (types 0x20400705–707, one state
@@ -157,16 +187,16 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   (1 or 0), so every stock write to it shows Multi; the glue also sets it whenever Multi changes (the
   encoder, Play, a value from the master).
 - Master glue RAM 0x20454000. Hooks and repointed literals: `CarbonMaster.HOOKS` / `LITERALS` in the tool.
-- Editors (MODALapp): the multi settings travel as NRPN 37:n = link ID 0xD0 + n (MSB 37 is outside the stock
-  decoder's 32–36). Out: the panel glue calls 0x42542C([0x20006C18] channel, id, value, 1), what the answer to
+- Editors (MODALapp): the multi settings travel as NRPN 37:n = link ID 0xD0 + n, n = 0–9 and 12 (MSB 37 is
+  outside the stock decoder's 32–36). Out: the panel glue calls 0x42542C([0x20006C18] channel, id, value, 1), what the answer to
   `64 01 03` uses for its values (flag 1: 0x415784(0xB, msg) per CC, gated by [0x2000A3A4]), with the NRPN
-  encoder stub extended to 0xD0–0xD9 -> 37:0–9: from the encoder and Play, from values the master sends (setter
+  encoder stub extended to 0xD0–0xD9 and 0xDC -> 37:0–9 and 37:12: from the encoder and Play, from values the master sends (setter
   flag 1) and after that answer (literal 0x430700 of its last call, 0x4211C8(msg, len), points at mp_dump).
   Values from MIDI in (setter flag 0) aren't echoed. Not the per-ID table 0x44568C: it only matters while
   [0x200074EA] is set, which is normally 0 (it is compared with counts elsewhere, not an editor flag), and its
   output 0x424F68 queues CCs with status (r0 − 0x50), B8 for the r0 = 8 it gets there; a build that
   sent through it reached the app with nothing. The table is also 0xC8 bytes, followed by a 4-byte table and
-  the 17-byte name table 0x445758. In: the NRPN decoder stub maps 37:0–9 to 0xD0–0xD9; the stock MIDI-in
+  the 17-byte name table 0x445758. In: the NRPN decoder stub maps 37:0–9 and 37:12 to 0xD0–0xD9 and 0xDC; the stock MIDI-in
   handler (0x428E0C) then runs setter(id, value, 0) and forwards `B0 id value` to the master
   (0x41F134(0xB, msg)). Its parameter popup (0x42012C(0, id, 1)) searches only the 265 stock records, so it
   shows nothing for them.
@@ -215,6 +245,6 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
 - Limits: Unison 8 plays 4 voices, Stack 4 one note at a time, and polychain voices 8–15 stay unused. A Mono
   part isn't centred as stock Mono is: like any part it sits on its slave's side as far as Voice Width says.
   Patch Gain keeps Poly's curve. Both are single settings on the mix. Multi mode Stack sends two copies of a
-  note to MIDI out, as before. Master-level settings other than the FX and Patch Gain (arp, Voice Width, …) follow the edit
-  buffer, so they come from the part chosen by Part. The sequencer engine is still there without a menu; at boot it is initialised instead of loaded.
+  note to MIDI out, as before. Master-level settings other than the FX and Patch Gain (the arp's own parameters, Voice Width, …) follow the edit
+  buffer, so they come from the part chosen by Part, whichever part Arp Part names. The sequencer engine is still there without a menu; at boot it is initialised instead of loaded.
   Part edits live in RAM until saved with Save Patch.

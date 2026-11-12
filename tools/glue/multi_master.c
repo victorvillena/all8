@@ -47,6 +47,14 @@
  * for the patch bytes that differ, leaves the FX bytes alone, and turns the arpeggiator on or off
  * without the voice release the Arp Status setter does. Loading a multi still uses patch apply.
  *
+ * "Arp" picks what the arpeggiator plays: Both (the stock behaviour: its notes are routed like keys), A or
+ * B. With A or B only the keys that the mode routes to that part reach the arpeggiator, and its notes play
+ * on that part alone; the keys of the other part play it directly, arpeggiator on or not. The stock key
+ * handler gives every key to the arpeggiator (multi_arp_add) and plays none itself while Arp Status is on,
+ * so the glue plays the other part's keys from there and keeps them out of the arpeggiator's list. Chord
+ * Latch holds keys with the sustain flag: the other part's keys are released at key up all the same, and
+ * only the arpeggiator's keys start a new latched chord.
+ *
  * Hooks (all installed by iron.py; ma_orig_* are trampolines to the stock functions):
  *   multi_note_on      0x4367BC note on (note, velocity, source, voice or 0xFF, x)
  *   multi_note_off     0x42B480 note off (same arguments)
@@ -62,6 +70,12 @@
  *   multi_save         wraps the save call so slot 99 (overlapping the settings page) is refused
  *   multi_init_cmd     replaces the "Init Seq" call
  *   multi_pack         replaces the edit buffer pack in "save patch"
+ *   multi_arp_add      0x4381A8 a key goes down: add it to the arpeggiator's notes (note, velocity, x)
+ *   multi_arp_remove   0x436700 a key goes up: remove it from the arpeggiator's notes
+ *   multi_arp_unsustain  replaces 0x437794, which removes a sustained key at pedal up
+ *   multi_sustain_add  replaces the key handler's call of 0x4378BC: key up with the sustain flag set
+ *   multi_relatch      replaces the key handler's calls of the sustain setter 0x437890, which drop the
+ *                      latched chord when a key goes down with no other key held
  *   multi_init         runs once at reset, before main()
  */
 #include <stdint.h>
@@ -81,6 +95,7 @@ typedef uint32_t u32;
 #define ID_SPLIT_VELO 0xD7
 #define ID_FX         0xD8
 #define ID_ON         0xD9
+#define ID_ARP        0xDC          /* 0xDA / 0xDB are the oscillator types' bit 7 */
 #define ID_LOAD_SEQ   0xAB
 #define ID_ARP_STATUS 0x3A
 #define OFF_ARP_STATUS 0x2C          /* its patch byte */
@@ -100,8 +115,9 @@ enum { MODE_STACK, MODE_NOTE_SPLIT, MODE_VELO_SPLIT, MODE_ALTERNATE, N_MODES };
 #define FLAG_SLAVE1  1
 #define FLAG_SLAVE2  2
 #define FLAG_PANEL   4
-#define SRC_KEYS     2              /* note sources stock passes on to MIDI out, each on its own settings */
-#define SRC_SEQ      3
+#define SRC_KEY      1              /* note sources: a key, from the panel or MIDI in */
+#define SRC_ARP      2              /* the arpeggiator; stock passes this and the next on to MIDI out, */
+#define SRC_SEQ      3              /* each on its own settings */
 #define SYST_VAL     (*(volatile u32 *)0xE000E018)
 
 /* Voice Mode value / 16, as the stock setter reads it */
@@ -130,12 +146,21 @@ extern void ma_sysex_send(const u8 *msg, int len, int flags);  /* 0x42D940 */
 extern void ma_note_send(int on, int ch, int note, int vel, int flags);   /* 0x42AC84 */
 extern void ma_mpe_on(int x, int voice);                       /* 0x42B20C: voice takes the note's MPE channel */
 extern void ma_mpe_off(int x, int voice, int note);            /* 0x426A4C */
+extern void ma_orig_arp_add(int note, int vel, int x);
+extern void ma_orig_arp_remove(int note, int flag);
+extern void ma_arp_unsustain(int note);                        /* 0x437794 */
+extern void ma_sustain_add(int note, int src);                 /* 0x4378BC */
+extern void ma_sustain_set(int value);                         /* 0x437890: pedal, down above 0x3F */
+extern void ma_arp_note(int on, int note, int vel, int x, int flag);   /* 0x436288: the arpeggiator plays or ends a note */
 
 /* ---- stock RAM and flash ---- */
 extern volatile u8 ma_eeprom_busy;          /* set while the interrupt-driven EEPROM queue runs */
 extern volatile u8 ma_voices[];             /* 16 x 0x18: +0 note, +8 u64 start time, +0x10 0xFF = free */
 extern volatile u8 ma_voice_mode;           /* 0 Mono, 1 Poly, 2-4 Unison, 5-6 Stack */
 extern volatile u8 ma_sustain;              /* 0x20420689: pedal down */
+extern volatile u8 ma_latch;                /* 0x20420688: the sustain flag is Chord Latch's, not a pedal's */
+extern volatile u8 ma_keys_down;            /* 0x204170C8: keys held, as the key handler counts them */
+extern volatile u8 ma_arp_notes[8];         /* 0x20400208: the notes the arpeggiator has sounding, 0xFF = none */
 extern volatile u8 ma_mpe;                  /* 0x204168AA: MPE on */
 extern volatile u8 ma_lfo[];                /* 0x204460F8: the master's LFO state */
 extern volatile u32 ma_ms[2];               /* 0x2040A368: u64 milliseconds */
@@ -155,7 +180,10 @@ struct multi {
     u16 a, b;                               /* patch numbers 0-499 */
     u8 mode, split_note, split_velo;
     u8 fx;                                  /* part whose FX are heard (0 in multis saved before FX) */
+    u8 arp;                                 /* ARP_*: the arpeggiator's part (0xFF in multis saved before it) */
 };
+
+enum { ARP_BOTH, ARP_A, ARP_B };
 
 /* the patch's FX bytes (with Patch Gain, +0x39) in the order patch apply sets them, and their
  * parameter IDs */
@@ -181,6 +209,14 @@ struct held {
 static struct held held[2][N_HELD];
 static u8 n_held[2];
 
+/* keys, while the arpeggiator has one part (cur.arp) */
+#define K_DIRECT 1                  /* sounds on the other part, played by the glue */
+#define K_BYPASS 2                  /* not among the arpeggiator's notes */
+#define K_ARP    4                  /* down, and among the arpeggiator's notes */
+static u8 key[128];
+static u8 key_note, key_parts;      /* the last routed note on and its parts */
+static u8 no_relatch;               /* the key that just went down isn't the arpeggiator's */
+
 static const u8 vm_voices[] = { 1, 1, 2, 4, 4, 2, 4 };   /* voices per note, of the 4 on a part's slave */
 
 static void copy(void *dst, const void *src, u32 n)
@@ -200,6 +236,7 @@ static void set_defaults(void)
     cur.split_note = 60;
     cur.split_velo = 64;
     cur.fx = 0;
+    cur.arp = ARP_BOTH;
 }
 
 static int valid(const struct multi *m)
@@ -219,6 +256,11 @@ void multi_init(void)
     a_hi = 0; a_lo = 0; b_hi = 0; b_lo = 1;
     part_vm[0] = part_vm[1] = VM_POLY;
     n_held[0] = n_held[1] = 0;
+    for (int i = 0; i < 128; i++)
+        key[i] = 0;
+    key_note = 0xFF;
+    key_parts = 3;
+    no_relatch = 0;
 }
 
 /* ---- note routing ---- */
@@ -324,7 +366,7 @@ static void voices_off(int p, int k, int n, int note, int x)
 /* the end of stock note on and off: does this source go to MIDI out? */
 static int to_midi_out(int src)
 {
-    if (src == SRC_KEYS)
+    if (src == SRC_ARP)
         return (ma_midi_mode & 0xFD) == 1 && ma_midi_local;
     return src == SRC_SEQ && (u8)(ma_midi_mode - 2) < 2;
 }
@@ -446,6 +488,14 @@ static int note_part(int note)
     return find_held(0, note) >= 0 ? 0 : 1;
 }
 
+static int has_note(int p, int note)
+{
+    if (newest(p, 2, note) >= 0)
+        return 1;
+    check_held(p);
+    return find_held(p, note) >= 0;
+}
+
 static void release_part(int p)
 {
     for (int k = 0; k < N_VOICES / 2; k++) {
@@ -490,13 +540,21 @@ static int routing(int voice)
     return active && voice > 0x10 && ma_voice_mode == 1;
 }
 
+/* a note of the arpeggiator while it has one part: it plays there, wherever the mode would send it */
+static int arp_only(int src)
+{
+    return cur.arp != ARP_BOTH && src == SRC_ARP;
+}
+
 void multi_note_on(int note, int vel, int src, int voice, int x)
 {
     if (!routing(voice)) {
         ma_orig_note_on(note, vel, src, voice, x);
         return;
     }
-    int parts = parts_for(note, vel);
+    int parts = arp_only(src) ? 1 << (cur.arp - 1) : parts_for(note, vel);
+    key_note = note;
+    key_parts = parts;
     for (int p = 0; p < 2; p++)
         if (parts >> p & 1)
             part_note_on(p, note, vel, src, x);
@@ -508,11 +566,119 @@ void multi_note_off(int note, int vel, int src, int voice, int x)
         ma_orig_note_off(note, vel, src, voice, x);
         return;
     }
-    if (cur.mode == MODE_STACK) {
+    if (arp_only(src) && (has_note(cur.arp - 1, note) || (key[note & 0x7F] & K_DIRECT)))
+        part_note_off(cur.arp - 1, note, vel, src, x);
+    else if (cur.mode == MODE_STACK) {      /* also an arpeggiator note started before Arp Part changed */
         part_note_off(0, note, vel, src, x);
         part_note_off(1, note, vel, src, x);
     } else
         part_note_off(note_part(note), note, vel, src, x);
+}
+
+/* ---- the arpeggiator on one part ---- */
+
+static int arp_on(void)
+{
+    return (ma_edit[OFF_ARP_STATUS] & 0x7F) != 0;
+}
+
+/* a key is up, or no longer sustained: release it if the glue played it. Returns whether the arpeggiator
+ * has it among its notes. */
+static int key_release(int note)
+{
+    int k = key[note &= 0x7F];
+    key[note] = 0;
+    if ((k & K_DIRECT) && active && cur.arp != ARP_BOTH)
+        part_note_off(2 - cur.arp, note, 0, SRC_KEY, 0xFF);
+    return !(k & K_BYPASS);
+}
+
+/* before the arpeggiator's part changes: the keys played on the other part end, and so do the
+ * arpeggiator's sounding notes, as its gate does it, while their note offs still find them */
+static void release_direct(void)
+{
+    for (int i = 0; i < 8; i++)
+        if (active && ma_arp_notes[i] != 0xFF)
+            ma_arp_note(0, ma_arp_notes[i], 0, 0, 1);
+    for (int n = 0; n < 128; n++)
+        if (key[n] & K_DIRECT) {
+            key[n] &= ~K_DIRECT;
+            if (active && cur.arp != ARP_BOTH)
+                part_note_off(2 - cur.arp, n, 0, SRC_KEY, 0xFF);
+        }
+}
+
+/* The key handler calls this for every key down: alone while Arp Status is on, after its own note on
+ * otherwise (the arpeggiator knows the held keys when it is turned on). */
+void multi_arp_add(int note, int vel, int x)
+{
+    no_relatch = 0;
+    if (!active || cur.arp == ARP_BOTH || note > 127) {
+        ma_orig_arp_add(note, vel, x);
+        return;
+    }
+    int on = arp_on(), ap = cur.arp - 1, parts;
+    if (on)
+        parts = parts_for(note, vel);
+    else
+        parts = key_note == note ? key_parts : 3;       /* stock has just played it: the parts it took */
+    key_note = 0xFF;
+    if (key[note] & K_DIRECT)                           /* down again while sustained */
+        part_note_off(ap ^ 1, note, 0, SRC_KEY, 0xFF);
+    key[note] = 0;
+    if (on && (parts >> (ap ^ 1) & 1)) {
+        key[note] = K_DIRECT;
+        part_note_on(ap ^ 1, note, vel, SRC_KEY, x);
+    }
+    if (!(parts >> ap & 1)) {
+        key[note] |= K_BYPASS;
+        no_relatch = on;
+        return;
+    }
+    /* Chord Latch: stock drops the latched chord when a key goes down with no other key held. Here that
+       is no other key of the arpeggiator's, so playing the other part doesn't keep the old chord. */
+    int others = 0;
+    for (int n = 0; n < 128; n++)
+        others |= key[n] & K_ARP;
+    key[note] |= K_ARP;
+    ma_orig_arp_add(note, vel, x);
+    if (on && ma_latch && ma_sustain && !others && ma_keys_down) {
+        ma_sustain_set(0);
+        ma_sustain_set(0x7F);
+    }
+}
+
+void multi_arp_remove(int note, int flag)
+{
+    if (key_release(note))
+        ma_orig_arp_remove(note, flag);
+}
+
+void multi_arp_unsustain(int note)
+{
+    if (key_release(note))
+        ma_arp_unsustain(note);
+}
+
+/* key up with the sustain flag set. Under Chord Latch a key of the other part ends here. */
+void multi_sustain_add(int note, int src)
+{
+    int n = note & 0x7F, k = key[n] & ~K_ARP;
+    key[n] = k;
+    if ((k & K_DIRECT) && ma_latch && arp_on() && !key_release(n))
+        return;
+    ma_sustain_add(note, src);
+}
+
+/* the key handler's own new-chord test, after multi_arp_add: not for a key of the other part */
+void multi_relatch(int value)
+{
+    if (no_relatch && arp_on()) {
+        if (value > 0x3F)
+            no_relatch = 0;
+        return;
+    }
+    ma_sustain_set(value);
 }
 
 void multi_voice_mode(int value)
@@ -665,9 +831,9 @@ static void load_part(int p, int n, int full)
 static void send_fields(void)
 {
     static const u8 ids[] = { ID_PART, ID_A_HI, ID_A_LO, ID_B_HI, ID_B_LO, ID_MODE, ID_SPLIT_NOTE, ID_SPLIT_VELO,
-                              ID_FX, ID_ON };
-    u8 vals[10] = { focus, cur.a >> 7, cur.a & 0x7F, cur.b >> 7, cur.b & 0x7F, cur.mode, cur.split_note,
-                    cur.split_velo, cur.fx, active };
+                              ID_FX, ID_ARP, ID_ON };
+    u8 vals[11] = { focus, cur.a >> 7, cur.a & 0x7F, cur.b >> 7, cur.b & 0x7F, cur.mode, cur.split_note,
+                    cur.split_velo, cur.fx, cur.arp, active };
     for (u32 i = 0; i < sizeof ids; i++)
         ma_orig_cc_send(0, ids[i], vals[i], FLAG_PANEL);
     a_hi = vals[1]; a_lo = vals[2]; b_hi = vals[3]; b_lo = vals[4];
@@ -688,6 +854,7 @@ static void activate(void)
 static void deactivate(void)
 {
     int n = part_patch[focus];
+    release_direct();
     capture();
     multi_pack(part_buf[focus]);
     active = 0;
@@ -699,6 +866,7 @@ static void deactivate(void)
 int multi_apply(const u8 *patch)
 {
     if (active && !loading) {
+        release_direct();
         active = 0;
         ma_orig_cc_send(0, ID_ON, 0, FLAG_PANEL);
     }
@@ -758,6 +926,14 @@ static void multi_param(int id, int v)
     case ID_MODE: cur.mode = v < N_MODES ? v : N_MODES - 1; break;
     case ID_SPLIT_NOTE: cur.split_note = v & 0x7F; break;
     case ID_SPLIT_VELO: cur.split_velo = v & 0x7F; break;
+    case ID_ARP:
+        if (v > ARP_B)
+            v = ARP_B;
+        if (v != cur.arp) {
+            release_direct();
+            cur.arp = v;
+        }
+        break;
     }
 }
 
@@ -771,7 +947,10 @@ void multi_load_cmd(int n)
         send_fields();              /* ends with Multi, which clears the panel's load pending flag */
         return;
     }
+    release_direct();
     copy(&cur, m, sizeof cur);
+    if (cur.arp > ARP_B)
+        cur.arp = ARP_BOTH;
     ma_cur_seq = n;
     wait_eeprom();
     ma_eeprom_read(0x11942 + n * 16, name, 16);
@@ -783,6 +962,7 @@ void multi_load_cmd(int n)
 
 void multi_init_cmd(void)
 {
+    release_direct();
     set_defaults();
     if (active)
         activate();
@@ -792,7 +972,7 @@ void multi_init_cmd(void)
 void multi_cc_in(int port, const u8 *msg)
 {
     int id = msg[1];
-    if (id >= ID_PART && id <= ID_ON) {
+    if ((id >= ID_PART && id <= ID_ON) || id == ID_ARP) {
         multi_param(id, msg[2]);
         return;
     }

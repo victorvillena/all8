@@ -299,7 +299,12 @@ python3 tools/iron.py build --no-multi firmwares/carbon firmwares/cobalt firmwar
   A, the rest B), **Vel Split** (velocities below **Split Velo** play A, the rest B), **Alternate** (A and B
   take turns).
 - The sequencer menu becomes the **Multi** menu: Multi, Part, Patch A, Patch B, Mode, Split Note, Split Velo,
-  FX. Patch A/B show the patch number and the start of its name.
+  FX, Arp Part. Patch A/B show the patch number and the start of its name.
+- **Arp Part** (Both, A, B) picks the part the arpeggiator plays. With Both it takes every key, as before. With A
+  or B it takes only the keys that the mode sends to that part and plays its notes there, while the other
+  part's keys play normally (in Stack, a key is arpeggiated on one part and held on the other). With Chord
+  Latch on, the other part's keys aren't latched and don't replace the latched chord. Saved with the multi;
+  multis saved before it load as Both. Checked in emulation only.
 - **Multi** (Off/On) turns the multi on or off; **Play** does the same from anywhere, and its LED is lit
   while the multi is on (Play no longer runs the sequencer). The other
   settings can be changed while it is off and take effect when it is turned on. Turning it off keeps the
@@ -325,7 +330,7 @@ python3 tools/iron.py build --no-multi firmwares/carbon firmwares/cobalt firmwar
   or B only restarts that part (and the FX, if it is the FX part). Loading a multi starts from silence.
 - Linked Sequence is gone from the patch menu. Patches still keep the setting, but nothing reads it.
 - A connected editor gets the multi settings as NRPN 37:0–37:9 (0 Part, 1/2 Patch A high/low 7 bits, 3/4 Patch B,
-  5 Mode, 6 Split Note, 7 Split Velo, 8 FX, 9 Multi; value in CC 38), when they change on the panel or with a
+  5 Mode, 6 Split Note, 7 Split Velo, 8 FX, 9 Multi, 12 Arp Part; value in CC 38), when they change on the panel or with a
   multi load, and when it connects. NRPNs 37:x it sends set them. Numbers Carbon 1.1 doesn't use. They go out
   the way the panel answers the app's state request, so other software on that port sees them too. The app
   sending them to the synth is checked on hardware (2026-10-30); the synth sending them, in emulation only. The
@@ -435,8 +440,8 @@ python3 tools/modalapp_patch_macos.py build --out "/Applications/MODALapp Iron.a
   Contour and Osc2 Contour, for every source, and makes `cobalt-import` keep Cobalt's slots on Param B. It needs an
   Iron with destinations 61 and 62 (2026-11-05 or later); with an older one, build with `--no-param-b-mod`.
 - `multi` turns the Carbon editor's Sequencer panel into a Multi panel for Iron's multi mode: one menu
-  each for Multi (Off/On), Part, Patch A, Patch B (000–499), Mode, Split Note, Split Velo and FX, as on the
-  synth's Multi menu. The menus send NRPN 37:0–37:9 and follow the synth's values (panel edits, multi loads,
+  each for Multi (Off/On), Part, Patch A, Patch B (000–499), Mode, Split Note, Split Velo, FX and Arp Part, as on the
+  synth's Multi menu. The menus send NRPN 37:0–37:9 and 37:12 and follow the synth's values (panel edits, multi loads,
   and the state it sends on connecting). It needs an Iron set built by an `iron.py` (formerly `carbon_cobalt.py`) that sends the multi
   over NRPN (see its Multi section); with an older set the menus neither send nor follow anything.
   Also:

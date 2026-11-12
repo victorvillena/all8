@@ -131,19 +131,21 @@ Multi (replaces the sequencer; leave it out with --no-multi). Details in NOTES.m
   A multi puts patch A on slave 1 (voices 0, 2, 4, 6) and patch B on slave 2 (voices 1, 3, 5, 7), with
   a mode (Stack, Note split, Velo split, Alternating) and split points. Multis live in the sequence
   slots (Load/Save/Init Seq become Load/Save/Init Multi); the Seq menu becomes the Multi menu (Multi,
-  Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX). "Multi" (also Play) turns the multi
+  Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX, Arp Part). "Multi" (also Play) turns the multi
   on or off; loading a multi turns it on and loading a patch turns it off. "Part" picks which part the
   edit buffer and the panel's edits address; "FX" picks the part whose FX (one chain on the master,
-  after the mix) are heard. Each part keeps its patch's Voice Mode and Glide on its 4 voices (Unison 8 as
+  after the mix) are heard; "Arp Part" (Both, A, B) gives the arpeggiator one part, leaving the other
+  part's keys to play it directly. Each part keeps its patch's Voice Mode and Glide on its 4 voices (Unison 8 as
   Unison 4), while the master itself stays in Poly.
   master  tools/glue/multi_master.c: hooks on note on/off, the voice mode setter, the parameter
           send to the slaves, the parameter receive from the panel and the patch apply; the
           sequence load, save, init, boot load and linked-sequence calls and the save-patch pack
-          repointed.
-  panel   tools/glue/multi_panel.c: eight new records in the Seq menu; hooks on the encoder, the
+          repointed; for Arp Part, hooks on the arpeggiator's key add and remove, and the key handler's
+          sustain calls repointed.
+  panel   tools/glue/multi_panel.c: nine new records in the Seq menu; hooks on the encoder, the
           value text, the parameter setter and the LED setter; Seq strings renamed to Multi; Play
           turns the multi on or off and its LED shows it; Record (Shift+Play on the 8M) switches Part
-          between A and B; Shift+Play does nothing elsewhere. A connected editor gets and sets the multi settings as NRPN 37:0-37:9 (link IDs 0xD0-0xD9, value in CC 38).
+          between A and B; Shift+Play does nothing elsewhere. A connected editor gets and sets the multi settings as NRPN 37:0-37:9 and 37:12 (link IDs 0xD0-0xD9 and 0xDC, value in CC 38).
 
 The panel boots as IRON8 (8M, 8X on those units) over "Carbon+Cobalt+Argon v1.1", through boot_screen.py, which can
 change that on the built set.
@@ -266,12 +268,13 @@ ARGON_FILTERS = ["Standard", "Standard Notch", "Classic", "Classic Notch", "Ladd
 MAX_FILTER = FIRST_ARGON_FILTER + len(ARGON_FILTERS) - 1                     # 45
 
 # multi: parameter IDs on the panel <-> master link (Part, Patch A hi/lo, Patch B hi/lo, Mode, Split
-# Note, Split Velo, FX, Multi on/off), and the eight menu records (Patch A/B each show their hi/lo pair)
+# Note, Split Velo, FX, Multi on/off), and the nine menu records (Patch A/B each show their hi/lo pair)
 MULTI_IDS = (0xD0, 0xD9)
+MULTI_ARP_ID = 0xDC                        # Arp Part (Both, A, B); 0xDA / 0xDB are ID_TYPE_HI
 NRPN_MULTI = 37                            # NRPN 37:n = multi ID 0xD0 + n, to and from editors; unused by Carbon 1.1
 MULTI_RECORDS = (("Multi", 0xD9, 0, 1), ("Part", 0xD0, 0, 1), ("Patch A", 0xD2, 0, 127),
                  ("Patch B", 0xD4, 0, 127), ("Mode", 0xD5, 0, 3), ("Split Note", 0xD6, 0, 127),
-                 ("Split Velo", 0xD7, 1, 127), ("FX", 0xD8, 0, 1))
+                 ("Split Velo", 0xD7, 1, 127), ("FX", 0xD8, 0, 1), ("Arp Part", MULTI_ARP_ID, 0, 2))
 MULTI_FIRST_RECORD = 267                   # after the 265 stock records and the two Param B records
 MULTI_SLOTS = 99                           # multis 0-98 (N_SLOTS in multi_master.c)
 
@@ -1200,6 +1203,8 @@ class CarbonMaster:
         "multi_cc_send": (0x42AF48, "00b583b0", "ma_orig_cc_send"),      # push {lr} ; sub sp,#0xc
         "multi_cc_in": (0x44027C, "38b50c46", "ma_orig_cc_in"),          # push {r3-r5,lr} ; mov r4,r1
         "multi_apply": (0x440980, "2de9f047", "ma_orig_apply"),          # push.w {r4-r10,lr}
+        "multi_arp_add": (0x4381A8, "f0b583b0", "ma_orig_arp_add"),      # push {r4-r7,lr} ; sub sp,#0xc
+        "multi_arp_remove": (0x436700, "f8b50546", "ma_orig_arp_remove"),   # push {r3-r7,lr} ; mov r5,r0
     }
     LOAD_SEQ = 0x4400C1
     LITERALS = (                           # (literal word, stock function, glue function)
@@ -1211,6 +1216,10 @@ class CarbonMaster:
         (0x43EB98, 0x43E875, "multi_save"),         # save with name -> save
         (0x441FDC, 0x43BCF9, "multi_init_cmd"),     # SysEx 0x1C 01: Init Seq
         (0x43E6BC, 0x42F879, "multi_pack"),         # save patch: pack the edit buffer
+        (0x437888, 0x437795, "multi_arp_unsustain"),   # pedal up: a sustained key leaves the arpeggiator
+        (0x43792C, 0x437795, "multi_arp_unsustain"),   # sustain list full: so does the key it drops
+        (0x4352CC, 0x4378BD, "multi_sustain_add"),  # key handler: key up with the sustain flag set
+        (0x435294, 0x437891, "multi_relatch"),      # key handler: Chord Latch's new chord (sustain off, on)
     )
     EXTERNS = {
         "ma_seq_save": 0x43E875, "ma_seq_init": 0x43BCF9, "ma_send_patch": 0x42F8D5, "ma_pack_edit": 0x42F879,
@@ -1223,6 +1232,8 @@ class CarbonMaster:
         "ma_note_send": 0x42AC85, "ma_mpe_on": 0x42B20D, "ma_mpe_off": 0x426A4D, "ma_sustain": 0x20420689,
         "ma_mpe": 0x204168AA, "ma_lfo": 0x204460F8, "ma_ms": 0x2040A368, "ma_ticks_us": 0x2040E61C,
         "ma_midi_mode": 0x204049BC, "ma_midi_local": 0x2040E628, "ma_midi_ch": 0x2043CF0C,
+        "ma_arp_unsustain": 0x437795, "ma_sustain_add": 0x4378BD, "ma_sustain_set": 0x437891,
+        "ma_latch": 0x20420688, "ma_keys_down": 0x204170C8, "ma_arp_note": 0x436289, "ma_arp_notes": 0x20400208,
     }
     MOD_IDS = (*range(0x58, 0x60), *range(0x64, 0x74), 0xB1, 0xB2)   # mod slot depth/source/dest, status, clear
     DEFAULT_NAME = 0x44D5F0                # "User Seq ": name prefix of a sequence saved without a name
@@ -1628,7 +1639,7 @@ def patch_master_multi(img, at, hooked, convert):
     at += 8 * len(M.HOOKS)
     ids = ({v for v in get(img, M.OFFSET_TO_ID, 0x68) if v} | set(M.MOD_IDS) | set(ID_TYPE_HI)
            | {ID_FREE_RUN, ID_CUTOFF_SCALING})     # these live in bits of other IDs' bytes
-    check(not ids & set(range(MULTI_IDS[0], MULTI_IDS[1] + 1)), "multi IDs collide with patch IDs")
+    check(not ids & {*range(MULTI_IDS[0], MULTI_IDS[1] + 1), MULTI_ARP_ID}, "multi IDs collide with patch IDs")
     check(get(img, M.OFFSET_TO_ID + 0x2C, 1) == b"\x3a", "Arp Status at patch byte 0x2C (OFF_ARP_STATUS)")
     bitmap = bytearray(32)
     for v in ids:
@@ -2694,7 +2705,7 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
     if multi:                                                 # multi ID 0xD0 + n -> 37:n
         s.cmp("r3", MULTI_IDS[0])
         s.bcond("lo", "out-stock")
-        s.cmp("r3", MULTI_IDS[1])
+        s.cmp("r3", MULTI_ARP_ID)                             # 0xDA / 0xDB (ID_TYPE_HI) were taken above
         s.bcond("hi", "out-stock")
         s.push(["r4", "r5"])
         s.movs("r4", NRPN_MULTI)
@@ -2732,8 +2743,11 @@ def patch_panel(panel, cobalt_panel, argon_panel, multi=True):
         s.cmp("r3", NRPN_MULTI)
         s.bcond("ne", "stock")
         s.ldrb("r3", "r0", 5)
+        s.cmp("r3", MULTI_ARP_ID - MULTI_IDS[0])
+        s.bcond("eq", "multi-id")
         s.cmp("r3", MULTI_IDS[1] - MULTI_IDS[0])
         s.bcond("hi", "stock")
+        s.label("multi-id")
         s.h(0x3300 | MULTI_IDS[0])                            # adds r3, #0xD0
         s.b("found")
     s.label("stock")

@@ -7,11 +7,11 @@
  * panel, and hides the sequencer beneath it. The page holds one menu per multi setting, set up as the
  * oscillator section sets up its Core menus (title above, value box below; the header's Linked Seq menu
  * uses the same class in a compact style with its own box colour, which draws black boxes without
- * titles in a panel): Multi, Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX.
+ * titles in a panel): Multi, Part, Patch A, Patch B, Mode, Split Note, Split Velo, FX, Arp Part.
  *
  * Iron exchanges the settings with editors as NRPN 37:0-37:9 (its link IDs 0xD0-0xD9; value in
  * CC 38): 0 Part, 1/2 Patch A high/low 7 bits, 3/4 Patch B, 5 Mode, 6 Split Note, 7 Split Velo, 8 FX,
- * 9 Multi on/off. A menu change is sent with the editor's NRPN sender; NRPNs from the synth reach
+ * 9 Multi on/off, 12 Arp Part (Both, A, B; link ID 0xDC, since 0xDA / 0xDB are taken). A menu change is sent with the editor's NRPN sender; NRPNs from the synth reach
  * multi_midi through the editor's MIDI router and set the menus without sending anything back.
  *
  * The subtab is allocated 0x10 bytes larger (multi_subtab_new) and keeps the page pointer at +0x178,
@@ -82,11 +82,11 @@ extern u8 multi_cache[];                    /* last value of each NRPN 37:n, the
 #define VT_DELETE      1
 #define PANEL_COLOUR   0x21070010           /* the subtab's background */
 #define NRPN_MSB       37
-#define N_VALUES       10
+#define N_VALUES       13                   /* 37:0-37:12; 10 and 11 aren't the multi's */
 #define N_PATCHES      500
 
-enum { V_PART, V_A_HI, V_A_LO, V_B_HI, V_B_LO, V_MODE, V_SPLIT_NOTE, V_SPLIT_VELO, V_FX, V_ON };
-enum { M_ON, M_PART, M_PATCH_A, M_PATCH_B, M_MODE, M_SPLIT_NOTE, M_SPLIT_VELO, M_FX, N_MENUS };
+enum { V_PART, V_A_HI, V_A_LO, V_B_HI, V_B_LO, V_MODE, V_SPLIT_NOTE, V_SPLIT_VELO, V_FX, V_ON, V_ARP = 12 };
+enum { M_ON, M_PART, M_PATCH_A, M_PATCH_B, M_MODE, M_SPLIT_NOTE, M_SPLIT_VELO, M_FX, M_ARP, N_MENUS };
 
 struct page {
     u8 component[COMPONENT_SIZE];
@@ -156,6 +156,11 @@ static int fill_items(void *m, int which)
         add_item(m, 2, "Vel Split");
         add_item(m, 3, "Alternate");
         return 4;
+    case M_ARP:
+        add_item(m, 0, "Both");
+        add_item(m, 1, "A");
+        add_item(m, 2, "B");
+        return 3;
     case M_SPLIT_NOTE:
         for (int n = 0; n < 128; n++) {
             static const char names[] = "C C#D D#E F F#G G#A A#B ";
@@ -186,6 +191,7 @@ static const char *title(int which)
     case M_MODE: return "Mode";
     case M_SPLIT_NOTE: return "Split Note";
     case M_SPLIT_VELO: return "Split Velo";
+    case M_ARP: return "Arp Part";
     default: return "FX";
     }
 }
@@ -201,6 +207,7 @@ static int value_of_menu(int which)
     case M_MODE: return V_MODE;
     case M_SPLIT_NOTE: return V_SPLIT_NOTE;
     case M_SPLIT_VELO: return V_SPLIT_VELO;
+    case M_ARP: return V_ARP;
     default: return V_FX;
     }
 }
@@ -261,7 +268,7 @@ static void page_paint(void *page, void *g)
     fill_all(g, find_colour(page, PANEL_COLOUR, 0));
 }
 
-/* eight menus in a row, sized like the oscillator section's Core menus */
+/* the menus in a row, sized like the oscillator section's Core menus */
 static void page_resized(void *page)
 {
     struct page *p = page;
@@ -397,7 +404,7 @@ void multi_midi(void *editor, void *message)
         p->nrpn_msb = (u8)value;
     } else if (cc == 98) {
         p->nrpn_lsb = (u8)value;
-    } else if (cc == 38 && p->nrpn_msb == NRPN_MSB && p->nrpn_lsb < N_VALUES) {
+    } else if (cc == 38 && p->nrpn_msb == NRPN_MSB && (p->nrpn_lsb <= V_ON || p->nrpn_lsb == V_ARP)) {
         int v = p->nrpn_lsb;
         p->val[v] = (u8)value;
         for (int i = 0; i < N_VALUES; i++)
