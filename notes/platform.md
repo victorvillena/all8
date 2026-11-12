@@ -119,7 +119,7 @@ rev 3.0.6; elektronauts thread 103786, post 788) show three Atmel **ATSAMV70Q20*
 **Iron's images** (approximate: the tool's `check()` calls fail the build when a region overflows).
 - Slave flash, in order: Cobalt's algorithms 0x470000, their tables 0x493000, the Cobalt glue 0x4A1000, Cobalt's
   filter engine 0x4A4000, the Argon glue, Argon's copied code and data 0x4AA000–0x4F5A00, then the OscMod glue and
-  the Argon filter glue with its tables. 814 bytes are left below 0x500000. The stock SVF engine's room,
+  the Argon filter glue with its tables. 798 bytes are left below 0x500000. The stock SVF engine's room,
   0x423558–0x424118, holds the block function's glue (`block_glue.c`), with 572 bytes left.
 - Slave RAM: stock `.bss` and stack end at 0x20431AA8; the audio DMA buffer is at 0x2045F000. Everything between
   is in use (table in "Argon Spread on Iron"), apart from gaps of about 2.5 KB at 0x2043E9C0 and 0.8 KB at

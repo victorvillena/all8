@@ -20,8 +20,9 @@
  * or off leaves the arpeggiator's status as it was.
  *
  * While a multi is active, the edit buffer holds the part chosen by "Part" (A or B). Edits to patch
- * parameters reach only that part's slave (multi_cc_send); master-level settings such as the
- * arpeggiator follow the edit buffer, so they come from the part being edited.
+ * parameters reach only that part's slave (multi_cc_send); master-level settings such as Voice Width
+ * follow the edit buffer, so they come from the part being edited. The FX and the arpeggiator's
+ * settings don't (below).
  *
  * The FX run on the master, on the mix of both slaves, and are computed from the edit buffer's FX
  * bytes (FX Clock Sync +0x29, FX Mode and the three FX +0x3A-+0x4F). So is Patch Gain (+0x39), the
@@ -42,10 +43,16 @@
  * or skips the envelope itself when a note arrives on a held voice. The master's part is to send a
  * note off first when Glide is off, which is what makes Mono and Unison retrigger then.
  *
+ * The arpeggiator's settings (Status, Octave, Direction, Division, Swing, Gate) are handled the same
+ * way: the edit buffer's arp bytes always hold those of the arp part, Arp Part's part (A for Both),
+ * whichever part is being edited, so switching Part leaves the arpeggiator alone and its menu edits
+ * the arp part. capture() keeps them in that part's part_buf and multi_pack puts the edited part's own
+ * back. Changing Arp Part, or the arp part's patch, loads that part's settings, Status included.
+ *
  * Switching Part, or changing a part's patch, must not cut the sound. Stock patch apply releases
  * every voice and resets the FX, so those changes use soft_apply instead: it runs the setters only
- * for the patch bytes that differ, leaves the FX bytes alone, and turns the arpeggiator on or off
- * without the voice release the Arp Status setter does. Loading a multi still uses patch apply.
+ * for the patch bytes that differ and leaves the FX and arp bytes alone, so Part switches don't touch the
+ * arpeggiator. Loading a multi still uses patch apply.
  *
  * "Arp" picks what the arpeggiator plays: Both (the stock behaviour: its notes are routed like keys), A or
  * B. With A or B only the keys that the mode routes to that part reach the arpeggiator, and its notes play
@@ -139,7 +146,6 @@ extern void ma_setter(int id, int val, int direct);            /* 0x43014C */
 extern void ma_fx_reset(void);                                 /* 0x426B24: all three FX off */
 extern void ma_mod_reset(void);                                /* 0x43BFFC: clear the 8 mod slots */
 extern int  ma_mod_add(int src, int dest, int depth, int x, int y);   /* 0x42DDC4 */
-extern void ma_arp_param(int id, int val);                     /* 0x437E6C: arp engine side of the arp setters */
 extern void ma_eeprom_read(u32 addr, void *buf, u32 len);      /* 0x412FA4 */
 extern int  ma_name_msg(int bank, int slot, u8 *out, const u8 *name, int is_patch);   /* 0x42A9A4 */
 extern void ma_sysex_send(const u8 *msg, int len, int flags);  /* 0x42D940 */
@@ -193,6 +199,12 @@ static const u8 fx_off[N_FX] = { 0x29, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F,
                                  0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F };
 static const u8 fx_id[N_FX] = { 0x37, 0x77, 0x29, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
                                 0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91, 0x92, 0x93, 0x94 };
+
+/* the arpeggiator's patch bytes (Status, Octave, Direction, Division, Swing, Gate) and their IDs; the arp
+ * engine 0x437E6C stores each in the edit buffer */
+#define N_ARP 6
+static const u8 arp_off[N_ARP] = { OFF_ARP_STATUS, 0x2D, 0x2E, 0x2F, 0x30, 0x5C };
+static const u8 arp_id[N_ARP] = { ID_ARP_STATUS, 0x3B, 0x3C, 0x3D, 0x4E, 0x35 };
 
 static struct multi cur;
 static u8 active, focus, alt_next, loading, a_hi, a_lo, b_hi, b_lo;
@@ -711,12 +723,21 @@ static void wait_eeprom(void)
 
 /* ---- FX ---- */
 
-/* keep the FX part's edits: copy the edit buffer's FX bytes to its part_buf */
+/* the part whose arpeggiator settings are used: Arp Part's, A for Both */
+static int arp_src(void)
+{
+    return cur.arp == ARP_B;
+}
+
+/* keep the FX part's and the arp part's edits: copy the edit buffer's FX and arp bytes to their part_buf */
 static void capture(void)
 {
-    if (active)
-        for (int i = 0; i < N_FX; i++)
-            part_buf[cur.fx][fx_off[i]] = ma_edit[fx_off[i]] & 0x7F;
+    if (!active)
+        return;
+    for (int i = 0; i < N_FX; i++)
+        part_buf[cur.fx][fx_off[i]] = ma_edit[fx_off[i]] & 0x7F;
+    for (int i = 0; i < N_ARP; i++)
+        part_buf[arp_src()][arp_off[i]] = ma_edit[arp_off[i]] & 0x7F;
 }
 
 /* run the FX from src's FX bytes, the way patch apply sets them up */
@@ -733,18 +754,22 @@ static void fx_to_panel(void)
         ma_orig_cc_send(0, fx_id[i], ma_edit[fx_off[i]] & 0x7F, FLAG_PANEL);
 }
 
-/* "save patch" packs the edit buffer: give it the edited part's own FX */
+/* "save patch" packs the edit buffer: give it the edited part's own FX and arp settings */
 void multi_pack(u8 *out)
 {
-    u8 own[N_FX];
-    int swap = active && focus != cur.fx;
-    if (swap)
-        for (int i = 0; i < N_FX; i++)
-            own[i] = part_buf[focus][fx_off[i]];
+    u8 own_fx[N_FX], own_arp[N_ARP];
+    int swap_fx = active && focus != cur.fx, swap_arp = active && focus != arp_src();
+    for (int i = 0; i < N_FX; i++)
+        own_fx[i] = part_buf[focus][fx_off[i]];
+    for (int i = 0; i < N_ARP; i++)
+        own_arp[i] = part_buf[focus][arp_off[i]];
     ma_pack_edit(out);
-    if (swap)
+    if (swap_fx)
         for (int i = 0; i < N_FX; i++)
-            out[fx_off[i]] = own[i];
+            out[fx_off[i]] = own_fx[i];
+    if (swap_arp)
+        for (int i = 0; i < N_ARP; i++)
+            out[arp_off[i]] = own_arp[i];
 }
 
 static int is_fx(int off)
@@ -752,17 +777,41 @@ static int is_fx(int off)
     return off == 0x29 || (off >= 0x39 && off <= 0x4F);
 }
 
-/* patch apply without its voice release, FX reset and arp release: only changed bytes, FX untouched */
+static int is_arp(int off)
+{
+    for (int i = 0; i < N_ARP; i++)
+        if (off == arp_off[i])
+            return 1;
+    return 0;
+}
+
+/* the arpeggiator takes src's settings. A change of Arp Status goes through its setter, which releases
+ * the key and arp voices as pressing Arp does: with the arp on, a key up sends no note off. */
+static void arp_load(const u8 *src)
+{
+    for (int i = 0; i < N_ARP; i++) {
+        int id = arp_id[i], v = src[arp_off[i]] & 0x7F;
+        if ((ma_edit[arp_off[i]] & 0x7F) != v && !(ma_apply_masked && !ma_apply_mask[id]))
+            ma_setter(id, v, 1);
+    }
+}
+
+static void arp_to_panel(void)
+{
+    for (int i = 0; i < N_ARP; i++)
+        ma_orig_cc_send(0, arp_id[i], ma_edit[arp_off[i]] & 0x7F, FLAG_PANEL);
+}
+
+/* patch apply without its voice release, FX reset and arp release: only changed bytes, FX and arp
+ * settings untouched */
 static void soft_apply(const u8 *rec)
 {
     for (int off = 0; off < 0x68; off++) {
         int id = ma_offset_ids[off], v = rec[off] & 0x7F;
-        if (!id || is_fx(off) || (ma_edit[off] & 0x7F) == v || (ma_apply_masked && !ma_apply_mask[id]))
+        if (!id || is_fx(off) || is_arp(off) || (ma_edit[off] & 0x7F) == v ||
+            (ma_apply_masked && !ma_apply_mask[id]))
             continue;
-        if (id == ID_ARP_STATUS)
-            ma_arp_param(id, v);
-        else
-            ma_setter(id, v, 1);
+        ma_setter(id, v, 1);
     }
     int mods = 0;
     for (int i = MOD_SLOTS; i < MOD_SLOTS + 24; i++)
@@ -777,7 +826,7 @@ static void soft_apply(const u8 *rec)
     }
 }
 
-/* show part p (in the edit buffer) on the panel, with the FX that are heard */
+/* show part p (in the edit buffer) on the panel, with the FX and the arp settings in use */
 static void show_part(int p)
 {
     u8 msg[48], shown[128];
@@ -789,6 +838,8 @@ static void show_part(int p)
     copy(shown, part_buf[p], sizeof shown);
     for (int i = 0; i < N_FX; i++)
         shown[fx_off[i]] = ma_edit[fx_off[i]] & 0x7F;
+    for (int i = 0; i < N_ARP; i++)
+        shown[arp_off[i]] = ma_edit[arp_off[i]] & 0x7F;
     ma_send_patch(shown, bank, slot, FLAG_PANEL);
     ma_sysex_send(msg, ma_name_msg(bank, slot, msg, part_name[p], 1), FLAG_PANEL);
 }
@@ -796,8 +847,7 @@ static void show_part(int p)
 /* full: patch apply (loading a multi); otherwise soft_apply, so the other part keeps sounding */
 static void load_part(int p, int n, int full)
 {
-    if (p != cur.fx)
-        capture();
+    capture();                      /* the other parts' edits; p's own are replaced below */
     wait_eeprom();
     ma_eeprom_read((u32)n << 7, part_buf[p], 128);
     ma_eeprom_read((u32)(n + 4000) << 4, part_name[p], 16);
@@ -807,12 +857,19 @@ static void load_part(int p, int n, int full)
     part_patch[p] = n;
     set_part_mode(p, part_buf[p][1]);
     ma_send_patch(part_buf[p], n / 100, n % 100, p ? FLAG_SLAVE2 : FLAG_SLAVE1);
+    if (p == arp_src() && keep_arp >= 0)
+        part_buf[p][OFF_ARP_STATUS] = keep_arp;
     if (p == focus) {
         if (full) {
-            if (keep_arp >= 0)
-                part_buf[p][OFF_ARP_STATUS] = keep_arp;
+            /* the arp settings of the other part, if they are the ones in use, are in the edit buffer
+               already (activate loads that part first): apply them with this one */
+            u8 rec[128];
+            copy(rec, part_buf[p], sizeof rec);
+            if (p != arp_src())
+                for (int i = 0; i < N_ARP; i++)
+                    rec[arp_off[i]] = ma_edit[arp_off[i]] & 0x7F;
             loading = 1;
-            ma_orig_apply(part_buf[p]);
+            ma_orig_apply(rec);
             loading = 0;
             if (cur.fx != p)
                 fx_load(part_buf[cur.fx]);
@@ -820,11 +877,19 @@ static void load_part(int p, int n, int full)
             soft_apply(part_buf[p]);
             if (cur.fx == p)
                 fx_load(part_buf[p]);
+            if (arp_src() == p)
+                arp_load(part_buf[p]);
         }
         show_part(p);
-    } else if (p == cur.fx) {
+        return;
+    }
+    if (p == cur.fx) {
         fx_load(part_buf[p]);
         fx_to_panel();
+    }
+    if (p == arp_src()) {
+        arp_load(part_buf[p]);
+        arp_to_panel();
     }
 }
 
@@ -850,13 +915,15 @@ static void activate(void)
     load_part(focus, focus ? cur.b : cur.a, 1);
 }
 
-/* back to one patch: the part being edited, with its own FX, on both slaves */
+/* back to one patch: the part being edited, with its own FX and arp settings, on both slaves; the
+ * Arp Status stays as it is */
 static void deactivate(void)
 {
     int n = part_patch[focus];
     release_direct();
     capture();
     multi_pack(part_buf[focus]);
+    part_buf[focus][OFF_ARP_STATUS] = ma_edit[OFF_ARP_STATUS] & 0x7F;
     active = 0;
     ma_orig_apply(part_buf[focus]);
     ma_send_patch(part_buf[focus], n / 100, n % 100, FLAG_SLAVE1 | FLAG_SLAVE2);
@@ -930,8 +997,14 @@ static void multi_param(int id, int v)
         if (v > ARP_B)
             v = ARP_B;
         if (v != cur.arp) {
+            int old = arp_src();
             release_direct();
+            capture();
             cur.arp = v;
+            if (active && arp_src() != old) {       /* the arpeggiator takes its new part's settings */
+                arp_load(part_buf[arp_src()]);
+                arp_to_panel();
+            }
         }
         break;
     }

@@ -293,7 +293,7 @@ voice:
 | 0x20412F34 (XMod with modulation), 0x20410BA8 (XCore 5's contour), 0x2042CDA4 (osc 2's buffer), 0x2042F530 / 0x2042F730 (the level gains), 0x2042C9A4 (osc 1's render) | each voice body, before it reads them | left as the last voice that ran left them. The only literals pointing at them are in the block function |
 
 The increment 0x2040003C[v] is read as the loop would read it. A note on zeroes the phase (0x410F88) unless Free Run
-is on (see "Free Run on the slave's second note-on" in `patch-storage.md`: one note-on path still reads +0x02).
+is on (see "Free Run on the slave's two note-on paths" in `patch-storage.md`).
 
 **Cost.** `om_block` fills `om_skip` only when fewer than four envelopes are open: with all four open it costs a
 compare. Skipping fewer voices than it could is always safe, so a voice kept waiting in a four-voice block runs its
@@ -435,7 +435,7 @@ exponent of 0 or more gives the top (1, or 0.990062 for a gain), so Inf and NaN 
   a 12-case subset fail, by up to 1.25e-6, and the 6 XCore 2 cases pass.
 - *Not exercised:* Inf or NaN in a Level or in XMod, and XCore 1's unordered compare. They are written as the body
   has them.
-- *Flash:* the glue is 2436 bytes in the stock SVF's 3008. Left: 572 bytes there and **814 bytes** at the end of the
+- *Flash:* the glue is 2436 bytes in the stock SVF's 3008. Left: 572 bytes there and **798 bytes** at the end of the
   part. The stock body is dead code now and could be reused: roughly 0x41EFC8–0x41F206, 0x41F2A0–0x41F4E8,
   0x41F560–0x41F648 and 0x41F6A4–0x41FA38, about 2.3 KB in four pieces. The literal pools between them are still
   read by the code that runs (the passes' heads, the tail, osc 1's pass), and the ranges haven't been checked

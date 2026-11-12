@@ -34,7 +34,7 @@
  * the plain XCore mode, so Carbon's combine stage is unchanged.
  *
  * Free Run is bit 6 of +0x65 in patches (patch +0x02 holds the Argon filters' Distortion, ID 0xC1):
- * this file keeps it in ar_free_run, from ID 0xC3 and from XCore's byte, for the note-on test.
+ * this file keeps it in ar_free_run, from ID 0xC3 and from XCore's byte, for the note-on tests.
  *
  * Spread is patch +0x63 in records. The slave's own copy keeps Cutoff Scaling there, so ID 0xC2 lands in
  * ar_spread (read by oscmod_glue.c, which runs the second instances). With co_sub set, the osc 2 extras
@@ -110,7 +110,7 @@ static volatile uint8_t hi;               /* bit 0: osc 1 type bit 7, bit 1: osc
 static volatile int16_t built[2];         /* bank * 64 + WavMod in the tables, -1 none */
 static volatile uint8_t ready[2];
 static volatile uint32_t magic;
-extern volatile uint8_t ar_free_run;      /* read by the note-on test (0x41ED8C) instead of +0x02, and by Cobalt's glue */
+extern volatile uint8_t ar_free_run;      /* read by the note-on tests (0x41EAB6, 0x41ED8C) instead of +0x02, and by Cobalt's glue */
 volatile uint8_t ar_spread;               /* Spread 0..127 */
 volatile uint8_t ar_tune_mode;            /* Osc2 Tune Mode: 0 Semitones, 1 Ratios (read by oscmod_glue.c) */
 #define N_INST       (2 * N_VOICES)       /* [voice]: first instance, [voice + N_VOICES]: Spread's second */

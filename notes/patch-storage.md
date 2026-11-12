@@ -164,12 +164,15 @@ This means Spread needs another home in those two copies (a glue variable on the
 layout bit, so Distortion 1 with Free Run off survives a save. A patch saved by an Iron older than the layout
 bit with those values still loads as Free Run on, Distortion 0.
 
-**Free Run on the slave's second note-on: not fixed.** The slave has two note-on paths that reset the
-oscillator phases unless Free Run is on. 0x41ED84 (a free voice) reads `ar_free_run` through the stub at 0x41ED8C.
-0x41E9C4 (a note taking a voice whose amp envelope hasn't finished, through the steal fade) still reads +0x02 at
-0x41EAB6, which is Distortion in Iron's layout. So on that path the phases reset whatever Free Run says when
-Distortion is 0, and never reset when it isn't. Found in emulation (a note on a voice that had just gone silent
-reset its phases with Free Run on); not checked on hardware.
+**Free Run on the slave's two note-on paths.** Every note-on enters 0x41E9C4. A voice whose amp envelope is
+idle (state 0: free, or gone silent) starts there: it loads Free Run at 0x41EAB6 (`ldrb r5,[r5,#2]`, r5 = the
+patch copy) and resets the oscillator phases at 0x41EAE2 if it is 0. A voice still sounding goes into the steal
+fade (state 1) instead, and the note starts afterwards in 0x41ED84, which tests Free Run at 0x41ED8C. Both loads
+read +0x02, Distortion in Iron's layout, so both are `bl`s to stubs reading `ar_free_run` (`stub_free_run`, and
+`stub_free_run_idle`, which also does the `add r2,r0` it replaces). Checked in emulation through patch receive
+and through a link edit of 0xC3, Free Run off/on × Distortion 0/50, on a note to an idle voice, a stolen one and
+one gone silent: the phase reset follows Free Run alone. Without the second stub 8 of the 24 cases go wrong
+(every note on an idle voice follows Distortion). Not checked on hardware.
 
 **Limits.** Going back to an older Iron or stock Carbon, a patch saved here loses Cutoff Scaling (they read
 +0x63), and a stock Carbon would read Spread as Cutoff Scaling. +0x63 is Spread now (ID 0xC2 in the three offset →

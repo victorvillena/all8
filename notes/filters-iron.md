@@ -177,8 +177,9 @@ gives every branch Carbon's true 96 kHz sample. A test-only switch (`AF_ARGON_IN
 **Free Run and Distortion.**
 - *Slave.*
   - `ar_setter` (argon_glue.c): 0xC1 stores +0x02; 0xC3 and XCore's bit 6 set `ar_free_run`.
-  - The note-on test 0x41ED8C (`ldrb r3,[r4,#2] ; cmp r3,#0`) becomes a `bl` to a stub reading
-    `ar_free_run`.
+  - Both note-on loads of +0x02 become `bl`s to stubs reading `ar_free_run`: 0x41EAB6 (`ldrb r5,[r5,#2]`, a note
+    on an idle voice) and 0x41ED8C (`ldrb r3,[r4,#2] ; cmp r3,#0`, after a steal fade). See `patch-storage.md`,
+    "Free Run on the slave's two note-on paths".
   - The offset → ID table maps +0x02 to 0xC1.
 - *Master.*
   - Setter table: 0xC1 → stub storing +0x02. 0xC3 → stub setting or clearing +0x65 bit 6 (it was

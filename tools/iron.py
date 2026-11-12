@@ -433,6 +433,8 @@ class CarbonSlave:
     RELEASE = 0x41EBC4                     # release(voice): does nothing in states 1 and 5
     COBALT_SUB = 0x2043F3C0                # Cobalt's second instances: 4 x 0x290 state, 4 x 0x80 history
     FREE_RUN_TEST = 0x41ED8C               # note-on 0x41ED84: ldrb r3,[r4,#2] ; cmp r3,#0 (Free Run off: reset phases)
+    FREE_RUN_IDLE = 0x41EAB6               # note-on 0x41E9C4, idle voice: ldrb r5,[r5,#2] ; add r2,r0 (r5 = PATCH,
+    FREE_RUN_IDLE_BASE = 0x41EA3E          # loaded here: ldr r5,=PATCH); r5 tested at 0x41EAE2 (cmp r5,#0)
     # mod engine: per-destination tables (59 entries, destinations 0-58)
     MOD_PAIRS = 0x44B5A8                   # allowed (source, destination): word [src + 12 * dst]
     MOD_FLAGS = 0x44B444                   # word per destination; bit 1: computed per voice (filter, osc ...)
@@ -1036,6 +1038,20 @@ def patch_slave(carbon, cobalt, argon):
     put(img, stub_at, stub)
     put(img, C.FREE_RUN_TEST, thumb.enc_bl(C.FREE_RUN_TEST, stub_at))   # the function saved lr on entry
     syms["stub_free_run"] = stub_at
+    # a note on an idle voice starts in 0x41E9C4, which keeps Free Run in r5 until its reset test at 0x41EAE2
+    expect(img, C.FREE_RUN_IDLE, "ad780244", "idle-voice note-on Free Run load")
+    expect(img, C.FREE_RUN_IDLE_BASE, "504d", "idle-voice note-on: ldr r5, =PATCH")
+    check(u32(img, ((C.FREE_RUN_IDLE_BASE + 4) & ~3) + 0x140) == C.PATCH, "idle-voice note-on: r5 = the patch copy")
+    stub_at = (stub_at + len(stub) + 15) & ~15
+    s = Asm(stub_at)
+    s.h(0x4402)                                                      # add r2, r0 (the instruction replaced)
+    s.mov32("r5", syms["ar_free_run"])
+    s.ldrb("r5", "r5", 0)
+    s.bx("lr")
+    stub = s.assemble()
+    put(img, stub_at, stub)
+    put(img, C.FREE_RUN_IDLE, thumb.enc_bl(C.FREE_RUN_IDLE, stub_at))   # lr saved on entry, free until 0x41EAC2
+    syms["stub_free_run_idle"] = stub_at
     check(img[C.OFFSET_TO_ID + OFF_DIST - BASE] == ID_FREE_RUN, "slave offset -> ID table: +0x02")
     img[C.OFFSET_TO_ID + OFF_DIST - BASE] = ID_DIST
     # Cutoff Scaling comes with the LFO Syncs' byte in patches (ar_setter), and as ID 0xC5 from edits; +0x63 is
@@ -1227,7 +1243,7 @@ class CarbonMaster:
         "ma_eeprom_busy": 0x2041FCA0, "ma_voices": 0x2043CF10, "ma_voice_mode": 0x20403384,
         "ma_cur_bank": 0x20408E30, "ma_cur_slot": 0x20408E49, "ma_cur_seq": 0x20408E5D, "ma_cur_name": 0x20408E38,
         "ma_seq_flash": 0x49C000, "ma_edit": 0x2043B9E4, "ma_setter": 0x43014D, "ma_fx_reset": 0x426B25,
-        "ma_mod_reset": 0x43BFFD, "ma_mod_add": 0x42DDC5, "ma_arp_param": 0x437E6D, "ma_offset_ids": 0x452EE8,
+        "ma_mod_reset": 0x43BFFD, "ma_mod_add": 0x42DDC5, "ma_offset_ids": 0x452EE8,
         "ma_apply_mask": 0x4531E8, "ma_apply_masked": 0x20417C60,
         "ma_note_send": 0x42AC85, "ma_mpe_on": 0x42B20D, "ma_mpe_off": 0x426A4D, "ma_sustain": 0x20420689,
         "ma_mpe": 0x204168AA, "ma_lfo": 0x204460F8, "ma_ms": 0x2040A368, "ma_ticks_us": 0x2040E61C,

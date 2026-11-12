@@ -97,17 +97,27 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
   activation as a multi load (both parts with stock apply). Off packs the edited part with its own FX
   (multi_pack), runs stock apply on it and sends it to both slaves (0x42F8D4 flags 3) and the panel. A
   multi load sends 0xD9 = 1 to the panel with the other fields; a patch apply that ends the multi sends
-  0xD9 = 0. On keeps the Arp Status: the glue writes the edit buffer's byte 0x2C (ID 0x3A) into the edited
-  part's record before stock apply, so a patch with the arp on doesn't start it (Load Multi still takes the
-  patches' own). Off needs nothing: it reapplies the packed edit buffer, whose Arp Status is the current one.
+  0xD9 = 0. On keeps the Arp Status: the glue writes the edit buffer's byte 0x2C (ID 0x3A) into the arp
+  part's record before it is applied, so a patch with the arp on doesn't start it (Load Multi still takes the
+  patches' own). Off applies the edited part with its own arp settings but the current Arp Status.
 - Part switch and patch changes without a cut: stock apply 0x440980 starts with 0x42C0BC (releases every
   voice), the mod reset 0x43BFFC and the FX reset 0x426B24, and its Arp Status setter (ID 0x3A) calls
   0x42C77C(1,1,1,0), which releases keyboard/MIDI voices; turning a latched arp off runs 0x4377CC, which
   calls 0x42C0BC. The other patch setters (direct path, flag 1) only update master state and send nothing.
   soft_apply runs setter(id, val, 1) for the bytes that differ, in offset order and with apply's
-  0x20417C60/0x4531E8 mask. It skips the FX bytes, calls the arp engine 0x437E6C directly for Arp Status,
-  and re-adds the mod slots (0x43BFFC, then 0x42DDC4 per slot) only when they differ. In emulation it leaves
-  the edit buffer exactly as stock apply does outside the FX bytes. Loading a multi still uses stock apply.
+  0x20417C60/0x4531E8 mask. It skips the FX and arp bytes and re-adds the mod slots (0x43BFFC, then 0x42DDC4
+  per slot) only when they differ. In emulation it leaves the edit buffer exactly as stock apply does outside
+  those bytes. Loading a multi still uses stock apply.
+- Arp settings: Status, Octave, Direction, Division, Swing (+0x2C–+0x30, IDs 0x3A–0x3D, 0x4E) and Gate (+0x5C,
+  0x35). The arp engine 0x437E6C stores each in the edit buffer. They are handled like the FX bytes: the edit
+  buffer always holds the arp part's (Arp Part's part, A for Both), the glue copies them to that part's buffer
+  before replacing them, show_part shows them, and multi_pack puts the edited part's own back. Part switches
+  don't touch them. Changing Arp Part, or the arp part's patch, sets them from that part through setter(id,
+  val, 1). For Arp Status that is the stock case 0x430CB0: with [0x20420573] set it releases key, arp and
+  sequencer voices (0x42C77C(1,1,1,0)), runs the arp engine, then with the value ≤ 0x3E and the sustain flag
+  set calls 0x4377CC. The release is needed: with Arp Status on, a key up sends no note off, so a key held
+  across the arp turning on would stay sounding. The arp engine alone (what soft_apply used to call on Part
+  switches) skips it.
 - Arp Part (Both, A, B): which part the arpeggiator plays. Both is stock: the arpeggiator takes every key and
   its notes are routed like keys. With A or B, only the keys the mode routes to that part reach the
   arpeggiator, its notes play on that part wherever the mode would send them (octaves across the split
@@ -127,7 +137,8 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
     down with none held (0x204170C8), by sustain off then on. Here the other part's keys end at key up, don't
     drop the chord, and don't count as held when one of the arpeggiator's keys starts a new chord. A real
     pedal sustains the other part's keys as usual.
-  - Changing Arp Part ends the directly played keys and the arpeggiator's sounding notes first.
+  - Changing Arp Part ends the directly played keys and the arpeggiator's sounding notes first, then loads
+    the new arp part's settings (above).
   - Limit: the other part's keys aren't sent to MIDI out while Arp Status is on (stock sends keys there only
     with it off; the arpeggiator's notes go out as before).
   - Checked in emulation only (`local_tools/tarp*.py`: the real key handler and arpeggiator tick on the
@@ -137,6 +148,11 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
     setting changes leave no note sounding; the stored byte and old multis; on the panel the record, encoder,
     value text and a value from the master. Not run: the NRPN stubs for 37:12, and the app's menu (the app
     builds). **Not yet tried on hardware.**
+  - Arp settings (`local_tools/tarp_params.py`, emulation): Part switches keep them and the panel is shown
+    them, edits go to the arp part, Arp Part changes, a patch change of either part, the save-patch pack and
+    Multi off; the build before it (22ba5a5) fails 15 of the 16 checks. `tarp_stress.py` with OPT=P (Part
+    switches mid-play, Arp Part Both / A / B): 0 of 96 runs with Arp Status changed or notes left sounding,
+    where 22ba5a5 fails nearly all of them.
 - The FX run on the master only. The slaves render voices; the master's audio block 0x42876C mixes the 8
   voice streams (128 floats each from 0x2045B800; the first four average to one side and the last four to
   the other, blended by Voice Width +0x5E), then runs the three FX slots (types 0x20400705–707, one state
@@ -245,6 +261,7 @@ Linked Sequence) sits at 0x44BA14. Group titles: 0x447FDC + 25·group (Seq is gr
 - Limits: Unison 8 plays 4 voices, Stack 4 one note at a time, and polychain voices 8–15 stay unused. A Mono
   part isn't centred as stock Mono is: like any part it sits on its slave's side as far as Voice Width says.
   Patch Gain keeps Poly's curve. Both are single settings on the mix. Multi mode Stack sends two copies of a
-  note to MIDI out, as before. Master-level settings other than the FX and Patch Gain (the arp's own parameters, Voice Width, …) follow the edit
-  buffer, so they come from the part chosen by Part, whichever part Arp Part names. The sequencer engine is still there without a menu; at boot it is initialised instead of loaded.
+  note to MIDI out, as before. Master-level settings other than the FX, Patch Gain and the arp settings (Voice
+  Width, …) follow the edit buffer, so they come from the part chosen by Part. The sequencer engine is still
+  there without a menu; at boot it is initialised instead of loaded.
   Part edits live in RAM until saved with Save Patch.

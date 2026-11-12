@@ -27,7 +27,7 @@ its slave had the most free RAM to host Argon.
 What limits further work on this base:
 - **Slave CPU.** The audio task has to finish inside one block, and stock Carbon already takes more than 2/3 of
   it (`notes/slave-cpu.md`).
-- **Slave flash.** Argon's code and tables nearly fill the 1 MB part: 814 bytes are left at its end, 572 in the stock SVF
+- **Slave flash.** Argon's code and tables nearly fill the 1 MB part: 798 bytes are left at its end, 572 in the stock SVF
   engine's room, and about 2.3 KB of dead code in the block function (`notes/slave-cpu.md`, "The block function's loops, rebuilt").
 - **Master.** About 12 KB of flash is left, and its 16-byte `MOD_RAM` is full (`notes/platform.md`, "Memory budget").
 

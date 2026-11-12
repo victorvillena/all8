@@ -305,6 +305,12 @@ python3 tools/iron.py build --no-multi firmwares/carbon firmwares/cobalt firmwar
   part's keys play normally (in Stack, a key is arpeggiated on one part and held on the other). With Chord
   Latch on, the other part's keys aren't latched and don't replace the latched chord. Saved with the multi;
   multis saved before it load as Both. Checked in emulation only.
+- The arpeggiator's settings (Arp on/off, Octave, Direction, Division, Swing, Gate) come from the Arp Part's
+  patch, or from part A with Both, and switching Part doesn't change them. The arp menu always shows and
+  edits the settings in use, whichever part is selected; they belong to that patch, so select it to save
+  them. Saving the other part keeps its own. Changing Arp Part, or that part's patch, takes the new patch's
+  settings, Arp on/off included (switching the arp on or off this way cuts held notes, as the Arp button
+  does).
 - **Multi** (Off/On) turns the multi on or off; **Play** does the same from anywhere, and its LED is lit
   while the multi is on (Play no longer runs the sequencer). The other
   settings can be changed while it is off and take effect when it is turned on. Turning it off keeps the
@@ -324,9 +330,9 @@ python3 tools/iron.py build --no-multi firmwares/carbon firmwares/cobalt firmwar
 - Load Seq, Save Seq and Init Seq become **Load Multi**, **Save Multi** and **Init Multi** (multis 0–98, stored
   in the sequence slots). Old sequences load as the default multi (patches 000 and 001, Stack).
 - Loading a multi turns Multi on. Loading any patch turns it off and returns to the normal 8-voice mode.
-- While a multi plays, the patches' Voice Mode is ignored, and the arpeggiator and other master-level
-  settings (Voice Width among them) come from the part selected by Part.
-- Switching Part doesn't cut the sound: held notes keep playing and the FX keep running. Changing Patch A
+- While a multi plays, the master-level settings other than the FX and the arpeggiator (Voice Width among
+  them) come from the part selected by Part.
+- Switching Part doesn't cut the sound: held notes keep playing and the FX and the arpeggiator keep running. Changing Patch A
   or B only restarts that part (and the FX, if it is the FX part). Loading a multi starts from silence.
 - Linked Sequence is gone from the patch menu. Patches still keep the setting, but nothing reads it.
 - A connected editor gets the multi settings as NRPN 37:0–37:9 (0 Part, 1/2 Patch A high/low 7 bits, 3/4 Patch B,
