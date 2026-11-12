@@ -1241,6 +1241,7 @@ class CarbonMaster:
         "ma_seq_save": 0x43E875, "ma_seq_init": 0x43BCF9, "ma_send_patch": 0x42F8D5, "ma_pack_edit": 0x42F879,
         "ma_eeprom_read": 0x412FA5, "ma_name_msg": 0x42A9A5, "ma_sysex_send": 0x42D941,
         "ma_eeprom_busy": 0x2041FCA0, "ma_voices": 0x2043CF10, "ma_voice_mode": 0x20403384,
+        "ma_stack": 0x20403385, "ma_poly": 0x2040337C,
         "ma_cur_bank": 0x20408E30, "ma_cur_slot": 0x20408E49, "ma_cur_seq": 0x20408E5D, "ma_cur_name": 0x20408E38,
         "ma_seq_flash": 0x49C000, "ma_edit": 0x2043B9E4, "ma_setter": 0x43014D, "ma_fx_reset": 0x426B25,
         "ma_mod_reset": 0x43BFFD, "ma_mod_add": 0x42DDC5, "ma_offset_ids": 0x452EE8,

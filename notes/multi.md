@@ -15,6 +15,12 @@ the polychain partner's.
 - Note on 0x4367BC(note, vel, source, voice, x): voice > 0x10 means allocate (oldest free voice, else the
   oldest, stepping by the stack count). Note off 0x42B480 (same arguments) releases the newest voice that
   plays the note; voice 0x10 releases nothing and only passes the note to MIDI out.
+- Spread cap: with Spread on (+0x63, or a mod slot to destination 60), `multi_note_on` picks the voice itself
+  for an allocating note in Poly and Stack 2 at polyphony 8, with stock's policy over voices 0–5 (`spread_voice`),
+  and a multi's Poly part with Spread over its first 3 (`pick_voice`). Stack 4, Mono, Unison and polychain are left
+  as stock. Why: `notes/slave-cpu.md`, "Spread and the block deadline". Checked in emulation: Poly and Stack 2 give
+  the same link messages and voice table as stock's own allocator with 0x2040337C set to 6 (random playing, Spread
+  set, modulated, both ranges), Spread 0 and the other modes the same as without the cap. `--no-multi` has no cap.
 - Mono and Unison don't use that allocation. They keep one stack of held notes (32 × note, vel, source at
   0x20445A94, top index 0x20403380, index per note 0x204032FC) and play the top on voice 0 up, with a note
   on and no note off, so the slave treats it as legato. With Glide Off (0x3F) note on sends the note off

@@ -62,6 +62,9 @@
  * Latch holds keys with the sustain flag: the other part's keys are released at key up all the same, and
  * only the arpeggiator's keys start a new latched chord.
  *
+ * Spread (Iron's, patch +0x63) has room on a slave for the newest of 3 voices sounding and none of 4, so while a
+ * patch has it on, notes keep to 6 voices: voices 0-5 without a multi (Poly, Stack 2), 3 of a Poly part's 4 in one.
+ *
  * Hooks (all installed by iron.py; ma_orig_* are trampolines to the stock functions):
  *   multi_note_on      0x4367BC note on (note, velocity, source, voice or 0xFF, x)
  *   multi_note_off     0x42B480 note off (same arguments)
@@ -106,6 +109,9 @@ typedef uint32_t u32;
 #define ID_LOAD_SEQ   0xAB
 #define ID_ARP_STATUS 0x3A
 #define OFF_ARP_STATUS 0x2C          /* its patch byte */
+#define OFF_SPREAD   0x63           /* Spread, 0-127 */
+#define DEST_SPREAD  60             /* Iron's mod destination for Spread */
+#define SPREAD_VOICES 6             /* voices below this take notes while Spread is on: 3 a slave */
 
 enum { MODE_STACK, MODE_NOTE_SPLIT, MODE_VELO_SPLIT, MODE_ALTERNATE, N_MODES };
 
@@ -163,6 +169,8 @@ extern void ma_arp_note(int on, int note, int vel, int x, int flag);   /* 0x4362
 extern volatile u8 ma_eeprom_busy;          /* set while the interrupt-driven EEPROM queue runs */
 extern volatile u8 ma_voices[];             /* 16 x 0x18: +0 note, +8 u64 start time, +0x10 0xFF = free */
 extern volatile u8 ma_voice_mode;           /* 0 Mono, 1 Poly, 2-4 Unison, 5-6 Stack */
+extern volatile u8 ma_stack;                /* 0x20403385: voices per note, the allocation's step */
+extern volatile u8 ma_poly;                 /* 0x2040337C: voices the allocation walks (8; 16 with polychain) */
 extern volatile u8 ma_sustain;              /* 0x20420689: pedal down */
 extern volatile u8 ma_latch;                /* 0x20420688: the sustain flag is Chord Latch's, not a pedal's */
 extern volatile u8 ma_keys_down;            /* 0x204170C8: keys held, as the key handler counts them */
@@ -286,13 +294,23 @@ static int older(volatile u8 *v, u32 hi, u32 lo)
 /* slave voice k of part p is master voice 2k + p (see the channel table at the top) */
 #define VOICE(v) (ma_voices + (v) * VOICE_SIZE)
 
-/* the stock policy within one part: the oldest free voice, else the oldest voice. A note of n voices
- * starts on every nth voice of the part. */
-static int pick_voice(int part, int n)
+/* Spread is on in a patch: its value, or a mod slot routed to it, as the slave's om_block decides */
+static int spread_on(const volatile u8 *patch)
 {
-    int any = part, free = -1;
+    if (patch[OFF_SPREAD] & 0x7F)
+        return 1;
+    for (int n = 0; n < 8; n++)
+        if ((patch[MOD_SLOTS + 3 * n] & 0x7F) != 0x7F && (patch[MOD_SLOTS + 3 * n + 1] & 0x7F) == DEST_SPREAD)
+            return 1;
+    return 0;
+}
+
+/* the stock policy: the oldest free voice of first, first + step, ... below end, else the oldest of them */
+static int pick_from(int first, int step, int end)
+{
+    int any = first, free = -1;
     u32 any_hi = ~0u, any_lo = ~0u, free_hi = ~0u, free_lo = ~0u;
-    for (int v = part; v < N_VOICES; v += 2 * n) {
+    for (int v = first; v < end; v += step) {
         volatile u8 *e = VOICE(v);
         u32 lo = *(volatile u32 *)(e + 8), hi = *(volatile u32 *)(e + 12);
         if (older(e, any_hi, any_lo)) {
@@ -307,6 +325,32 @@ static int pick_voice(int part, int n)
         }
     }
     return free >= 0 ? free : any;
+}
+
+/* a part's patch: the edit buffer for the part being edited */
+static const volatile u8 *part_rec(int p)
+{
+    return p == focus ? ma_edit : part_buf[p];
+}
+
+/* the stock policy within one part: a note of n voices starts on every nth voice of the part. A Poly part
+ * with Spread on keeps to 3 of its 4 voices (SPREAD_VOICES), so its newest has a second instance */
+static int pick_voice(int part, int n)
+{
+    int end = n == 1 && spread_on(part_rec(part)) ? SPREAD_VOICES : N_VOICES;
+    return pick_from(part, 2 * n, end);
+}
+
+/* Without a multi, a note that stock would allocate (Poly, Stack 2) keeps to voices 0-5 while Spread is on,
+ * 3 a slave: with 4 voices sounding a slave has no time for any second instance, with 3 it has for the newest.
+ * Stack 4 (2 notes of 4) and polychain are left as stock. Returns the voice to give stock note on */
+static int spread_voice(int voice)
+{
+    if (voice <= NO_VOICE || ma_poly != N_VOICES || ma_stack < 1 || ma_stack > 2 || !spread_on(ma_edit))
+        return voice;
+    if (ma_voice_mode != VM_POLY && ma_voice_mode != VM_STACK2)
+        return voice;
+    return pick_from(0, ma_stack, SPREAD_VOICES);
 }
 
 /* stock note off's search: the newest voice playing the note, or -1 */
@@ -561,7 +605,7 @@ static int arp_only(int src)
 void multi_note_on(int note, int vel, int src, int voice, int x)
 {
     if (!routing(voice)) {
-        ma_orig_note_on(note, vel, src, voice, x);
+        ma_orig_note_on(note, vel, src, active ? voice : spread_voice(voice), x);
         return;
     }
     int parts = arp_only(src) ? 1 << (cur.arp - 1) : parts_for(note, vel);

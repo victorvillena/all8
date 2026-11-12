@@ -256,8 +256,9 @@ python3 tools/iron.py filters    # Type number of each Cobalt and Argon filter
   within 0–63 or 64–127, as on the Argon8. As on the Argon8, the noise part of Sine and Square Noise and all of Clocked
   Noise don't spread. Spread 0 changes nothing and costs nothing.
   **A slave doesn't have the time for Spread on all its voices**, so it's limited by polyphony: up to four notes all
-  have it, of five or six notes two do, the newest on each slave, and seven or eight notes play without it. In Multi,
-  each part has it on up to two notes, on one of three, and not on four. A voice losing it fades out over a block and
+  have it, of five or six notes two do, the newest on each slave, and a patch with Spread on plays at most six notes
+  (Poly and Stack 2; a seventh steals the oldest). In Multi, a Poly part with Spread plays at most three notes and has
+  it on up to two, on the newest of three. Stack 4 and Unison 8 still have no Spread on a slave's fourth voice. A voice losing it fades out over a block and
   sounds a little louder, and the note that took it starts up to a block (2.7 ms) late, which keeps the slave within its
   time. The patched MODALapp has a Spread knob and the Osc Spread destination (feature `spread`).
 - **Osc2 Tune Mode** (2026-11-04, checked in emulation only): Argon's, on every oscillator type and every XCore. The new

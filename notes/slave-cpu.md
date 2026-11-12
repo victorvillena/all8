@@ -36,8 +36,10 @@ which pays for second instances, up to `MAX_INSTANCES` = 4 first and second toge
 | With a second instance | 1 | 2 | 1, the newest | 0 |
 | Steady cost / same patch at Spread 0 | 0.73–0.86 | ≤ 1.06 | ≤ 1.04 | ≤ 1.01 |
 
-Notes alternate between the slaves, so up to four notes all have Spread, five or six have two of them with it, seven or
-eight none. In Multi that's per part: two notes, then one of three, then none of four. A voice is silent with its
+Notes alternate between the slaves, so up to four notes all have Spread and five or six have two of them with it. So
+that Spread never drops out, **the master keeps a patch with Spread on to 6 voices** (`spread_voice` and `pick_voice` in
+`multi_master.c`): a seventh note steals as stock does, from voices 0–5 only, so a slave never sounds four. In Multi a
+Poly part with Spread keeps to 3 of its 4 voices: two notes, then one of three. A voice is silent with its
 envelope under 1e-5 throughout the block (see "Silent voices at Spread 0"); a release tail counts as sounding. The oldest voice
 loses its second instance first, with one block's fade, and the voice that took its room waits out that block (see
 "Clicks at the fifth note"). It can gain one mid-note when there's room, from the first instance, so in phase and
