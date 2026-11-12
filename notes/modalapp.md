@@ -8,6 +8,13 @@ MODALapp 3.0 (51), macOS arm64: a JUCE app built at -O0, stripped but with RTTI.
 offset = VMA − 0x100000000). The panel is the USB MIDI device (its descriptors: "Modal Electronics" / "CARBON8"
 at 0x448C84).
 
+**The copy.** `build` finds the stock app in `/Applications` by its bundle identifier (or takes `--app`), checks its
+version and the SHA-256 of its arm64 code, thins the executable to arm64 with `lipo` (the Intel build isn't
+supported), patches it, copies the bundle with `ditto` and signs it ad hoc with `codesign`, without the App Store's
+team entitlements. The copy has its own name and bundle identifier (`com.modalelectronics-wt.modalapp.custom`), so
+it has its own preferences and sandbox container and App Store updates don't touch it. A later MODALapp version is
+refused until the tool is ported to it.
+
 **Handshake** (recorded on an Argon8M running Iron; the stock and patched apps send the same):
 1. The app opens the port whose name matches a model record (CARBON8) and creates the device object
    (`MMK_Carbon_8_Device`, vtable 0x102B0DC18). It sends `F0 00 21 07 64 01 01 F7`.

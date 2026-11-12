@@ -30,7 +30,9 @@ All three roles are linked at **0x00410000** (the bootloader presumably occupies
 For each role, the set of interrupt vectors with non-default handlers is identical across all three
 products. That points strongly to one shared hardware platform, though it is not proof.
 
-Disassemble with: `objdump -d --triple=thumbv7em-none-eabi <file>.elf` (use `modal_fw.py decode --elf`).
+Disassemble with the macOS system `objdump` (Apple LLVM) on the ELF that `modal_fw.py decode --elf` writes:
+`objdump -d --triple=thumbv7em-none-eabihf --mcpu=cortex-m7 <file>.elf` for master and slave, `--mcpu=cortex-m4`
+for the panel. The listing is useful for greps, since Ghidra misses functions.
 Ghidra via REA (raw ARM:LE:32:v7 @ 0x410000) works but misses some functions, including panel `main`.
 
 ## Product gate: panel reads the SAM4 *user signature* page

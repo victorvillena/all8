@@ -19,6 +19,14 @@ Inputs: `firmwares/{argon,cobalt,carbon}/*_{panel,master,slave}_*.syx` (Argon 3.
 Decoder/encoder: `tools/modal_fw.py`. All images are linked at 0x00410000. Model bytes: 0x18 Argon8,
 0x19 Cobalt8, 0x1D Carbon8.
 
+**Tools and glue:** every tool uses only the standard library and accepts only the stock images it was mapped
+against (SHA-256 check: Carbon8 1.1, Cobalt8 2.1, Argon8 3.2; MODALapp 3.0 (51), arm64 slice). The code Iron adds
+is C in `tools/glue/`, stored compiled as `<name>.json` next to each source so that a build needs no compiler:
+slave `cobalt_glue.c`, `argon_glue.c`, `oscmod_glue.c`, `argon_filter.c`, `block_glue.c`; master `argon_master.c`,
+`multi_master.c`; panel `argon_panel.c`, `multi_panel.c`; MODALapp `app_multi.c`, `app_import.c`, `app_argon.c`.
+After editing a source, regenerate with `python3 tools/glue/make_glue.py` (any clang with the ARM backend, such as
+Apple's command-line tools; `--cc` picks another).
+
 **Goal and base:** one firmware with the features of all three, built on **Carbon 1.1** by `tools/iron.py`
 ("Iron"). Carbon was chosen because its own features span panel, master and slave and would be the hardest to
 move, it already contains most of Cobalt (48 kHz float voice path, patch layout, third LFO, "L" filters), and
@@ -74,7 +82,7 @@ Cobalt and Argon patch files (`notes/modalapp.md`).
 
 ## Index
 
-Section names are the ones the README, the tools and the glue sources cite as `NOTES.md, "…"`.
+Section names are the ones the tools and the glue sources cite as `NOTES.md, "…"`.
 
 | File in `notes/` | Sections |
 |---|---|
